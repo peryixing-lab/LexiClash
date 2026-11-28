@@ -4,7 +4,7 @@
 
 LexiClash 由我的另一个项目 **[OHClash](https://github.com/peryixing-lab/OHClash)** 迭代而来，继续完善配置管理和鸿蒙原生体验。项目参考了 **[FlClash](https://github.com/chen08209/FlClash)** 和 **[ClashMeta（mihomo）](https://github.com/MetaCubeX/mihomo)**，并使用、适配了 FlClash 的 Go 内核封装与其 Clash.Meta 分支源码，感谢这些开源项目及其贡献者。
 
-鸿蒙版靠跃萤开始邀请测试，测试链接[鸿蒙应用商店打开](https://appgallery.huawei.com/link/invite-test-wap?taskId=58ee861405d896cfe2e2ed1d19ffc25e&invitationCode=1A8x50GW2nI)
+鸿蒙版靠跃萤开始邀请测试，测试链接[鸿蒙应用商店打开](https://appgallery.huawei.com/link/invite-test-wap?taskId=58ee861405d896cfe2e2ed1d19ffc25e&invitationCode=1A8x50GW2nI)，支持ohos.permission.KEEP_BACKGROUND_RUNNING_SPECIAL_SCENARIO权限保活
 
 > **本软件仅供参考与学习。** 项目采用 [GNU GPL v3.0](LICENSE) 开源协议，不提供任何形式的担保。项目不提供代理节点或订阅服务，使用者需自行准备配置。
 
