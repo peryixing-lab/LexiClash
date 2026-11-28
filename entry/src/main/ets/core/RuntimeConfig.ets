@@ -29,6 +29,7 @@ export class RuntimeConfig {
     const lines: string[] = yaml.replace(/^\uFEFF/, '').split(/\r?\n/);
     const output: string[] = [];
     let skipping: boolean = false;
+    let hadGeodataMode: boolean = false;
     let documentSeen: boolean = false;
     let documentEnded: boolean = false;
     let insertAt: number = 0;
@@ -51,11 +52,13 @@ export class RuntimeConfig {
       const rootField: boolean = /^\S/.test(clean) && !clean.startsWith('-') && clean.trim() !== '...';
       if (rootField) {
         const key: string = ProxyChainConfig.field(clean).key;
-        skipping = key === 'lexiclash' || key === 'mode';
+        if (key === 'geodata-mode') { hadGeodataMode = true; }
+        skipping = key === 'lexiclash' || key === 'mode' || key === 'geodata-mode';
       }
       if (!skipping) { output.push(line); }
     }
     const additions: string[] = ['mode: ' + policy.mode, 'lexiclash: ' + JSON.stringify(policy)];
+    if (hadGeodataMode) { additions.push('geodata-mode: false'); }
     if (!/^keep-alive-interval\s*:/m.test(yaml)) { additions.push('keep-alive-interval: 15'); }
     if (!/^keep-alive-idle\s*:/m.test(yaml)) { additions.push('keep-alive-idle: 60'); }
     if (!/^tcp-concurrent\s*:/m.test(yaml)) { additions.push('tcp-concurrent: true'); }

@@ -1,8 +1,8 @@
-# LexiClash
+# 跃萤（Yueying）
 
 面向 **HarmonyOS 7 及以上版本**的原生代理客户端，使用 ArkTS / ArkUI 构建界面，通过 C++ / N-API 桥接 Go 代理内核。
 
-LexiClash 由我的另一个项目 **[OHClash](https://github.com/peryixing-lab/OHClash)** 迭代而来，继续完善配置管理和鸿蒙原生体验。项目参考了 **[FlClash](https://github.com/chen08209/FlClash)** 和 **[ClashMeta（mihomo）](https://github.com/MetaCubeX/mihomo)**，并使用、适配了 FlClash 的 Go 内核封装与其 Clash.Meta 分支源码，感谢这些开源项目及其贡献者。
+跃萤由我的另一个项目 **[OHClash](https://github.com/peryixing-lab/OHClash)** 迭代而来，继续完善配置管理和鸿蒙原生体验。项目参考了 **[FlClash](https://github.com/chen08209/FlClash)** 和 **[ClashMeta（mihomo）](https://github.com/MetaCubeX/mihomo)**，并使用、适配了 FlClash 的 Go 内核封装与其 Clash.Meta 分支源码，感谢这些开源项目及其贡献者。
 
 > **本软件仅供参考与学习。** 项目采用 [GNU GPL v3.0](LICENSE) 开源协议，不提供任何形式的担保。项目不提供代理节点或订阅服务，使用者需自行准备配置。
 
@@ -46,7 +46,7 @@ LexiClash 由我的另一个项目 **[OHClash](https://github.com/peryixing-lab/
 1. 打开需要设置分流的目标应用，在该应用内截一张图。
 2. 在图库中找到这张截图，打开详情查看完整文件名；也可以在文件管理器中查看截图名称。
 3. **截图文件名的最后一部分就是应用包名**，复制时去掉 `.png`、`.jpg` 等图片扩展名。例如，文件名以 `_com.example.app.png` 结尾时，填写 `com.example.app`。
-4. 将包名填入 LexiClash 的「应用包名」，添加并勾选。VPN 正在运行时，点击「应用并重连」使设置生效。
+4. 将包名填入跃萤的「应用包名」，添加并勾选。VPN 正在运行时，点击「应用并重连」使设置生效。
 
 请在目标应用的正常页面截图，避免使用桌面、系统弹窗或最近任务页面的截图。完整使用说明见 [分应用代理说明](docs/app-routing.md)。
 
@@ -63,8 +63,8 @@ LexiClash 由我的另一个项目 **[OHClash](https://github.com/peryixing-lab/
 ### 1. 克隆仓库
 
 ```sh
-git clone https://github.com/peryixing-lab/LexiClash.git
-cd LexiClash
+git clone https://github.com/peryixing-lab/LexiClash.git yueying
+cd yueying
 ```
 
 仓库已包含所需的 Go 内核源码，无需额外初始化 Git 子模块。
@@ -87,7 +87,7 @@ cd LexiClash
 
 ### 4. 使用 DevEco Studio 加载与签名
 
-1. 使用 DevEco Studio 打开克隆后的 **LexiClash 项目根目录**，等待项目同步和依赖安装完成。
+1. 使用 DevEco Studio 打开克隆后的 **跃萤项目根目录**，等待项目同步和依赖安装完成。
 2. 点击 **文件 → 项目结构 → 签名配置 → 自动生成签名文件**；英文界面对应 **File → Project Structure → Signing Configs → Automatically generate signing**。
 3. 按提示登录开发者账号，为自己的调试设备生成签名文件并保存配置。
 
@@ -113,9 +113,9 @@ cd LexiClash
 
 ## 开源协议与致谢
 
-LexiClash 采用 **GNU General Public License v3.0（GPL-3.0）**，完整条款见 [LICENSE](LICENSE)。参考学习的用途说明不附加额外的许可限制；复制、修改和分发应遵守 GPL 及所使用第三方组件的许可证。
+跃萤采用 **GNU General Public License v3.0（GPL-3.0）**，完整条款见 [LICENSE](LICENSE)。参考学习的用途说明不附加额外的许可限制；复制、修改和分发应遵守 GPL 及所使用第三方组件的许可证。
 
-- **[OHClash](https://github.com/peryixing-lab/OHClash)**：由我开发的前序项目，LexiClash 在其基础上继续迭代。
+- **[OHClash](https://github.com/peryixing-lab/OHClash)**：由我开发的前序项目，跃萤在其基础上继续迭代。
 - **[FlClash](https://github.com/chen08209/FlClash)**：参考其产品交互，并使用、适配其 Go 内核封装。
 - **[ClashMeta / mihomo](https://github.com/MetaCubeX/mihomo)** 与 **[FlClash 的 Clash.Meta 分支](https://github.com/chen08209/Clash.Meta)**：代理内核与相关适配基础。
 - **[OpenHarmony Go](https://gitcode.com/openharmony-sig/ohos_golang_go)**：OpenHarmony 平台 Go 工具链。

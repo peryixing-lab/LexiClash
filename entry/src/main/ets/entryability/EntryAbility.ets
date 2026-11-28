@@ -3,6 +3,7 @@ import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want 
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { BackgroundKeepAlive } from '../core/BackgroundKeepAlive';
+import { GeoDataAssets } from '../core/GeoDataAssets';
 import { RuntimeDiagnostics } from '../core/RuntimeDiagnostics';
 import { AppStateStore } from '../store/AppStateStore';
 import { VideoEditorService } from '../core/VideoEditorService';
@@ -16,6 +17,15 @@ export default class EntryAbility extends UIAbility {
     const store: AppStateStore = AppStateStore.getInstance();
     BackgroundKeepAlive.setAbilityContext(this.context, (): string => store.localeLang);
     store.initialize(this.context.filesDir);
+    GeoDataAssets.ensureSeeded(this.context.filesDir, this.context.resourceManager)
+      .then((seeded: string[]): void => {
+        if (seeded.length > 0) {
+          RuntimeDiagnostics.record(`UI pre-seeded offline geodata: ${seeded.join(', ')}`);
+        }
+      })
+      .catch((err: Error): void => {
+        RuntimeDiagnostics.record(`UI geodata pre-seed warning: ${String(err)}`);
+      });
     AppStorage.setOrCreate<boolean>('lexiSystemDark',
       this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');

@@ -9,7 +9,7 @@ const appMedia = path.join(root, 'AppScope/resources/base/media');
 const entryMedia = path.join(root, 'entry/src/main/resources/base/media');
 
 async function main() {
-  const source = await fs.readFile(path.join(appMedia, 'lexiclash_icon.svg'), 'utf8');
+  const source = await fs.readFile(path.join(appMedia, 'yueying_icon.svg'), 'utf8');
   const backgroundRect = /<rect[^>]*\/>/;
   const background = source.match(backgroundRect)[0].replace('rx="240"', 'rx="0"');
   const foreground = source.replace(backgroundRect, '');
@@ -27,8 +27,8 @@ async function main() {
   await fs.writeFile(path.join(appMedia, 'app_icon.png'), iconPng);
   await fs.writeFile(path.join(entryMedia, 'startIcon.png'), iconPng);
   await sharp(Buffer.from(source)).resize(256, 256).png()
-    .toFile(path.join(root, 'docs/lexiclash-icon-preview.png'));
-  console.log('Generated LexiClash app, launcher, and startup icons (1024 × 1024).');
+    .toFile(path.join(root, 'docs/yueying-icon-preview.png'));
+  console.log('Generated Yueying app, launcher, and startup icons (1024 × 1024).');
 }
 
 main().catch((error) => {

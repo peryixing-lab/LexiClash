@@ -1,5 +1,5 @@
 import { ImmersiveTitleStyle } from '../common/ImmersiveTitleStyle';
-// Index.ets — Mobile Shell of LexiClash (FlClash for HarmonyOS NEXT)
+// Index.ets — Yueying application shell for HarmonyOS.
 
 import { accessibility } from '@kit.AccessibilityKit';
 import { curves, uiMaterial } from '@kit.ArkUI';

@@ -14,7 +14,7 @@ cd src
 GOROOT_BOOTSTRAP="$(go env GOROOT)" ./make.bash
 ```
 
-回到 LexiClash 项目根目录，按实际安装位置设置路径后构建内核：
+回到 跃萤项目根目录，按实际安装位置设置路径后构建内核：
 
 ```sh
 export OHOS_GO="/绝对路径/ohos-go/bin/go"

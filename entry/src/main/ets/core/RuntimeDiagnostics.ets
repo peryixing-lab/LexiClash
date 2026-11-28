@@ -35,7 +35,7 @@ export class RuntimeDiagnostics {
     const safe: string = message.replace(/https?:\/\/[^\s"']+/g, '[URL]')
       .replace(/(secret|password|token|uuid)\s*[:=]\s*[^\s,}]+/gi, '$1=[redacted]');
     const entry: string = safe.substring(0, 3500);
-    hilog.info(0xF1C1, 'LexiClashDiag', '%{public}s', entry);
+    hilog.info(0xF1C1, 'YueyingDiag', '%{public}s', entry);
     if (RuntimeDiagnostics.journalPath.length === 0) { return; }
     try {
       let truncate: boolean = false;
@@ -54,7 +54,7 @@ export class RuntimeDiagnostics {
       try {
         const lines: string[] = fs.readTextSync(`${RuntimeDiagnostics.filesDir}/runtime-${kind}.log`).split('\n');
         lines.slice(-16).forEach((line: string): void => {
-          if (line.length > 0) { hilog.warn(0xF1C1, 'LexiClashDiag', 'Saved %{public}s: %{public}s', kind, line); }
+          if (line.length > 0) { hilog.warn(0xF1C1, 'YueyingDiag', 'Saved %{public}s: %{public}s', kind, line); }
         });
       } catch (_readErr) {}
     });
@@ -68,7 +68,7 @@ export class RuntimeDiagnostics {
     if (RuntimeDiagnostics.watching) { return; }
     try {
       hiAppEvent.addWatcher({
-        name: 'LexiClashFaults',
+        name: 'YueyingFaults',
         appEventFilters: [{
           domain: hiAppEvent.domain.OS,
           names: [hiAppEvent.event.APP_CRASH, hiAppEvent.event.APP_FREEZE, hiAppEvent.event.APP_KILLED,

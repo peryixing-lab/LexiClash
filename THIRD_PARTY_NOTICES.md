@@ -1,6 +1,6 @@
 # 第三方来源与许可声明
 
-LexiClash 由 [OHClash](https://github.com/peryixing-lab/OHClash) 迭代而来，项目整体采用 GPL-3.0。第三方代码与资源的版权归各自权利人所有，原有许可及版权声明继续适用。
+跃萤 由 [OHClash](https://github.com/peryixing-lab/OHClash) 迭代而来，项目整体采用 GPL-3.0。第三方代码与资源的版权归各自权利人所有，原有许可及版权声明继续适用。
 
 ## FlClash
 
@@ -8,7 +8,7 @@ LexiClash 由 [OHClash](https://github.com/peryixing-lab/OHClash) 迭代而来�
 - 来源版本：`v0.8.98`，提交 `7c61c90ac20493b474d19c75ec96262b478b4b88`。
 - 使用范围：`native/core/` 的 Go 内核封装、部分界面交互参考和图像资源。
 - 许可：GPL-3.0，副本见 [native/core/LICENSE](native/core/LICENSE)。服务图标的单独许可见 [SERVICE_ICONS_LICENSE.md](entry/src/main/resources/base/media/SERVICE_ICONS_LICENSE.md)。
-- LexiClash 在 2026 年增加了 OpenHarmony 桥接、套接字保护、VPN / TUN 接入、配置预览及延迟测试等适配，具体改动以本仓库历史为准。
+- 跃萤 在 2026 年增加了 OpenHarmony 桥接、套接字保护、VPN / TUN 接入、配置预览及延迟测试等适配，具体改动以本仓库历史为准。
 
 ## ClashMeta / mihomo
 

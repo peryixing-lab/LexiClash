@@ -19,6 +19,7 @@ export interface LexiVpnCommand {
 export interface LexiVpnRuntimeStatus {
   sessionId: string;
   status: string;
+  stage?: string;
   error: string;
   updatedAt: number;
   cleanupComplete: boolean;
@@ -33,7 +34,7 @@ export interface LexiControllerTraffic {
 }
 
 export class VpnRuntimeManager {
-  private static readonly BUNDLE_NAME: string = 'com.lovexjy.lexiclash';
+  static readonly BUNDLE_NAME: string = 'com.lovexjy.lexiclash';
   private static readonly EXTENSION_ABILITY_NAME: string = 'LexiVpnExtension';
   readonly controllerUrl: string = 'http://127.0.0.1:9090';
 
@@ -86,6 +87,21 @@ export class VpnRuntimeManager {
       bundleName: VpnRuntimeManager.BUNDLE_NAME,
       abilityName: VpnRuntimeManager.EXTENSION_ABILITY_NAME
     };
+  }
+
+  private static describeStartStage(stage: string): string {
+    switch (stage) {
+      case 'geodata':
+        return '地理数据库初始化';
+      case 'core':
+        return '内核配置加载';
+      case 'tun':
+        return '系统 VPN 网卡创建';
+      case 'native-tun':
+        return '内核 TUN 接管';
+      default:
+        return '初始化';
+    }
   }
 
   private generateRandomToken(): string {
@@ -316,12 +332,18 @@ export class VpnRuntimeManager {
 
         const deadline: number = Date.now() + 45000;
         let ready: boolean = false;
+        let sawExtensionStarting: boolean = false;
+        let lastStage: string = '';
         while (Date.now() < deadline) {
           if (denied) {
             throw new Error('未授权 VPN，请重新连接并允许系统授权');
           }
           const state: LexiVpnRuntimeStatus = this.getRuntimeStatus();
           if (state.sessionId === sessionId) {
+            sawExtensionStarting = true;
+            if (typeof state.stage === 'string' && state.stage.length > 0) {
+              lastStage = state.stage;
+            }
             if (state.status === 'error') {
               throw new Error(state.error || 'VPN 启动失败');
             }
@@ -336,7 +358,14 @@ export class VpnRuntimeManager {
           await this.pauseFor(250);
         }
         if (!ready) {
-          throw new Error('VPN 扩展进程未响应启动，请确认设备支持系统 VPN 扩展后重试');
+          RuntimeDiagnostics.record(
+            `VPN start timeout session=${sessionId} sawStarting=${sawExtensionStarting} stage=${lastStage || 'none'}`
+          );
+          if (!sawExtensionStarting) {
+            throw new Error('VPN 扩展进程未响应启动，请确认设备支持系统 VPN 扩展后重试');
+          }
+          const stageLabel: string = VpnRuntimeManager.describeStartStage(lastStage);
+          throw new Error(`VPN 启动超时（停留在${stageLabel}阶段），请检查配置或网络后重试`);
         }
         // Verify the task and its first progress update before reporting a
         // connection that can survive backgrounding.
@@ -385,7 +414,7 @@ export class VpnRuntimeManager {
       return Promise.resolve(false);
     }
     const task: Promise<boolean> = BackgroundKeepAlive.runWithSuspendDelay(
-      `LexiClash recovery:${reason}`,
+      `VPN recovery:${reason}`,
       (): Promise<boolean> => this.doRecoverVpnSession(reason)
     ).then(async (recovered: boolean): Promise<boolean> => {
       if (recovered && !this.transitioning && this.shouldKeepVpnRunning() && !BackgroundKeepAlive.isActive()) {

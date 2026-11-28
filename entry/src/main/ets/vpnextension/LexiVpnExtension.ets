@@ -5,6 +5,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { launchAsync, startTunAsync, getTunError, stopAsync, invoke } from 'libclash_bridge.so';
 import { VpnRuntimeManager } from '../core/VpnRuntimeManager';
 import { RuntimeDiagnostics } from '../core/RuntimeDiagnostics';
+import { GeoDataAssets } from '../core/GeoDataAssets';
 import { AppAccessControl, LexiAppAccessPolicy } from '../core/AppAccessControl';
 import { LexiTunSettings, TunConfig } from '../core/TunConfig';
 
@@ -22,6 +23,7 @@ interface VpnCommand {
 interface VpnRuntimeStatus {
   sessionId: string;
   status: string;
+  stage?: string;
   error: string;
   updatedAt: number;
   cleanupComplete: boolean;
@@ -42,6 +44,7 @@ export default class LexiVpnExtension extends VpnExtensionAbility {
   private cancelled: boolean = false;
   private sessionId: string = '';
   private status: string = 'starting';
+  private statusStage: string = '';
   private statusError: string = '';
   private cleaned: boolean = false;
   private startup?: Promise<void>;
@@ -59,10 +62,10 @@ export default class LexiVpnExtension extends VpnExtensionAbility {
   onCreate(): void {
     RuntimeDiagnostics.watch(this.context.filesDir, 'vpn');
     RuntimeDiagnostics.record('LexiVpnExtension created');
-    hilog.info(DOMAIN, 'LexiClashVPN', 'VPN extension created');
+    hilog.info(DOMAIN, 'YueyingVPN', 'VPN extension created');
     const command: VpnCommand | undefined = this.readCommand();
     if (!command || !command.sessionId) {
-      hilog.error(DOMAIN, 'LexiClashVPN', 'Missing VPN session command; refusing unowned startup');
+      hilog.error(DOMAIN, 'YueyingVPN', 'Missing VPN session command; refusing unowned startup');
       return;
     }
     this.sessionId = command.sessionId;
@@ -102,10 +105,11 @@ export default class LexiVpnExtension extends VpnExtensionAbility {
     fs.renameSync(temporary, targetPath);
   }
 
-  private writeStatusSnapshot(status: string, error: string = ''): void {
+  private writeStatusSnapshot(status: string, error: string = '', stage: string = this.statusStage): void {
     const data: VpnRuntimeStatus = {
       sessionId: this.sessionId,
       status: status,
+      stage: stage,
       error: error,
       updatedAt: Date.now(),
       cleanupComplete: this.cleaned,
@@ -116,15 +120,16 @@ export default class LexiVpnExtension extends VpnExtensionAbility {
       this.writeJson('vpn-status.json', JSON.stringify(data));
       this.lastHeartbeat = data.updatedAt;
     } catch (failure) {
-      hilog.error(DOMAIN, 'LexiClashVPN', 'Cannot publish VPN state: %{public}s', String(failure));
+      hilog.error(DOMAIN, 'YueyingVPN', 'Cannot publish VPN state: %{public}s', String(failure));
     }
   }
 
-  private publishStatus(status: string, error: string = ''): void {
+  private publishStatus(status: string, error: string = '', stage: string = this.statusStage): void {
     this.status = status;
+    this.statusStage = stage;
     this.statusError = error;
     if (!this.ownsSession()) { return; }
-    this.writeStatusSnapshot(status, error);
+    this.writeStatusSnapshot(status, error, stage);
   }
 
   private pollCommand(): void {
@@ -190,13 +195,23 @@ export default class LexiVpnExtension extends VpnExtensionAbility {
       if (accessError.length > 0) { throw new Error(accessError); }
       const tunError: string = TunConfig.validationError(this.tunSettings);
       if (tunError.length > 0) { throw new Error(tunError); }
+      this.publishStatus('starting', '', 'geodata');
+      const seeded: string[] = await GeoDataAssets.ensureSeeded(this.context.filesDir, this.context.resourceManager);
+      if (seeded.length > 0) {
+        RuntimeDiagnostics.record(`VPN seeded offline geodata: ${seeded.join(', ')}`);
+      }
+      this.checkStartAllowed();
       // Launch mihomo core & REST controller before routing system traffic into TUN.
+      this.publishStatus('starting', '', 'core');
+      RuntimeDiagnostics.record('VPN startup: launching native core');
       this.coreAttempted = true;
       const launchError: string = await launchAsync(this.context.filesDir, secret);
       this.checkStartAllowed();
       if (launchError.length > 0) { throw new Error(launchError); }
-      hilog.info(DOMAIN, 'LexiClashVPN', 'Native core launch completed');
+      RuntimeDiagnostics.record('VPN startup: native core ready');
+      hilog.info(DOMAIN, 'YueyingVPN', 'Native core launch completed');
 
+      this.publishStatus('starting', '', 'tun');
       this.connection = vpnExtension.createVpnConnection(this.context);
       const address: vpnExtension.LinkAddress = {
         address: { address: '172.19.0.1', family: 1 },
@@ -228,9 +243,11 @@ export default class LexiVpnExtension extends VpnExtensionAbility {
       AppAccessControl.configureVpn(config, this.accessControl);
       this.pendingFd = await this.createTunWithRetry(this.connection, config);
       this.connectionCreated = true;
-      hilog.info(DOMAIN, 'LexiClashVPN', 'VPN TUN created');
+      RuntimeDiagnostics.record('VPN startup: system TUN created');
+      hilog.info(DOMAIN, 'YueyingVPN', 'VPN TUN created');
       this.checkStartAllowed();
 
+      this.publishStatus('starting', '', 'native-tun');
       const fd: number = this.pendingFd;
       this.pendingFd = -1;
       const started: boolean = await startTunAsync(fd);
@@ -247,8 +264,9 @@ export default class LexiVpnExtension extends VpnExtensionAbility {
         this.networkTimer = setTimeout((): void => { this.refreshUpstream(netId); }, 1500);
       });
       this.lastCoreGcAt = Date.now();
-      this.publishStatus('running');
-      hilog.info(DOMAIN, 'LexiClashVPN', 'Native TUN started');
+      this.publishStatus('running', '', 'running');
+      RuntimeDiagnostics.record('VPN startup: native TUN started');
+      hilog.info(DOMAIN, 'YueyingVPN', 'Native TUN started');
       return;
     } catch (error) {
       if (!this.cancelled) {
@@ -256,7 +274,7 @@ export default class LexiVpnExtension extends VpnExtensionAbility {
         failure = vpnError.code === 2203002
           ? '系统已有 VPN 连接，请先断开其他 VPN 后重试（2203002）'
           : (vpnError.message || String(error));
-        hilog.error(DOMAIN, 'LexiClashVPN', 'VPN start failed: %{public}s', failure);
+        hilog.error(DOMAIN, 'YueyingVPN', 'VPN start failed: %{public}s', failure);
       }
     }
     try {
@@ -316,7 +334,7 @@ export default class LexiVpnExtension extends VpnExtensionAbility {
       try {
         fs.closeSync(this.pendingFd);
       } catch (error) {
-        hilog.warn(DOMAIN, 'LexiClashVPN', 'Unused TUN fd cleanup: %{public}s', String(error));
+        hilog.warn(DOMAIN, 'YueyingVPN', 'Unused TUN fd cleanup: %{public}s', String(error));
       }
       this.pendingFd = -1;
     }
@@ -357,7 +375,7 @@ export default class LexiVpnExtension extends VpnExtensionAbility {
       this.publishStatus('stopped');
     } catch (error) {
       const detail: string = `VPN 清理失败：${String(error)}`;
-      hilog.error(DOMAIN, 'LexiClashVPN', '%{public}s', detail);
+      hilog.error(DOMAIN, 'YueyingVPN', '%{public}s', detail);
       this.publishStatus('error', detail);
     } finally {
       this.clearCommandTimer();

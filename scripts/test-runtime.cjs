@@ -55,15 +55,49 @@ function runtime({
     }
   };
   const fakeFs = {
-    OpenMode: { CREATE: 1, READ_WRITE: 2, TRUNC: 4, WRITE_ONLY: 8, APPEND: 16 },
-    accessSync: file => disk.has(file), readTextSync: file => disk.get(file), mkdirSync() {}, unlinkSync: file => disk.delete(file),
+    OpenMode: { READ_ONLY: 0, CREATE: 1, READ_WRITE: 2, TRUNC: 4, WRITE_ONLY: 8, APPEND: 16 },
+    accessSync: file => disk.has(file), readTextSync: file => {
+      const val = disk.get(file);
+      return Buffer.isBuffer(val) ? val.toString('utf8') : val;
+    }, mkdirSync() {}, unlinkSync: file => disk.delete(file),
     openSync: (file, mode) => {
       openModes.set(file, mode);
       if (mode & 4) disk.set(file, '');
       return { fd: file };
     },
-    writeSync: (file, text) => disk.set(file, (openModes.get(file) & 16) ? (disk.get(file) || '') + text : text),
-    statSync: file => ({ size: Buffer.byteLength(disk.get(file) || '') }),
+    writeSync: (file, data) => {
+      const append = (openModes.get(file) & 16) !== 0;
+      if (typeof data === 'string') {
+        const prev = disk.get(file);
+        disk.set(file, append ? (typeof prev === 'string' ? prev : '') + data : data);
+        return Buffer.byteLength(data);
+      }
+      const chunk = ArrayBuffer.isView(data)
+        ? Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+        : Buffer.from(new Uint8Array(data));
+      if (append) {
+        const prev = disk.get(file);
+        const prevBuf = Buffer.isBuffer(prev) ? prev : prev ? Buffer.from(String(prev), 'utf8') : Buffer.alloc(0);
+        disk.set(file, Buffer.concat([prevBuf, chunk]));
+      } else {
+        disk.set(file, chunk);
+      }
+      return chunk.length;
+    },
+    readSync: (file, arrayBuffer, options) => {
+      const raw = disk.get(file);
+      if (raw === undefined) return 0;
+      const src = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw), 'utf8');
+      const offset = Math.max(0, Number(options?.offset ?? 0));
+      const maxLen = options?.length !== undefined ? Math.min(Number(options.length), arrayBuffer.byteLength) : arrayBuffer.byteLength;
+      const slice = src.subarray(offset, offset + maxLen);
+      new Uint8Array(arrayBuffer, 0, slice.length).set(slice);
+      return slice.length;
+    },
+    statSync: file => {
+      const val = disk.get(file);
+      return { size: val === undefined ? 0 : Buffer.isBuffer(val) ? val.length : Buffer.byteLength(val) };
+    },
     closeSync: fd => { if (typeof fd === 'number') vpnState.closedFds.push(fd); },
     renameSync: (from, to) => { disk.set(to, disk.get(from)); disk.delete(from); },
   };
@@ -109,7 +143,21 @@ function runtime({
         destroy: async () => { vpnState.tunDestroyed++; vpnState.systemVpnActive = false; }
       })
     },
-    VpnExtensionAbility: class VpnExtensionAbility { constructor() { this.context = { filesDir: '/sandbox' }; } },
+    VpnExtensionAbility: class VpnExtensionAbility {
+      constructor() {
+        this.context = {
+          filesDir: '/sandbox',
+          resourceManager: vpnHooks.rawFiles ? {
+            getRawFileContent: async name => {
+              if (!Object.prototype.hasOwnProperty.call(vpnHooks.rawFiles, name)) {
+                throw Error(`Rawfile not found: ${name}`);
+              }
+              return new Uint8Array(vpnHooks.rawFiles[name]);
+            }
+          } : null
+        };
+      }
+    },
     connection: {
       NetCap: { NET_CAPABILITY_INTERNET: 12, NET_CAPABILITY_NOT_VPN: 15 },
       NetBearType: { BEARER_WIFI: 1, BEARER_VPN: 4 },
@@ -276,6 +324,7 @@ function runtime({
     const timeouts = new Set();
     const context = vm.createContext({
       module, exports: module.exports, require: requireLocal, console, Buffer,
+      ...(vpnHooks.Date ? { Date: vpnHooks.Date } : {}),
       setInterval: realTimers ? ((fn, ms) => { const id = setInterval(fn, Math.min(ms || 10, 10)); intervals.add(id); return id; }) : (() => 1),
       setTimeout: realTimers ? ((fn, ms) => { const id = setTimeout(() => { timeouts.delete(id); fn(); }, ms > 5000 ? ms : Math.min(ms || 1, 5)); timeouts.add(id); return id; }) : (() => 1),
       clearTimeout: realTimers ? (id => { timeouts.delete(id); clearTimeout(id); }) : (() => {}),
@@ -307,10 +356,12 @@ function runtime({
   const { VpnAuthorization } = load(path.join(root, 'entry/src/main/ets/core/VpnAuthorization.ets'));
   const { AppAccessControl } = load(path.join(root, 'entry/src/main/ets/core/AppAccessControl.ets'));
   const { TunConfig } = load(path.join(root, 'entry/src/main/ets/core/TunConfig.ets'));
+  const { GeoDataAssets } = load(path.join(root, 'entry/src/main/ets/core/GeoDataAssets.ets'));
+  const { RuntimeConfig } = load(path.join(root, 'entry/src/main/ets/core/RuntimeConfig.ets'));
   const LexiVpnExtension = load(path.join(root, 'entry/src/main/ets/vpnextension/LexiVpnExtension.ets')).default;
   const store = AppStateStore.getInstance();
   store.initialize('/sandbox');
-  return { chain: ProxyChainConfig, uriParser: ClashUriParser, parser: YamlProfileParser, ThemeManager, ResponsiveLayout, BackgroundKeepAlive, RuntimeDiagnostics, store, AppStateStore, controller: CoreController.getInstance(), VpnAuthorization, AppAccessControl, TunConfig, LexiVpnExtension, vpnState, calls, disk, httpState, dispose };
+  return { chain: ProxyChainConfig, uriParser: ClashUriParser, parser: YamlProfileParser, ThemeManager, ResponsiveLayout, BackgroundKeepAlive, RuntimeDiagnostics, GeoDataAssets, RuntimeConfig, store, AppStateStore, controller: CoreController.getInstance(), VpnAuthorization, AppAccessControl, TunConfig, LexiVpnExtension, vpnState, calls, disk, httpState, dispose };
 }
 
 const fixture = `mixed-port: 7890
@@ -526,7 +577,7 @@ test('Persistence: profiles, drafts, order and selection survive cold store relo
   const r = await imported(); pair(r); r.store.moveProxyChainNode(1, 0);
   r.store.selectProxyInGroup(r.store.proxyGroups[0].id, 'C');
   r.store.themeMode = 'light'; r.store.persistState();
-  assert.ok(r.disk.has('/sandbox/lexiclash-state.json'));
+  assert.ok(r.disk.has('/sandbox/yueying-state.json'));
   const savedId = r.store.currentProfileId;
   r.AppStateStore.instance = null;
   const restored = r.AppStateStore.getInstance(); restored.initialize('/sandbox');
@@ -535,6 +586,25 @@ test('Persistence: profiles, drafts, order and selection survive cold store relo
   assert.deepEqual(Array.from(restored.getProxyChainDraft().nodeNames), ['出口 B', '入口, A']);
   assert.equal(restored.proxyGroups[0].selectedName, 'C');
   assert.equal(restored.themeMode, 'light'); assert.equal(restored.chainConnected, false);
+});
+test('Persistence: upgrades the previous state filename without losing saved data', async () => {
+  const r = await imported();
+  const currentPath = '/sandbox/yueying-state.json';
+  const bundleName = 'com.lovexjy.lexiclash';
+  const legacyPath = `/sandbox/${bundleName.split('.').at(-1)}-state.json`;
+  r.store.localeLang = 'en_US';
+  r.store.persistState();
+  const saved = r.disk.get(currentPath);
+  assert.ok(saved);
+  r.disk.set(legacyPath, saved);
+  r.disk.delete(currentPath);
+  r.AppStateStore.instance = null;
+  const restored = r.AppStateStore.getInstance();
+  restored.initialize('/sandbox');
+  assert.equal(restored.localeLang, 'en_US');
+  assert.equal(restored.profiles.length, 1);
+  assert.equal(r.disk.get(currentPath), saved);
+  assert.equal(r.disk.has(legacyPath), false);
 });
 test('Profiles: switching and deleting isolate chain drafts', async () => {
   const r = await imported(); pair(r); const first = r.store.currentProfileId;
@@ -1591,9 +1661,9 @@ test('App routing: saves enabled state, mode, labels and unchecked entries acros
     r.store.removeAppAccessEntry('com.example.browser');
     assert.match(r.AppAccessControl.validationError(r.store.getAppAccessPolicy()), /至少/);
     // Existing state files upgrade with app routing disabled.
-    const legacy = JSON.parse(r.disk.get('/sandbox/lexiclash-state.json'));
+    const legacy = JSON.parse(r.disk.get('/sandbox/yueying-state.json'));
     delete legacy.appAccessList; delete legacy.accessControlMode; delete legacy.accessControlEnabled;
-    r.disk.set('/sandbox/lexiclash-state.json', JSON.stringify(legacy));
+    r.disk.set('/sandbox/yueying-state.json', JSON.stringify(legacy));
     r.store.initialize('/sandbox');
     assert.equal(r.store.accessControlEnabled, false);
     assert.equal(r.store.appAccessList.length, 0);
@@ -1717,9 +1787,9 @@ test('TUN: persists stack and MTU, rejects invalid drafts and upgrades older sta
     r.store.tunStack = 'system'; r.store.tunMtu = 1400;
     r.store.initialize('/sandbox');
     assert.equal(r.store.tunStack, 'mixed'); assert.equal(r.store.tunMtu, 1500);
-    const saved = JSON.parse(r.disk.get('/sandbox/lexiclash-state.json'));
+    const saved = JSON.parse(r.disk.get('/sandbox/yueying-state.json'));
     delete saved.tunSettings;
-    r.disk.set('/sandbox/lexiclash-state.json', JSON.stringify(saved));
+    r.disk.set('/sandbox/yueying-state.json', JSON.stringify(saved));
     r.store.initialize('/sandbox');
     assert.equal(r.store.tunStack, 'system'); assert.equal(r.store.tunMtu, 1400);
   } finally { r.dispose(); }
@@ -1856,9 +1926,9 @@ for (const staleDisabledSetting of [false, true]) {
       await r.store.addNewProfile('主配置', '', 'file', fixture);
       if (staleDisabledSetting) {
         r.store.persistState();
-        const saved = JSON.parse(r.disk.get('/sandbox/lexiclash-state.json'));
+        const saved = JSON.parse(r.disk.get('/sandbox/yueying-state.json'));
         saved.tunEnabled = false; // Ignore the obsolete local-proxy preference during migration.
-        r.disk.set('/sandbox/lexiclash-state.json', JSON.stringify(saved));
+        r.disk.set('/sandbox/yueying-state.json', JSON.stringify(saved));
         r.store.initialize('/sandbox');
       }
       pair(r);
@@ -2226,6 +2296,171 @@ test('KeepAlive non-ACL 2in1: uses MODE_TASK_KEEPING natively and manages Runnin
     assert.equal(r.vpnState.runningLockUnholds, 1);
     assert.equal(r.BackgroundKeepAlive.getActiveMode(), 'none');
   } finally { r.dispose(); }
+});
+
+function buildTestMmdbBuffer(payloadLen = 64) {
+  const marker = Buffer.from('\xab\xcd\xefMaxMind.com', 'latin1');
+  const meta = Buffer.from('\xe9binary\xa0', 'latin1');
+  return Buffer.concat([Buffer.alloc(payloadLen, 0x11), marker, meta]);
+}
+
+function buildTestGeoSiteBuffer() {
+  const makeEntry = payloadText => {
+    const body = Buffer.from(payloadText, 'utf8');
+    assert.ok(body.length < 128);
+    return Buffer.concat([Buffer.from([0x0a, body.length]), body]);
+  };
+  return Buffer.concat([makeEntry('cn-record'), makeEntry('gfw-record')]);
+}
+
+test('GeoDataAssets: seeds missing databases, repairs truncated files, and preserves valid user files', async () => {
+  const validMmdb = buildTestMmdbBuffer();
+  const validGeoSite = buildTestGeoSiteBuffer();
+  let reads = 0;
+  const r = runtime();
+  try {
+    const provider = {
+      getRawFileContent: async name => {
+        reads++;
+        if (name === 'geoip.metadb') return new Uint8Array(validMmdb);
+        if (name === 'geosite.dat') return new Uint8Array(validGeoSite);
+        throw Error('unexpected rawfile ' + name);
+      }
+    };
+
+    // 1. Missing files -> seed both
+    const first = await r.GeoDataAssets.ensureSeeded('/sandbox', provider);
+    assert.deepEqual(Array.from(first), ['geoip.metadb', 'GeoSite.dat']);
+    assert.equal(r.GeoDataAssets.isValidMmdbFile('/sandbox/geoip.metadb'), true);
+    assert.equal(r.GeoDataAssets.isValidGeoSiteFile('/sandbox/GeoSite.dat'), true);
+    assert.equal(reads, 2);
+
+    // 2. Existing valid custom files -> do not overwrite
+    const customMmdb = buildTestMmdbBuffer(96);
+    const customGeoSite = Buffer.concat([buildTestGeoSiteBuffer(), Buffer.from([0x0a, 0x04, 0x31, 0x32, 0x33, 0x34])]);
+    r.disk.set('/sandbox/geoip.metadb', customMmdb);
+    r.disk.set('/sandbox/GeoSite.dat', customGeoSite);
+    const second = await r.GeoDataAssets.ensureSeeded('/sandbox', provider);
+    assert.deepEqual(Array.from(second), []);
+    assert.equal(r.disk.get('/sandbox/geoip.metadb').length, customMmdb.length);
+    assert.equal(r.disk.get('/sandbox/GeoSite.dat').length, customGeoSite.length);
+    assert.equal(reads, 2);
+
+    // 3. Truncated files & invalid Country.mmdb sibling -> delete bad siblings and repair atomically
+    r.disk.set('/sandbox/geoip.metadb', Buffer.alloc(2048, 0x22));
+    r.disk.set('/sandbox/Country.mmdb', Buffer.alloc(128, 0x33));
+    r.disk.set('/sandbox/GeoSite.dat', Buffer.from([0x0a, 0x50, 0x41, 0x42]));
+    const third = await r.GeoDataAssets.ensureSeeded('/sandbox', provider);
+    assert.deepEqual(Array.from(third), ['geoip.metadb', 'GeoSite.dat']);
+    assert.equal(r.disk.has('/sandbox/Country.mmdb'), false);
+    assert.equal(r.GeoDataAssets.isValidMmdbFile('/sandbox/geoip.metadb'), true);
+    assert.equal(r.GeoDataAssets.isValidGeoSiteFile('/sandbox/GeoSite.dat'), true);
+    assert.equal(reads, 4);
+  } finally { r.dispose(); }
+});
+
+test('GeoDataAssets: validates bundled rawfile geoip.metadb & geosite.dat in repo', () => {
+  const r = runtime();
+  try {
+    const rawMmdb = fs.readFileSync(path.join(root, 'entry/src/main/resources/rawfile/geoip.metadb'));
+    const rawGeoSite = fs.readFileSync(path.join(root, 'entry/src/main/resources/rawfile/geosite.dat'));
+    r.disk.set('/sandbox/geoip.metadb', rawMmdb);
+    r.disk.set('/sandbox/GeoSite.dat', rawGeoSite);
+    assert.equal(r.GeoDataAssets.isValidMmdbFile('/sandbox/geoip.metadb'), true);
+    assert.equal(r.GeoDataAssets.isValidGeoSiteFile('/sandbox/GeoSite.dat'), true);
+  } finally { r.dispose(); }
+});
+
+test('RuntimeConfig: normalizes subscription geodata-mode to false so bundled geoip.metadb is used offline', () => {
+  const r = runtime();
+  try {
+    const policy = {
+      mixedPort: 7890, version: 1, mode: 'rule', dnsProxy: '', ipv6: false, blockStun: true,
+      sniffer: true, forceDnsMapping: true, parsePureIp: true, enhancedMode: 'fake-ip',
+      nameservers: ['https://1.1.1.1/dns-query'], fallback: ['https://1.0.0.1/dns-query'],
+      rules: [], selections: {}
+    };
+    const yaml = 'mixed-port: 7890\ngeodata-mode: true\nmode: global\nproxies: []\n';
+    const compiled = r.RuntimeConfig.attach(yaml, policy);
+    assert.equal((compiled.match(/^geodata-mode\s*:/mg) || []).length, 1);
+    assert.match(compiled, /^geodata-mode: false$/m);
+    assert.match(compiled, /^mode: rule$/m);
+  } finally { r.dispose(); }
+});
+
+test('VPN startup: LexiVpnExtension repairs corrupt geodata before launchAsync and reports stalled startup stage on timeout', async () => {
+  const validMmdb = buildTestMmdbBuffer();
+  const validGeoSite = buildTestGeoSiteBuffer();
+  let extension = null;
+  let mmdbValidAtLaunch = false;
+  let geoSiteValidAtLaunch = false;
+  const r = runtime({
+    loaded: true,
+    realTimers: true,
+    vpnHooks: {
+      rawFiles: {
+        'geoip.metadb': validMmdb,
+        'geosite.dat': validGeoSite
+      },
+      onStartAbility: () => {
+        extension = new r.LexiVpnExtension();
+        extension.onCreate();
+      },
+      onStopAbility: () => { if (extension) extension.onDestroy(); },
+      launchAsync: async () => {
+        mmdbValidAtLaunch = r.GeoDataAssets.isValidMmdbFile('/sandbox/geoip.metadb');
+        geoSiteValidAtLaunch = r.GeoDataAssets.isValidGeoSiteFile('/sandbox/GeoSite.dat');
+        return '';
+      }
+    }
+  });
+  try {
+    r.httpState.response.result = JSON.stringify({ version: 'mihomo-test', mode: 'rule', uploadTotal: 0, downloadTotal: 0, connections: [] });
+    r.disk.set('/sandbox/geoip.metadb', Buffer.alloc(1024, 0x99));
+    await r.store.addNewProfile('主配置', '', 'file', fixture);
+    assert.equal(await r.store.toggleRunningAsync(), true);
+    assert.equal(mmdbValidAtLaunch, true, 'geoip.metadb must be valid before launchAsync executes');
+    assert.equal(geoSiteValidAtLaunch, true, 'GeoSite.dat must be valid before launchAsync executes');
+    const st = JSON.parse(r.disk.get('/sandbox/vpn-status.json'));
+    assert.equal(st.status, 'running');
+    assert.equal(st.stage, 'running');
+    await r.store.toggleRunningAsync();
+  } finally { r.dispose(); }
+
+  // Timeout while stalled inside native core must report the stalled stage instead of claiming extension never started.
+  let stalling = false;
+  let nowOffset = 0;
+  const BaseDate = Date;
+  class FastDate extends Date {
+    static now() {
+      if (stalling) nowOffset += 5000;
+      return BaseDate.now() + nowOffset;
+    }
+  }
+
+  let stuckExt = null;
+  const stalled = runtime({
+    loaded: true,
+    realTimers: true,
+    vpnHooks: {
+      Date: FastDate,
+      onStartAbility: () => {
+        stuckExt = new stalled.LexiVpnExtension();
+        stuckExt.onCreate();
+      },
+      onStopAbility: () => { if (stuckExt) stuckExt.onDestroy(); },
+      launchAsync: () => new Promise(() => {
+        stalling = true;
+      })
+    }
+  });
+  try {
+    stalled.httpState.throws = true;
+    await stalled.store.addNewProfile('主配置', '', 'file', fixture);
+    const ok = await stalled.store.toggleRunningAsync();
+    assert.equal(ok, false);
+    assert.match(stalled.store.lastOperationError, /内核配置加载/);
+  } finally { stalled.dispose(); }
 });
 
 (async () => {

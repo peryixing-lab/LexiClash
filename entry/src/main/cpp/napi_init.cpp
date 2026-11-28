@@ -11,7 +11,7 @@
 #undef LOG_DOMAIN
 #undef LOG_TAG
 #define LOG_DOMAIN 0xF1C1
-#define LOG_TAG "LexiClashNAPI"
+#define LOG_TAG "YueyingNAPI"
 
 static std::string g_homeDir = "";
 static int g_coreVersion = 1;
@@ -327,7 +327,7 @@ static napi_value QueueCoreWork(napi_env env, CoreWork* request) {
         request->epoch = FlClashLifecycleEpoch();
     }
     napi_create_promise(env, &request->deferred, &promise);
-    napi_create_string_utf8(env, "LexiClash core", NAPI_AUTO_LENGTH, &resource);
+    napi_create_string_utf8(env, "Yueying core", NAPI_AUTO_LENGTH, &resource);
     if (napi_create_async_work(env, nullptr, resource, ExecuteCoreWork, CompleteCoreWork,
             request, &request->work) != napi_ok ||
         napi_queue_async_work(env, request->work) != napi_ok) {

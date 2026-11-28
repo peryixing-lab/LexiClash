@@ -1,4 +1,4 @@
-// AppStateStore.ets — Clean Initial State & Real Runtime Store for LexiClash (FlClash Mobile)
+// AppStateStore.ets — Application state and runtime persistence.
 
 import {
   AppAccessItem,
@@ -343,7 +343,7 @@ export class AppStateStore {
     this.core.initCore(this.coreHomeDir);
     this.vpnManager.setFilesDir(filesDir);
     this.vpnManager.enableBackgroundWatchdog();
-    const raw: string = this.repository.initialize(filesDir);
+    const raw: string = this.repository.initialize(filesDir, VpnRuntimeManager.BUNDLE_NAME);
     if (raw.length === 0) {
       this.refreshIntranetIpAsync();
       return;

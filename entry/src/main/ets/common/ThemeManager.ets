@@ -370,7 +370,7 @@ export class ThemeManager {
 export class I18n {
   static t(key: string, lang: string): string {
     const isEn: boolean = lang === 'en_US';
-    if (key === 'appName') return isEn ? 'LexiClash' : '跃萤';
+    if (key === 'appName') return isEn ? 'Yueying' : '跃萤';
     if (key === 'dashboard') return isEn ? 'Dashboard' : '仪表盘';
     if (key === 'editDashboard') return isEn ? 'Edit Dashboard' : '编辑仪表盘';
     if (key === 'proxies') return isEn ? 'Proxies' : '代理';

@@ -221,7 +221,7 @@ export class BackgroundKeepAlive {
         return;
       }
       if (BackgroundKeepAlive.idleLock === null) {
-        BackgroundKeepAlive.idleLock = await runningLock.create('LexiClashVpnKeepAlive', lockType);
+        BackgroundKeepAlive.idleLock = await runningLock.create('YueyingVpnKeepAlive', lockType);
       }
       BackgroundKeepAlive.idleLock.hold(BackgroundKeepAlive.RUNNING_LOCK_WINDOW_MS);
     } catch (lockErr) {

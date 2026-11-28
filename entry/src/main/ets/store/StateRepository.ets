@@ -6,12 +6,25 @@ export class StateRepository {
   private lastSaved: string = '';
   errorMessage: string = '';
 
-  initialize(filesDir: string): string {
-    this.filePath = filesDir + '/lexiclash-state.json';
+  initialize(filesDir: string, bundleName: string): string {
+    this.filePath = filesDir + '/yueying-state.json';
+    this.lastSaved = '';
     try {
-      if (!fs.accessSync(this.filePath)) { return ''; }
-      const raw: string = fs.readTextSync(this.filePath);
-      this.lastSaved = raw;
+      if (fs.accessSync(this.filePath)) {
+        this.lastSaved = fs.readTextSync(this.filePath);
+        return this.lastSaved;
+      }
+      // Previous releases used the last component of the bundle name as the filename prefix.
+      const legacyPrefix: string = bundleName.substring(bundleName.lastIndexOf('.') + 1);
+      const legacyPath: string = `${filesDir}/${legacyPrefix}-state.json`;
+      if (!fs.accessSync(legacyPath)) { return ''; }
+      const raw: string = fs.readTextSync(legacyPath);
+      try {
+        fs.renameSync(legacyPath, this.filePath);
+        this.lastSaved = raw;
+      } catch (_migrationError) {
+        // Continue using the loaded data and retry the write on the next save.
+      }
       return raw;
     } catch (error) {
       this.errorMessage = '无法读取本地配置：' + (error as Error).message;
