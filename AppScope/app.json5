@@ -2,7 +2,7 @@
   "app": {
     "bundleName": "com.lovexjy.lexiclash",
     "vendor": "example",
-    "versionCode": 1000001,
+    "versionCode": 1000002,
     "versionName": "1.0.1",
     "buildVersion": "2",
     "icon": "$media:layered_image",
