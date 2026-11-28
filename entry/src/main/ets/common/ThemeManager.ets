@@ -370,6 +370,7 @@ export class ThemeManager {
 export class I18n {
   static t(key: string, lang: string): string {
     const isEn: boolean = lang === 'en_US';
+    if (key === 'appName') return isEn ? 'LexiClash' : '跃萤';
     if (key === 'dashboard') return isEn ? 'Dashboard' : '仪表盘';
     if (key === 'editDashboard') return isEn ? 'Edit Dashboard' : '编辑仪表盘';
     if (key === 'proxies') return isEn ? 'Proxies' : '代理';
@@ -426,7 +427,10 @@ export class I18n {
     if (key === 'general') return isEn ? 'General' : '常规设置';
     if (key === 'disclaimer') return isEn ? 'Disclaimer' : '免责声明';
     if (key === 'developerMode') return isEn ? 'Developer & NAPI Core' : '开发者与内核桥接';
-    if (key === 'about') return isEn ? 'About LexiClash' : '关于 LexiClash';
+    if (key === 'about') return (isEn ? 'About ' : '关于') + I18n.t('appName', lang);
+    if (key === 'aboutDescription') return isEn
+      ? 'A simple, open-source, ad-free proxy client powered by ClashMeta.'
+      : '基于 ClashMeta 的多平台代理客户端，简单易用，开源无广告。';
     return key;
   }
 }

@@ -1,6 +1,6 @@
 // LexiLaunchScreen.ets — Concentric Halo & Progressive Step Launch Screen (modeled on LexiNote-Harmony)
 import { curves } from '@kit.ArkUI';
-import { FlClashColorPalette, ThemeManager } from '../common/ThemeManager';
+import { FlClashColorPalette, I18n, ThemeManager } from '../common/ThemeManager';
 
 @Component
 export struct LexiLaunchScreen {
@@ -161,7 +161,7 @@ export struct LexiLaunchScreen {
         Column() {
           this.brandMark()
 
-          Text('LexiClash')
+          Text(I18n.t('appName', this.localeLang))
             .fontSize(this.compact() ? 26 : 30)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.palette.onSurface)

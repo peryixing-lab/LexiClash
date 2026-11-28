@@ -1181,7 +1181,7 @@ export struct ToolsMainView {
                     .height(76)
                     .borderRadius(22)
 
-                  Text('LexiClash')
+                  Text(I18n.t('appName', this.selectedLocaleLang))
                     .fontSize(22)
                     .fontWeight(FontWeight.Bold)
                     .fontColor(this.palette.onSurface)
@@ -1191,7 +1191,7 @@ export struct ToolsMainView {
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.primary)
 
-                  Text('基于 ClashMeta 的多平台代理客户端，简单易用，开源无广告。')
+                  Text(I18n.t('aboutDescription', this.selectedLocaleLang))
                     .fontSize(13)
                     .fontColor(this.palette.onSurfaceVariant)
                     .textAlign(TextAlign.Center)

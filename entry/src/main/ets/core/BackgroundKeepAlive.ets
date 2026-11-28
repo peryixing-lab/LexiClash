@@ -2,6 +2,7 @@ import { abilityAccessCtrl, bundleManager, common, wantAgent, WantAgent } from '
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { BusinessError, deviceInfo, runningLock } from '@kit.BasicServicesKit';
+import { I18n } from '../common/ThemeManager';
 import { RuntimeDiagnostics } from './RuntimeDiagnostics';
 
 export type LexiKeepAliveMode = 'none' | 'specialScenario' | 'taskKeeping' | 'dataTransfer';
@@ -12,6 +13,7 @@ export class BackgroundKeepAlive {
   private static readonly RELAY_SUSPEND_TIMEOUT_MS: number = 10 * 1000;
 
   private static abilityContext: common.UIAbilityContext | null = null;
+  private static readLocale: (() => string) | undefined;
   private static active: boolean = false;
   private static activeMode: LexiKeepAliveMode = 'none';
   private static activeSlotType: notificationManager.SlotType = notificationManager.SlotType.LIVE_VIEW;
@@ -113,10 +115,11 @@ export class BackgroundKeepAlive {
       }
     };
 
-  static setAbilityContext(context: common.UIAbilityContext | null): void {
+  static setAbilityContext(context: common.UIAbilityContext | null, readLocale?: () => string): void {
     if (context === BackgroundKeepAlive.abilityContext) { return; }
     BackgroundKeepAlive.clearRefreshTimer();
     BackgroundKeepAlive.abilityContext = context;
+    BackgroundKeepAlive.readLocale = readLocale;
     BackgroundKeepAlive.active = false;
     BackgroundKeepAlive.activeMode = 'none';
     BackgroundKeepAlive.continuousTaskId = -1;
@@ -302,7 +305,10 @@ export class BackgroundKeepAlive {
         RuntimeDiagnostics.record(`VPN traffic read fallback bytes=${Math.floor(bytes)}: ${detail}`);
       }
     }
-    const transferred: string = `已传输 ${(bytes / 1048576).toFixed(2)} MiB`;
+    const locale: string = BackgroundKeepAlive.readLocale?.() ?? 'zh_CN';
+    const isEn: boolean = locale === 'en_US';
+    const title: string = `${I18n.t('appName', locale)} VPN`;
+    const transferred: string = `${isEn ? 'Transferred' : '已传输'} ${(bytes / 1048576).toFixed(2)} MiB`;
     const isLiveViewMode: boolean = BackgroundKeepAlive.activeMode === 'dataTransfer' ||
       BackgroundKeepAlive.activeContentType === notificationManager.ContentType.NOTIFICATION_CONTENT_SYSTEM_LIVE_VIEW;
     if (isLiveViewMode) {
@@ -314,7 +320,7 @@ export class BackgroundKeepAlive {
         content: {
           notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_SYSTEM_LIVE_VIEW,
           systemLiveView: {
-            typeCode: 8, title: 'LexiClash VPN', text: transferred,
+            typeCode: 8, title, text: transferred,
             progress: { currentValue: Math.floor(bytes / 1024), isPercentage: false }
           }
         },
@@ -322,7 +328,7 @@ export class BackgroundKeepAlive {
         // TASK_DETECTION observes active DATA_TRANSFER updates past the 10-minute mark.
         template: {
           name: 'downloadTemplate',
-          data: { title: 'LexiClash VPN', fileName: transferred, progressValue: rollingProgress }
+          data: { title, fileName: transferred, progressValue: rollingProgress }
         }
       });
     } else {
@@ -339,9 +345,9 @@ export class BackgroundKeepAlive {
           content: {
             notificationContentType: basicContentType,
             normal: {
-              title: 'LexiClash VPN',
+              title,
               text: transferred,
-              additionalText: '后台保活运行中'
+              additionalText: isEn ? 'Running in the background' : '后台保活运行中'
             }
           }
         });

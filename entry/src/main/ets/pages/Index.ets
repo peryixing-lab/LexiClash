@@ -945,7 +945,7 @@ struct Index {
             .width(28)
             .height(28)
             .borderRadius(8)
-          Text('LexiClash')
+          Text(I18n.t('appName', this.uiLocaleLang))
             .fontSize(17)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.getPalette().onSurface)

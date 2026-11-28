@@ -13,8 +13,9 @@ export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     RuntimeDiagnostics.watch(this.context.filesDir, 'ui');
     RuntimeDiagnostics.record(`UI created: lastExitReason=${launchParam.lastExitReason} lastExitMessage=${launchParam.lastExitMessage} detail=${JSON.stringify(launchParam.lastExitDetailInfo)}`);
-    BackgroundKeepAlive.setAbilityContext(this.context);
-    AppStateStore.getInstance().initialize(this.context.filesDir);
+    const store: AppStateStore = AppStateStore.getInstance();
+    BackgroundKeepAlive.setAbilityContext(this.context, (): string => store.localeLang);
+    store.initialize(this.context.filesDir);
     AppStorage.setOrCreate<boolean>('lexiSystemDark',
       this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');
