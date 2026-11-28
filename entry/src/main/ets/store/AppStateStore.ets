@@ -30,7 +30,12 @@ import {
   ThemeModeKind,
   TrackerRecordItem
 } from '../core/CoreProtocol';
-import { CoreController, LexiServiceCheckResult, SubscriptionFetchResult } from '../core/CoreController';
+import {
+  CoreController,
+  LexiIpClassification,
+  LexiServiceCheckResult,
+  SubscriptionFetchResult
+} from '../core/CoreController';
 import { ParsedYamlSummary, YamlProfileParser } from '../core/YamlProfileParser';
 import { ClashProxyEntry, ClashSeqEditResult, ClashUriBatchResult, ClashUriParser } from '../core/ClashUriParser';
 import { LexiChainBuildResult, ProxyChainConfig } from '../core/ProxyChainConfig';
@@ -100,6 +105,7 @@ export class AppStateStore {
   private lastDownloadTotalSample: number = 0;
   private isPollingLiveStats: boolean = false;
   private managedRuntime: boolean = false;
+  private outboundProbeSeq: number = 0;
   lastOperationError: string = '';
   isVpnTransitioning: boolean = false;
   isChainConnecting: boolean = false;
@@ -1160,8 +1166,7 @@ export class AppStateStore {
         this.lastDownloadTotalSample = 0;
         this.appendLog('info', 'Core', 'Runtime', `VPN TUN & mihomo connected (${this.vpnManager.getKeepAliveStatus()})`);
         this.notify();
-        this.refreshOutboundIp();
-        this.recheckAllServices();
+        this.refreshOutboundAndServices();
         return true;
       } catch (err) {
         this.isRunning = false;
@@ -1233,8 +1238,7 @@ export class AppStateStore {
       this.runTimeSeconds = 0;
       this.memorySnapshot = this.core.queryMemoryStats(true);
       this.appendLog('info', 'Core', 'mihomo', 'Listener started on 127.0.0.1:' + this.mixedPort);
-      this.refreshOutboundIp();
-      this.recheckAllServices();
+      this.refreshOutboundAndServices();
     } else {
       this.coreStatus = 'disconnected';
       this.runTimeSeconds = 0;
@@ -1286,8 +1290,7 @@ export class AppStateStore {
       }
       this.liveConnections = [];
       this.notify();
-      this.refreshOutboundIp();
-      this.recheckAllServices();
+      this.refreshOutboundAndServices();
     } catch (err) {
       this.lastOperationError = err instanceof Error ? err.message : String(err);
       this.notify(false);
@@ -1323,15 +1326,26 @@ export class AppStateStore {
     this.notify();
   }
 
+  private refreshOutboundAndServices(): void {
+    this.refreshOutboundIp()
+      .catch((_err: Error): void => {})
+      .finally((): void => {
+        if (this.isRunning) {
+          this.recheckAllServices();
+        }
+      });
+  }
+
   async refreshOutboundIp(): Promise<void> {
-    if (this.isProbingIp) {
-      return;
-    }
+    const seq: number = ++this.outboundProbeSeq;
     this.isProbingIp = true;
     this.outboundProbeFailed = false;
     this.notify();
 
     const info: OutboundIpModel | null = this.isRunning ? await this.core.probeOutboundIpInfo() : null;
+    if (seq !== this.outboundProbeSeq) {
+      return;
+    }
     if (info !== null) {
       this.outboundIpInfo = info;
       this.outboundProbeFailed = false;
@@ -1340,6 +1354,34 @@ export class AppStateStore {
     }
     this.isProbingIp = false;
     this.notify();
+
+    if (info !== null && info.ipType.length === 0 && this.isRunning) {
+      const probedIp: string = info.ip;
+      const orgText: string = info.organization;
+      const asnText: string = info.asn;
+      this.core.enrichOutboundIpIntel(probedIp, orgText, asnText)
+        .then((classified: LexiIpClassification | null): void => {
+          if (classified === null || classified.ipType.length === 0) {
+            return;
+          }
+          if (seq !== this.outboundProbeSeq || !this.isRunning || this.outboundIpInfo.ip !== probedIp) {
+            return;
+          }
+          this.outboundIpInfo = {
+            ip: this.outboundIpInfo.ip,
+            countryCode: this.outboundIpInfo.countryCode,
+            countryName: this.outboundIpInfo.countryName,
+            ipType: classified.ipType,
+            qualityLevel: classified.qualityLevel,
+            qualityScore: this.outboundIpInfo.qualityScore,
+            organization: this.outboundIpInfo.organization,
+            asn: this.outboundIpInfo.asn,
+            timezone: this.outboundIpInfo.timezone
+          };
+          this.notify(false);
+        })
+        .catch((_err: Error): void => {});
+    }
   }
 
   async recheckAllServices(): Promise<void> {
@@ -1899,8 +1941,7 @@ export class AppStateStore {
       }
       this.liveConnections = [];
       await this.restartVpnAfterConfigChangeAsync();
-      this.refreshOutboundIp();
-      this.recheckAllServices();
+      this.refreshOutboundAndServices();
     } catch (err) {
       this.lastOperationError = err instanceof Error ? err.message : String(err);
       this.notify(false);
@@ -1974,7 +2015,7 @@ export class AppStateStore {
 
     let delay: number = -1;
     if (this.isRunning && this.hasManagedRuntime()) {
-      delay = await this.vpnManager.testProxyDelay(node.name, this.testUrl, 10000);
+      delay = await this.vpnManager.testProxyDelay(node.name, this.testUrl, 5000, 1);
     } else if (this.core.hasOfflineNativeProbes()) {
       const prof: ProfileSubscriptionModel | null = this.getCurrentProfile();
       if (prof !== null) {
@@ -2007,20 +2048,46 @@ export class AppStateStore {
 
     if (this.isRunning && this.hasManagedRuntime()) {
       let cursor: number = 0;
+      let lastNotifyAt: number = 0;
+      let notifyTimer: number = -1;
+      const flushNotify = (): void => {
+        if (notifyTimer !== -1) {
+          clearTimeout(notifyTimer);
+          notifyTimer = -1;
+        }
+        lastNotifyAt = Date.now();
+        this.notify(false);
+      };
+      const scheduleNotify = (): void => {
+        const elapsed: number = Date.now() - lastNotifyAt;
+        if (elapsed >= 100) {
+          flushNotify();
+        } else if (notifyTimer === -1) {
+          notifyTimer = setTimeout((): void => {
+            notifyTimer = -1;
+            lastNotifyAt = Date.now();
+            this.notify(false);
+          }, 100 - elapsed);
+        }
+      };
       const workers: Promise<void>[] = [];
-      const workerCount: number = Math.min(8, targets.length);
+      const workerCount: number = Math.min(16, targets.length);
       for (let w: number = 0; w < workerCount; w++) {
         workers.push((async (): Promise<void> => {
           while (cursor < targets.length) {
             const name: string = targets[cursor++];
             const node: ProxyNodeItem = this.storeNodeOrEnsure(name);
-            node.delayMs = await this.vpnManager.testProxyDelay(name, grp.testUrl || this.testUrl, 10000);
+            node.delayMs = await this.vpnManager.testProxyDelay(name, grp.testUrl || this.testUrl, 3500, 0);
             node.isTesting = false;
-            this.notify(false);
+            scheduleNotify();
           }
         })());
       }
       await Promise.all(workers);
+      if (notifyTimer !== -1) {
+        clearTimeout(notifyTimer);
+        notifyTimer = -1;
+      }
     } else if (this.core.hasOfflineNativeProbes()) {
       const prof: ProfileSubscriptionModel | null = this.getCurrentProfile();
       if (prof !== null && targets.length > 0) {
@@ -2046,7 +2113,7 @@ export class AppStateStore {
             if (snap['done'] === true) {
               break;
             }
-            await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, 200); });
+            await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, 80); });
           }
         }
       }

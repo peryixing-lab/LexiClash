@@ -894,23 +894,32 @@ export class VpnRuntimeManager {
     }
   }
 
-  async testProxyDelay(proxyName: string, testUrl: string, timeoutMs: number = 10000): Promise<number> {
-    const encodedUrl: string = encodeURIComponent(testUrl.length > 0 ? testUrl : 'https://www.gstatic.com/generate_204');
-    for (let attempt: number = 0; attempt < 2; attempt++) {
+  async testProxyDelay(
+    proxyName: string,
+    testUrl: string = '',
+    timeoutMs: number = 4000,
+    maxRetries: number = 0
+  ): Promise<number> {
+    const rawUrl: string = testUrl ?? '';
+    const encodedUrl: string = encodeURIComponent(rawUrl.length > 0 ? rawUrl : 'https://www.gstatic.com/generate_204');
+    for (let attempt: number = 0; attempt <= maxRetries; attempt++) {
       try {
         const raw: string = await this.request(
           `/proxies/${encodeURIComponent(proxyName)}/delay?url=${encodedUrl}&timeout=${timeoutMs}`,
           http.RequestMethod.GET,
           '',
-          timeoutMs + 3000
+          timeoutMs + 1200
         );
         const data: Record<string, Object> = JSON.parse(raw) as Record<string, Object>;
         const delay: number = Number(data['delay'] ?? 0);
         if (delay > 0) {
           return delay;
         }
-      } catch (_err) {
-        // retry once on transient failure
+      } catch (err) {
+        // Do not retry proxy-side mihomo HTTP failures (504/503/408); only retry transient local IPC errors.
+        if (err instanceof Error && err.message.startsWith('控制器返回 HTTP ')) {
+          break;
+        }
       }
     }
     return -1;

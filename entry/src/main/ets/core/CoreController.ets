@@ -85,6 +85,11 @@ export interface LexiIpClassification {
   qualityLevel: 'good' | 'normal' | 'risky';
 }
 
+interface LexiParsedIpCandidate {
+  model: OutboundIpModel;
+  hasIntelFlags: boolean;
+}
+
 export class CoreController {
   private static instance: CoreController | null = null;
   private reqIdCounter: number = 1;
@@ -461,14 +466,15 @@ export class CoreController {
       const response: http.HttpResponse = await client.request(
         `http://ip-api.com/json/${encodeURIComponent(ip)}?fields=status,mobile,proxy,hosting,isp,org,as`,
         {
+          usingProxy: this.runtimeProxy(),
           method: http.RequestMethod.GET,
           expectDataType: http.HttpDataType.STRING,
           usingCache: false,
           reuseConnections: false,
           addressFamily: http.AddressFamily.ONLY_V4,
           header: { 'User-Agent': 'curl/8.4.0' },
-          connectTimeout: 2500,
-          readTimeout: 3500
+          connectTimeout: 1800,
+          readTimeout: 2200
         }
       );
       if (response.responseCode !== 200 || response.result === undefined) {
@@ -489,6 +495,18 @@ export class CoreController {
     } finally {
       client.destroy();
     }
+  }
+
+  async enrichOutboundIpIntel(
+    ip: string,
+    orgText: string,
+    asnStr: string
+  ): Promise<LexiIpClassification | null> {
+    const flags: LexiIpIntelFlags | undefined = await this.fetchIpApiIntel(ip);
+    if (flags === undefined) {
+      return null;
+    }
+    return CoreController.classifyOutboundIp(orgText, asnStr, flags);
   }
 
   async probeOutboundIpInfo(): Promise<OutboundIpModel | null> {
@@ -514,108 +532,182 @@ export class CoreController {
     } catch (error) { return null; }
   }
 
-  private async probeOutboundIpViaHttp(): Promise<OutboundIpModel | null> {
-    const endpoints: string[] = [
-      'https://ipwho.is/?lang=zh-CN',
-      'http://ip-api.com/json/?fields=status,country,countryCode,timezone,isp,org,as,mobile,proxy,hosting,query',
-      'https://api.ipapi.is/',
-      'https://api.ip.sb/geoip',
-      'https://ipinfo.io/json'
-    ];
-    for (let i: number = 0; i < endpoints.length; i++) {
-      const endpoint: string = endpoints[i];
-      const client: http.HttpRequest = http.createHttp();
-      try {
-        const response: http.HttpResponse = await client.request(endpoint, {
-          usingProxy: this.runtimeProxy(),
-          method: http.RequestMethod.GET,
-          expectDataType: http.HttpDataType.STRING,
-          usingCache: false,
-          reuseConnections: false,
-          addressFamily: http.AddressFamily.ONLY_V4,
-          header: { 'User-Agent': 'curl/8.4.0' },
-          connectTimeout: 5000,
-          readTimeout: 7000
-        });
-        if (response.responseCode !== 200 || response.result === undefined) {
-          continue;
-        }
-        const data: Record<string, Object> = JSON.parse(String(response.result)) as Record<string, Object>;
-        if (data['success'] === false || data['status'] === 'fail') {
-          continue;
-        }
-        const resolvedIp: string = String(data['ip'] ?? data['query'] ?? '');
-        if (resolvedIp.length === 0) {
-          continue;
-        }
-        const connObj: Record<string, Object> | undefined = CoreController.extractObject(data['connection']);
-        const tzObj: Record<string, Object> | undefined = CoreController.extractObject(data['timezone']);
-        const locObj: Record<string, Object> | undefined = CoreController.extractObject(data['location']);
-        const asnObj: Record<string, Object> | undefined = CoreController.extractObject(data['asn']);
-        const companyObj: Record<string, Object> | undefined = CoreController.extractObject(data['company']);
+  private parseOutboundIpPayload(data: Record<string, Object>): LexiParsedIpCandidate | null {
+    if (data['success'] === false || data['status'] === 'fail') {
+      return null;
+    }
+    const resolvedIp: string = String(data['ip'] ?? data['query'] ?? '');
+    if (resolvedIp.length === 0) {
+      return null;
+    }
+    const connObj: Record<string, Object> | undefined = CoreController.extractObject(data['connection']);
+    const tzObj: Record<string, Object> | undefined = CoreController.extractObject(data['timezone']);
+    const locObj: Record<string, Object> | undefined = CoreController.extractObject(data['location']);
+    const asnObj: Record<string, Object> | undefined = CoreController.extractObject(data['asn']);
+    const companyObj: Record<string, Object> | undefined = CoreController.extractObject(data['company']);
 
-        const orgText: string = connObj && typeof connObj['isp'] === 'string'
-          ? String(connObj['isp'])
-          : (companyObj && typeof companyObj['name'] === 'string'
-            ? String(companyObj['name'])
-            : String(data['company'] ?? data['isp'] ?? data['organization'] ?? data['org'] ?? ''));
+    const orgText: string = connObj && typeof connObj['isp'] === 'string'
+      ? String(connObj['isp'])
+      : (companyObj && typeof companyObj['name'] === 'string'
+        ? String(companyObj['name'])
+        : String(data['company'] ?? data['isp'] ?? data['organization'] ?? data['org'] ?? ''));
 
-        let asnNum: number = connObj && typeof connObj['asn'] === 'number'
-          ? Number(connObj['asn'])
-          : (asnObj && typeof asnObj['asn'] === 'number'
-            ? Number(asnObj['asn'])
-            : Number(data['asn'] ?? 0));
-        const asnCandidate: string = String(data['as'] ?? data['asn'] ?? orgText);
-        if ((isNaN(asnNum) || asnNum <= 0) && asnCandidate.startsWith('AS')) {
-          const sp: number = asnCandidate.indexOf(' ');
-          const parsedAsn: number = Number(sp > 2 ? asnCandidate.substring(2, sp) : asnCandidate.substring(2));
-          if (!isNaN(parsedAsn) && parsedAsn > 0) {
-            asnNum = parsedAsn;
-          }
-        }
-        const asnStr: string = !isNaN(asnNum) && asnNum > 0 ? `AS${asnNum}` : '';
-
-        let flags: LexiIpIntelFlags = {
-          isHosting: data['hosting'] === true,
-          isDatacenter: data['is_datacenter'] === true,
-          isMobile: data['mobile'] === true || data['is_mobile'] === true,
-          isProxy: data['proxy'] === true || data['is_proxy'] === true || data['is_vpn'] === true,
-          isTor: data['is_tor'] === true,
-          isAbuser: data['is_abuser'] === true,
-          isBogon: data['is_bogon'] === true,
-          asnType: asnObj && typeof asnObj['type'] === 'string' ? String(asnObj['type']) : '',
-          companyType: companyObj && typeof companyObj['type'] === 'string' ? String(companyObj['type']) : '',
-          hasIntelFlags: typeof data['hosting'] === 'boolean' || typeof data['is_datacenter'] === 'boolean' || typeof data['mobile'] === 'boolean'
-        };
-
-        if (!flags.hasIntelFlags) {
-          const enriched: LexiIpIntelFlags | undefined = await this.fetchIpApiIntel(resolvedIp);
-          if (enriched !== undefined) {
-            flags = enriched;
-          }
-        }
-
-        const classified: LexiIpClassification = CoreController.classifyOutboundIp(orgText, asnStr, flags);
-        return {
-          ip: resolvedIp,
-          countryCode: String(data['country_code'] ?? data['countryCode'] ?? locObj?.['country_code'] ?? data['country'] ?? ''),
-          countryName: String(data['country'] ?? locObj?.['country'] ?? data['region'] ?? ''),
-          ipType: classified.ipType,
-          qualityLevel: classified.qualityLevel,
-          qualityScore: 0,
-          organization: orgText,
-          asn: asnStr,
-          timezone: tzObj && typeof tzObj['id'] === 'string'
-            ? String(tzObj['id'])
-            : String(data['timezone'] ?? locObj?.['timezone'] ?? '')
-        };
-      } catch (_err) {
-        // retry next geoip endpoint
-      } finally {
-        client.destroy();
+    let asnNum: number = connObj && typeof connObj['asn'] === 'number'
+      ? Number(connObj['asn'])
+      : (asnObj && typeof asnObj['asn'] === 'number'
+        ? Number(asnObj['asn'])
+        : Number(data['asn'] ?? 0));
+    const asnCandidate: string = String(data['as'] ?? data['asn'] ?? orgText);
+    if ((isNaN(asnNum) || asnNum <= 0) && asnCandidate.startsWith('AS')) {
+      const sp: number = asnCandidate.indexOf(' ');
+      const parsedAsn: number = Number(sp > 2 ? asnCandidate.substring(2, sp) : asnCandidate.substring(2));
+      if (!isNaN(parsedAsn) && parsedAsn > 0) {
+        asnNum = parsedAsn;
       }
     }
-    return null;
+    const asnStr: string = !isNaN(asnNum) && asnNum > 0 ? `AS${asnNum}` : '';
+
+    const flags: LexiIpIntelFlags = {
+      isHosting: data['hosting'] === true,
+      isDatacenter: data['is_datacenter'] === true,
+      isMobile: data['mobile'] === true || data['is_mobile'] === true,
+      isProxy: data['proxy'] === true || data['is_proxy'] === true || data['is_vpn'] === true,
+      isTor: data['is_tor'] === true,
+      isAbuser: data['is_abuser'] === true,
+      isBogon: data['is_bogon'] === true,
+      asnType: asnObj && typeof asnObj['type'] === 'string' ? String(asnObj['type']) : '',
+      companyType: companyObj && typeof companyObj['type'] === 'string' ? String(companyObj['type']) : '',
+      hasIntelFlags: typeof data['hosting'] === 'boolean' ||
+        typeof data['is_datacenter'] === 'boolean' ||
+        typeof data['mobile'] === 'boolean'
+    };
+
+    const classified: LexiIpClassification = CoreController.classifyOutboundIp(orgText, asnStr, flags);
+    return {
+      hasIntelFlags: flags.hasIntelFlags === true,
+      model: {
+        ip: resolvedIp,
+        countryCode: String(data['country_code'] ?? data['countryCode'] ?? locObj?.['country_code'] ?? data['country'] ?? ''),
+        countryName: String(data['country'] ?? locObj?.['country'] ?? data['region'] ?? ''),
+        ipType: classified.ipType,
+        qualityLevel: classified.qualityLevel,
+        qualityScore: 0,
+        organization: orgText,
+        asn: asnStr,
+        timezone: tzObj && typeof tzObj['id'] === 'string'
+          ? String(tzObj['id'])
+          : String(data['timezone'] ?? locObj?.['timezone'] ?? '')
+      }
+    };
+  }
+
+  private async fetchOutboundIpEndpoint(
+    endpoint: string,
+    connectTimeout: number,
+    readTimeout: number,
+    activeClients: http.HttpRequest[]
+  ): Promise<LexiParsedIpCandidate | null> {
+    const client: http.HttpRequest = http.createHttp();
+    activeClients.push(client);
+    try {
+      const response: http.HttpResponse = await client.request(endpoint, {
+        usingProxy: this.runtimeProxy(),
+        method: http.RequestMethod.GET,
+        expectDataType: http.HttpDataType.STRING,
+        usingCache: false,
+        reuseConnections: false,
+        addressFamily: http.AddressFamily.ONLY_V4,
+        header: { 'User-Agent': 'curl/8.4.0' },
+        connectTimeout: connectTimeout,
+        readTimeout: readTimeout
+      });
+      if (response.responseCode !== 200 || response.result === undefined) {
+        return null;
+      }
+      const data: Record<string, Object> = JSON.parse(String(response.result)) as Record<string, Object>;
+      return this.parseOutboundIpPayload(data);
+    } catch (_err) {
+      return null;
+    } finally {
+      const idx: number = activeClients.indexOf(client);
+      if (idx >= 0) {
+        activeClients.splice(idx, 1);
+        try {
+          client.destroy();
+        } catch (_destroyErr) {
+          // Ignore request teardown error.
+        }
+      }
+    }
+  }
+
+  private raceOutboundIpEndpoints(
+    endpoints: string[],
+    connectTimeout: number,
+    readTimeout: number
+  ): Promise<LexiParsedIpCandidate | null> {
+    if (endpoints.length === 0) {
+      return Promise.resolve<LexiParsedIpCandidate | null>(null);
+    }
+    return new Promise<LexiParsedIpCandidate | null>((resolve: (value: LexiParsedIpCandidate | null) => void): void => {
+      const activeClients: http.HttpRequest[] = [];
+      let settled: boolean = false;
+      let remaining: number = endpoints.length;
+      const settleWinner = (winner: LexiParsedIpCandidate): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        const pending: http.HttpRequest[] = activeClients.splice(0, activeClients.length);
+        for (let k: number = 0; k < pending.length; k++) {
+          try {
+            pending[k].destroy();
+          } catch (_destroyErr) {
+            // Ignore cleanup errors on slower losing requests.
+          }
+        }
+        resolve(winner);
+      };
+      for (let i: number = 0; i < endpoints.length; i++) {
+        this.fetchOutboundIpEndpoint(endpoints[i], connectTimeout, readTimeout, activeClients)
+          .then((candidate: LexiParsedIpCandidate | null): void => {
+            if (!settled && candidate !== null) {
+              settleWinner(candidate);
+              return;
+            }
+            remaining--;
+            if (!settled && remaining <= 0) {
+              settled = true;
+              resolve(null);
+            }
+          })
+          .catch((): void => {
+            remaining--;
+            if (!settled && remaining <= 0) {
+              settled = true;
+              resolve(null);
+            }
+          });
+      }
+    });
+  }
+
+  private async probeOutboundIpViaHttp(): Promise<OutboundIpModel | null> {
+    const tier1: string[] = [
+      'http://ip-api.com/json/?fields=status,country,countryCode,timezone,isp,org,as,mobile,proxy,hosting,query',
+      'https://api.ip.sb/geoip',
+      'https://ipwho.is/?lang=zh-CN'
+    ];
+    const primary: LexiParsedIpCandidate | null = await this.raceOutboundIpEndpoints(tier1, 2000, 2800);
+    if (primary !== null) {
+      return primary.model;
+    }
+    const tier2: string[] = [
+      'https://api.ipapi.is/',
+      'https://ipinfo.io/json'
+    ];
+    const fallback: LexiParsedIpCandidate | null = await this.raceOutboundIpEndpoints(tier2, 2800, 3500);
+    return fallback !== null ? fallback.model : null;
   }
 
   async probeSingleServiceUrl(name: string, url: string): Promise<LexiServiceCheckResult> {
@@ -624,13 +716,13 @@ export class CoreController {
     try {
       const resp: http.HttpResponse = await client.request(url, {
         usingProxy: this.runtimeProxy(),
-        method: http.RequestMethod.GET,
+        method: http.RequestMethod.HEAD,
         usingCache: false,
         reuseConnections: false,
         addressFamily: http.AddressFamily.ONLY_V4,
         header: { 'User-Agent': 'FlClash/v0.8.98' },
-        connectTimeout: 6000,
-        readTimeout: 6500
+        connectTimeout: 3000,
+        readTimeout: 3500
       });
       const elapsed: number = Math.max(1, Date.now() - startMs);
       if (resp.responseCode >= 200 && resp.responseCode < 500) {
@@ -661,13 +753,25 @@ export class CoreController {
         'bilibili': 'https://www.bilibili.com',
         'tiktok': 'https://www.tiktok.com'
       };
-      const tasks: Promise<LexiServiceCheckResult>[] = [];
-      for (let i: number = 0; i < names.length; i++) {
-        const lower: string = names[i].toLowerCase();
-        const targetUrl: string = urlMap[lower] ?? `https://www.${lower}.com`;
-        tasks.push(this.probeSingleServiceUrl(names[i], targetUrl));
+      if (names.length === 0) {
+        return [];
       }
-      return await Promise.all(tasks);
+      const results: LexiServiceCheckResult[] = new Array<LexiServiceCheckResult>(names.length);
+      let cursor: number = 0;
+      const workerCount: number = Math.min(6, names.length);
+      const workers: Promise<void>[] = [];
+      for (let w: number = 0; w < workerCount; w++) {
+        workers.push((async (): Promise<void> => {
+          while (cursor < names.length) {
+            const idx: number = cursor++;
+            const lower: string = names[idx].toLowerCase();
+            const targetUrl: string = urlMap[lower] ?? `https://www.${lower}.com`;
+            results[idx] = await this.probeSingleServiceUrl(names[idx], targetUrl);
+          }
+        })());
+      }
+      await Promise.all(workers);
+      return results;
     }
     const raw: string = this.invokeMethod(CoreMethodNames.PROBE_SERVICES,
       JSON.stringify({ names: names, 'proxy-name': '', timeout: 4000 }));

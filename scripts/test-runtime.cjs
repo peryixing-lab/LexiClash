@@ -1264,6 +1264,7 @@ test('KeepAlive: an open-ended transfer stays unfinished while displaying real t
     assert.ok(r.vpnState.notifications.length >= 2);
     for (const notification of r.vpnState.notifications) {
       assert.equal(notification.id, 71);
+      assert.equal(notification.isAlertOnce, true);
       assert.equal(notification.template.name, 'downloadTemplate');
       assert.ok(notification.template.data.progressValue >= 1 && notification.template.data.progressValue <= 99);
       assert.equal(notification.template.data.fileName, '已传输 3.00 MiB');
@@ -2087,7 +2088,7 @@ test('VPN recovery: skips relaunch while user stopVpn is in flight and waits for
   } finally { r.dispose(); }
 });
 
-test('KeepAlive: uses MODE_SPECIAL_SCENARIO_PROCESSING with dialog consent and survives non-fatal basic notification failures', async () => {
+test('KeepAlive: uses MODE_SPECIAL_SCENARIO_PROCESSING with dialog consent and stays silent without duplicate notifications', async () => {
   let extension;
   let rejectBasicNotification = true;
   const r = runtime({
@@ -2107,6 +2108,7 @@ test('KeepAlive: uses MODE_SPECIAL_SCENARIO_PROCESSING with dialog consent and s
     }
   });
   try {
+    r.RuntimeDiagnostics.watch('/sandbox', 'ui');
     await r.store.addNewProfile('主配置', '', 'file', fixture);
     r.httpState.response.result = JSON.stringify({ version: 'mihomo-test', mode: 'rule', uploadTotal: 1024, downloadTotal: 2048, connections: [] });
     assert.equal(await r.store.toggleRunningAsync(), true);
@@ -2120,7 +2122,9 @@ test('KeepAlive: uses MODE_SPECIAL_SCENARIO_PROCESSING with dialog consent and s
     assert.equal(r.vpnState.runningLockHolds.length, 0, 'specialScenario ACL mode must not acquire non-ACL RunningLock');
     rejectBasicNotification = false;
     await new Promise(res => setTimeout(res, 25));
-    assert.ok(r.vpnState.notifications.some(n => n.id === 72 && n.content?.notificationContentType === 0));
+    assert.equal(r.vpnState.notifications.length, 0, 'specialScenario must rely on silent OS bgtaskmgr notification instead of triggering ringtone updates');
+    const combinedLog = (r.disk.get('/sandbox/runtime-ui.log') || '') + '\n' + (r.disk.get('/sandbox/runtime-vpn.log') || '');
+    assert.match(combinedLog, /VPN keepalive heartbeat ok mode=specialScenario/);
     await r.store.toggleRunningAsync();
     assert.deepEqual(r.vpnState.keepAliveStoppedIds, [92]);
     assert.equal(r.BackgroundKeepAlive.getActiveMode(), 'none');
@@ -2251,6 +2255,7 @@ test('KeepAlive non-ACL phone: rolls progressValue 1..99, holds/renews RunningLo
     const progresses = r.vpnState.notifications.map(n => n.template?.data?.progressValue);
     assert.ok(progresses.length >= 2);
     assert.ok(progresses.every(p => p >= 1 && p <= 99));
+    assert.ok(r.vpnState.notifications.every(n => n.isAlertOnce === true), 'dataTransfer updates must set isAlertOnce=true');
     assert.notEqual(progresses[1], progresses[0]);
     assert.ok(r.vpnState.runningLockHolds.length >= 2, 'Periodic tick must renew RunningLock window');
 
@@ -2272,7 +2277,7 @@ test('KeepAlive non-ACL phone: rolls progressValue 1..99, holds/renews RunningLo
   } finally { r.dispose(); }
 });
 
-test('KeepAlive non-ACL 2in1: uses MODE_TASK_KEEPING natively and manages RunningLock', async () => {
+test('KeepAlive non-ACL 2in1: uses MODE_TASK_KEEPING silently without duplicate notifications and manages RunningLock', async () => {
   const r = runtime({
     realTimers: true,
     vpnHooks: {
@@ -2289,7 +2294,7 @@ test('KeepAlive non-ACL 2in1: uses MODE_TASK_KEEPING natively and manages Runnin
     assert.equal(r.vpnState.runningLockHolds.length, 1);
     assert.equal(r.vpnState.runningLockHolds[0].type, 129);
     await new Promise(res => setTimeout(res, 25));
-    assert.ok(r.vpnState.notifications.some(n => n.id === 73 && n.content?.notificationContentType === 0));
+    assert.equal(r.vpnState.notifications.length, 0);
     assert.ok(r.vpnState.runningLockHolds.length >= 2);
     await r.BackgroundKeepAlive.stop();
     assert.deepEqual(r.vpnState.keepAliveStoppedIds, [93]);
@@ -2461,6 +2466,171 @@ test('VPN startup: LexiVpnExtension repairs corrupt geodata before launchAsync a
     assert.equal(ok, false);
     assert.match(stalled.store.lastOperationError, /内核配置加载/);
   } finally { stalled.dispose(); }
+});
+
+test('CoreController: races Tier-1 outbound IP endpoints in parallel, destroys losers, and falls back to Tier-2', async () => {
+  const tier1Mode = { failAll: false };
+  const r = runtime({
+    loaded: true,
+    realTimers: true,
+    vpnHooks: {
+      httpHandler: async url => {
+        if (url.includes('ip-api.com/json/?fields')) {
+          if (tier1Mode.failAll) return { responseCode: 503, result: '' };
+          await new Promise(res => setTimeout(res, 120));
+          return { responseCode: 500, result: '' };
+        }
+        if (url.includes('api.ip.sb')) {
+          if (tier1Mode.failAll) throw Error('timeout');
+          await new Promise(res => setTimeout(res, 5));
+          return { responseCode: 200, result: JSON.stringify({ ip: '198.51.100.77', country_code: 'HK', country: 'Hong Kong', organization: 'Cloudflare', asn: 13335, timezone: 'Asia/Hong_Kong' }) };
+        }
+        if (url.includes('ipwho.is')) {
+          if (tier1Mode.failAll) return { responseCode: 200, result: JSON.stringify({ success: false }) };
+          await new Promise(res => setTimeout(res, 150));
+          return { responseCode: 200, result: JSON.stringify({ success: true, ip: '203.0.113.99' }) };
+        }
+        if (url.includes('ipapi.is')) {
+          return { responseCode: 200, result: JSON.stringify({ ip: '203.0.113.55', location: { country_code: 'JP', country: 'Japan' }, company: { name: 'NTT Communications', type: 'isp' }, asn: { asn: 4713, type: 'isp' } }) };
+        }
+        if (url.includes('ipinfo.io')) {
+          await new Promise(res => setTimeout(res, 80));
+          return { responseCode: 200, result: JSON.stringify({ ip: '203.0.113.66' }) };
+        }
+        return { responseCode: 404, result: '' };
+      }
+    }
+  });
+  try {
+    r.controller.setVpnTunnelActive(true);
+    r.controller.setRuntimeProxyPort(7890);
+    const t0 = Date.now();
+    const fast = await r.controller.probeOutboundIpInfo();
+    const elapsed = Date.now() - t0;
+    assert.equal(fast.ip, '198.51.100.77');
+    assert.equal(fast.countryCode, 'HK');
+    assert.equal(r.httpState.requests.length, 3, 'Tier-1 must launch all 3 endpoints immediately');
+    assert.ok(elapsed < 80, `Winner must resolve immediately instead of waiting on slow/failing peers (${elapsed}ms)`);
+    assert.equal(r.httpState.destroyed, 3, 'All losing HttpRequest instances must be destroyed once a winner resolves');
+
+    tier1Mode.failAll = true;
+    r.httpState.requests.length = 0;
+    r.httpState.destroyed = 0;
+    const fallback = await r.controller.probeOutboundIpInfo();
+    assert.equal(fallback.ip, '203.0.113.55');
+    assert.equal(fallback.ipType, 'Residential');
+    assert.equal(r.httpState.requests.length, 5);
+    assert.equal(r.httpState.destroyed, 5);
+  } finally { r.dispose(); }
+});
+
+test('AppStateStore: newer refreshOutboundIp supersedes stale in-flight probe', async () => {
+  let callIndex = 0;
+  const r = runtime({
+    loaded: true,
+    realTimers: true,
+    vpnHooks: {
+      httpHandler: async url => {
+        if (!url.includes('ip-api.com')) {
+          return { responseCode: 503, result: '' };
+        }
+        const mine = ++callIndex;
+        if (mine === 1) {
+          await new Promise(res => setTimeout(res, 40));
+          return { responseCode: 200, result: JSON.stringify({ status: 'success', query: '198.51.100.1', countryCode: 'US', country: 'United States', isp: 'Old ISP', as: 'AS64501 Old', hosting: true }) };
+        }
+        await new Promise(res => setTimeout(res, 5));
+        return { responseCode: 200, result: JSON.stringify({ status: 'success', query: '198.51.100.2', countryCode: 'JP', country: 'Japan', isp: 'New ISP', as: 'AS64502 New', hosting: false }) };
+      }
+    }
+  });
+  try {
+    r.store.isRunning = true;
+    r.controller.setVpnTunnelActive(true);
+    const first = r.store.refreshOutboundIp();
+    const second = r.store.refreshOutboundIp();
+    await Promise.all([first, second]);
+    await new Promise(res => setTimeout(res, 60));
+    assert.equal(r.store.outboundIpInfo.ip, '198.51.100.2');
+    assert.equal(r.store.outboundIpInfo.countryCode, 'JP');
+    assert.equal(r.store.isProbingIp, false);
+  } finally { r.dispose(); }
+});
+
+test('CoreController: probeServiceAvailability uses HEAD with bounded 6-worker concurrency', async () => {
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const r = runtime({
+    loaded: true,
+    realTimers: true,
+    vpnHooks: {
+      httpHandler: async (_url, options) => {
+        assert.equal(options.method, 'HEAD');
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise(res => setTimeout(res, 8));
+        inFlight--;
+        return { responseCode: 204, result: '' };
+      }
+    }
+  });
+  try {
+    r.controller.setVpnTunnelActive(true);
+    const names = ['google', 'github', 'openai', 'claude', 'youtube', 'netflix', 'spotify', 'disney', 'gemini', 'discord', 'bilibili', 'tiktok'];
+    const out = await r.controller.probeServiceAvailability(names);
+    assert.equal(out.length, 12);
+    assert.ok(out.every(item => item.status === 'available' && item.delay > 0));
+    assert.ok(maxInFlight <= 6 && maxInFlight >= 2, `Expected 2..6 concurrent workers, saw ${maxInFlight}`);
+  } finally { r.dispose(); }
+});
+
+test('VpnRuntimeManager & AppStateStore: fast delay tests skip HTTP proxy failure retries and batch 16 workers at 3500ms', async () => {
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const delayRequests = [];
+  const r = runtime({
+    loaded: true,
+    realTimers: true,
+    vpnHooks: {
+      httpHandler: async url => {
+        if (!url.includes('/delay')) return { responseCode: 200, result: JSON.stringify({ uploadTotal: 0, downloadTotal: 0 }) };
+        delayRequests.push(url);
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise(res => setTimeout(res, 8));
+        inFlight--;
+        if (url.includes('dead')) {
+          return { responseCode: 504, result: JSON.stringify({ message: 'Get "https://www.gstatic.com/generate_204": i/o timeout' }) };
+        }
+        return { responseCode: 200, result: JSON.stringify({ delay: 88 }) };
+      }
+    }
+  });
+  try {
+    // 1. Direct testProxyDelay against HTTP 504 proxy timeout does not retry by default.
+    const deadDelay = await r.store.vpnManager.testProxyDelay('dead-node');
+    assert.equal(deadDelay, -1);
+    assert.equal(delayRequests.length, 1);
+    assert.match(delayRequests[0], /timeout=4000/);
+
+    // 2. Group delay batch runs up to 16 workers with 3500ms timeout and single attempt per node.
+    delayRequests.length = 0;
+    const nodeDefs = Array.from({ length: 20 }, (_, i) => `{ name: 'n${i}${i % 5 === 0 ? '-dead' : ''}', type: http, server: 127.0.0.1, port: ${8000 + i} }`).join('\n  - ');
+    const nodeNames = Array.from({ length: 20 }, (_, i) => `n${i}${i % 5 === 0 ? '-dead' : ''}`);
+    const yaml20 = `mixed-port: 7890\nmode: rule\nproxies:\n  - ${nodeDefs}\nproxy-groups:\n  - name: BatchGroup\n    type: select\n    proxies: [${nodeNames.join(', ')}]\nrules:\n  - MATCH,BatchGroup\n`;
+    await r.store.addNewProfile('批量测速', '', 'file', yaml20);
+    r.store.isRunning = true;
+    r.store.managedRuntime = true;
+    let notifyCount = 0;
+    r.store.subscribe(() => { notifyCount++; });
+    await r.store.testGroupDelays(r.store.proxyGroups[0].id);
+    assert.equal(delayRequests.length, 20, 'Dead nodes in group batch must not double-retry');
+    assert.ok(delayRequests.every(u => u.includes('timeout=3500')));
+    assert.ok(maxInFlight >= 10 && maxInFlight <= 16, `Expected 10..16 concurrent group workers, saw ${maxInFlight}`);
+    assert.ok(notifyCount < 20, `Throttled notifications should collapse bursts (saw ${notifyCount})`);
+    assert.equal(r.store.getNodeByName('n0-dead').delayMs, -1);
+    assert.equal(r.store.getNodeByName('n1').delayMs, 88);
+  } finally { r.dispose(); }
 });
 
 (async () => {

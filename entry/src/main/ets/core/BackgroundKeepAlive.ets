@@ -305,18 +305,18 @@ export class BackgroundKeepAlive {
         RuntimeDiagnostics.record(`VPN traffic read fallback bytes=${Math.floor(bytes)}: ${detail}`);
       }
     }
-    const locale: string = BackgroundKeepAlive.readLocale?.() ?? 'zh_CN';
-    const isEn: boolean = locale === 'en_US';
-    const title: string = `${I18n.t('appName', locale)} VPN`;
-    const transferred: string = `${isEn ? 'Transferred' : '已传输'} ${(bytes / 1048576).toFixed(2)} MiB`;
-    const isLiveViewMode: boolean = BackgroundKeepAlive.activeMode === 'dataTransfer' ||
-      BackgroundKeepAlive.activeContentType === notificationManager.ContentType.NOTIFICATION_CONTENT_SYSTEM_LIVE_VIEW;
-    if (isLiveViewMode) {
+    const publishedNotification: boolean = BackgroundKeepAlive.activeMode === 'dataTransfer';
+    if (publishedNotification) {
+      const locale: string = BackgroundKeepAlive.readLocale?.() ?? 'zh_CN';
+      const isEn: boolean = locale === 'en_US';
+      const title: string = `${I18n.t('appName', locale)} VPN`;
+      const transferred: string = `${isEn ? 'Transferred' : '已传输'} ${(bytes / 1048576).toFixed(2)} MiB`;
       BackgroundKeepAlive.progressTick = (BackgroundKeepAlive.progressTick + 1) % 99;
       const rollingProgress: number = ((Math.floor(bytes / 65536) + BackgroundKeepAlive.progressTick) % 99) + 1;
       await notificationManager.publish({
         id: notificationId,
         notificationSlotType: notificationManager.SlotType.LIVE_VIEW,
+        isAlertOnce: true,
         content: {
           notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_SYSTEM_LIVE_VIEW,
           systemLiveView: {
@@ -331,40 +331,17 @@ export class BackgroundKeepAlive {
           data: { title, fileName: transferred, progressValue: rollingProgress }
         }
       });
-    } else {
-      try {
-        const basicContentType: notificationManager.ContentType =
-          notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT ??
-          notificationManager.ContentType.NOTIFICATION_CONTENT_SYSTEM_LIVE_VIEW;
-        const slotType: notificationManager.SlotType = BackgroundKeepAlive.activeSlotType ??
-          notificationManager.SlotType.SERVICE_INFORMATION ??
-          notificationManager.SlotType.LIVE_VIEW;
-        await notificationManager.publish({
-          id: notificationId,
-          notificationSlotType: slotType,
-          content: {
-            notificationContentType: basicContentType,
-            normal: {
-              title,
-              text: transferred,
-              additionalText: isEn ? 'Running in the background' : '后台保活运行中'
-            }
-          }
-        });
-      } catch (pubErr) {
-        // System already owns and displays the persistent normal notification for
-        // non-live-view continuous tasks; never tear down protection if publish is rejected.
-        RuntimeDiagnostics.record(
-          `Continuous task notification update skipped: ${BackgroundKeepAlive.describeError(pubErr as BusinessError)}`
-        );
-      }
     }
     if (!initial && (BackgroundKeepAlive.activeMode === 'dataTransfer' || BackgroundKeepAlive.activeMode === 'taskKeeping')) {
       await BackgroundKeepAlive.acquireOrRenewRunningLock();
     }
     if (generation !== BackgroundKeepAlive.generation) { return; }
     BackgroundKeepAlive.lastError = '';
-    RuntimeDiagnostics.record(`VPN transfer progress published id=${notificationId} bytes=${Math.floor(bytes)}`);
+    if (publishedNotification) {
+      RuntimeDiagnostics.record(`VPN transfer progress published id=${notificationId} bytes=${Math.floor(bytes)}`);
+    } else {
+      RuntimeDiagnostics.record(`VPN keepalive heartbeat ok mode=${BackgroundKeepAlive.activeMode} bytes=${Math.floor(bytes)}`);
+    }
   }
 
   private static scheduleProgress(notificationId: number, readBytes: () => Promise<number>, generation: number): void {
