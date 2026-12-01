@@ -1,4 +1,4 @@
-# 跃萤（Yueying）
+# 跃萤（Yueying/LexiClash）
 
 面向 **HarmonyOS 7 及以上版本**的原生代理客户端，使用 ArkTS / ArkUI 构建界面，通过 C++ / N-API 桥接 Go 代理内核。
 
