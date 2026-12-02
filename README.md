@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./docs/banner.png" alt="LexiClash 跃萤" width="100%" />
+</p>
+
 # 跃萤（Yueying / LexiClash）
 
 > 面向 **HarmonyOS 7 及以上版本**的原生代理客户端——用 ArkTS / ArkUI 写界面、靠 C++ / N-API 桥接 Go（mihomo）代理内核，不套壳、无广告、配置完全掌控在自己手里。
