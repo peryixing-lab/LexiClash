@@ -2,7 +2,30 @@
   <img src="./docs/banner.png" alt="LexiClash 跃萤" width="100%" />
 </p>
 
-# 跃萤（Yueying / LexiClash）
+<h1 align="center">跃萤 · LexiClash</h1>
+
+<p align="center">
+  <strong>HarmonyOS 7+ 原生代理客户端 · ArkTS / ArkUI + C++ N-API + Go (mihomo) 内核</strong>
+</p>
+
+<p align="center">
+  <a href="https://appgallery.huawei.com/link/invite-test-wap?taskId=5c5ebbec01fb416dd46f188d5ba1aac5&invitationCode=1A8x50GW2nI"><img src="https://img.shields.io/badge/AppGallery-%E9%82%80%E8%AF%B7%E6%B5%8B%E8%AF%95-7C3AED?style=flat-square" alt="华为应用市场邀请测试" /></a>
+  <a href="https://github.com/peryixing-lab/LexiClash/releases/latest"><img src="https://img.shields.io/github/v/release/peryixing-lab/LexiClash?style=flat-square&label=Release&color=4F46E5" alt="Latest Release" /></a>
+  <img src="https://img.shields.io/badge/HarmonyOS-7%2B%20API%2026%20%C2%B7%20arm64-111111?style=flat-square" alt="HarmonyOS 7+ API 26" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg?style=flat-square" alt="GPL-3.0 License" /></a>
+</p>
+
+<p align="center">
+  <a href="https://appgallery.huawei.com/link/invite-test-wap?taskId=5c5ebbec01fb416dd46f188d5ba1aac5&invitationCode=1A8x50GW2nI"><strong>加入邀请测试</strong></a> ·
+  <a href="#界面预览">界面预览</a> ·
+  <a href="#这个应用能帮你搞定什么">核心功能</a> ·
+  <a href="#安装与使用">安装与使用</a> ·
+  <a href="#从源码构建与运行">源码构建</a> ·
+  <a href="#项目结构">项目结构</a> ·
+  <a href="#开源协议与致谢">开源协议</a>
+</p>
+
+---
 
 > 面向 **HarmonyOS 7 及以上版本**的原生代理客户端——用 ArkTS / ArkUI 写界面、靠 C++ / N-API 桥接 Go（mihomo）代理内核，不套壳、无广告、配置完全掌控在自己手里。
 
@@ -47,7 +70,7 @@
 
 ---
 
-## 下载与快速上手
+## 安装与使用
 
 ### 1. 下载 Release（未签名 HAP）
 
@@ -109,7 +132,7 @@ cd yueying
 
 ---
 
-## 仓库地图
+## 项目结构
 
 | 路径 | 作用 |
 | :--- | :--- |
