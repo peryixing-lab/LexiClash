@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="https://appgallery.huawei.com/link/invite-test-wap?taskId=5c5ebbec01fb416dd46f188d5ba1aac5&invitationCode=1A8x50GW2nI"><strong>加入邀请测试</strong></a> ·
+  <a href="https://appgallery.huawei.com/apptest/eWk8pOcovd"><strong>加入邀请测试</strong></a> ·
   <a href="#界面预览">界面预览</a> ·
   <a href="#这个应用能帮你搞定什么">核心功能</a> ·
   <a href="#安装与使用">安装与使用</a> ·
