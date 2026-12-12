@@ -1,6 +1,7 @@
 // DashboardComponents.ets — Pure Mobile FlClash Dashboard Cards & Editor (No Desktop View, No Pre-installed Examples)
 
 import { pasteboard } from '@kit.BasicServicesKit';
+import { ResponsiveLayout } from '../common/ResponsiveLayout';
 import { FlClashColorPalette, I18n, ThemeManager } from '../common/ThemeManager';
 import {
   DashboardFeedKind,
@@ -174,6 +175,8 @@ export struct WavyProgressView {
 export struct CurrentOutboundCardView {
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop revisionTick: number = 0;
+  @Prop liveStatsTick: number = 0;
+  @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
   onOpenIpSheet: () => void = (): void => {};
   onRequireProfile: () => void = (): void => {};
 
@@ -270,7 +273,8 @@ export struct CurrentOutboundCardView {
   }
 
   private getRunTimeText(): string {
-    if (!this.isRunningReactive()) {
+    const _lt: number = this.liveStatsTick;
+    if (_lt < 0 || !this.isRunningReactive()) {
       return '—';
     }
     return ThemeManager.formatDurationHMS(this.store.runTimeSeconds);
@@ -309,10 +313,10 @@ export struct CurrentOutboundCardView {
 
   build() {
     Stack({ alignContent: Alignment.TopEnd }) {
-      // Decorative background shape (FlClash current_outbound.dart _decorationSize: 240 on mobile)
+      // Decorative background shape (tighter on desktop/tablet Bento cards)
       Stack()
-        .width(210)
-        .height(210)
+        .width(this.windowWidthVp >= ResponsiveLayout.COMPACT_MAX_VP ? 176 : 210)
+        .height(this.windowWidthVp >= ResponsiveLayout.COMPACT_MAX_VP ? 176 : 210)
         .borderRadius(95)
         .backgroundColor(this.isRunningReactive() ? this.palette.primarySoft : this.palette.block)
         .rotate({ angle: this.isRunningReactive() ? 30 : 0 })
@@ -533,7 +537,7 @@ export struct CurrentOutboundCardView {
     }
     .width('100%')
     .backgroundColor(this.palette.card)
-    .borderRadius(34)
+    .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
     .clip(true)
   }
 }
@@ -542,11 +546,14 @@ export struct CurrentOutboundCardView {
 export struct MobileNetworkSpeedCardView {
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop revisionTick: number = 0;
+  @Prop liveStatsTick: number = 0;
+  @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
 
   private store: AppStateStore = AppStateStore.getInstance();
 
   private getSpeedNum(isUp: boolean): string {
-    const val: number = isUp ? this.store.currentUploadSpeed : this.store.currentDownloadSpeed;
+    const _t: number = this.revisionTick + this.liveStatsTick;
+    const val: number = _t >= 0 ? (isUp ? this.store.currentUploadSpeed : this.store.currentDownloadSpeed) : 0;
     if (val <= 0) {
       return '0';
     }
@@ -554,7 +561,8 @@ export struct MobileNetworkSpeedCardView {
   }
 
   private getSpeedUnit(isUp: boolean): string {
-    const val: number = isUp ? this.store.currentUploadSpeed : this.store.currentDownloadSpeed;
+    const _t: number = this.revisionTick + this.liveStatsTick;
+    const val: number = _t >= 0 ? (isUp ? this.store.currentUploadSpeed : this.store.currentDownloadSpeed) : 0;
     if (val <= 0) {
       return 'B/s';
     }
@@ -562,7 +570,8 @@ export struct MobileNetworkSpeedCardView {
   }
 
   private getTotalStr(isUp: boolean): string {
-    const val: number = isUp ? this.store.totalUploadBytes : this.store.totalDownloadBytes;
+    const _t: number = this.revisionTick + this.liveStatsTick;
+    const val: number = _t >= 0 ? (isUp ? this.store.totalUploadBytes : this.store.totalDownloadBytes) : 0;
     return `${I18n.t('total', this.store.localeLang)} ${ThemeManager.formatBytes(val)}`;
   }
 
@@ -588,7 +597,7 @@ export struct MobileNetworkSpeedCardView {
             lineColor: this.palette.series2,
             fillAlphaHex: this.palette.primarySoft,
             chartHeight: 50,
-            revisionTick: this.revisionTick
+            revisionTick: this.revisionTick + this.liveStatsTick
           })
 
           Column({ space: 4 }) {
@@ -626,7 +635,7 @@ export struct MobileNetworkSpeedCardView {
         .layoutWeight(1)
         .height(114)
         .backgroundColor(this.palette.block)
-        .borderRadius(22)
+        .borderRadius(ResponsiveLayout.innerBlockRadius(this.windowWidthVp))
         .clip(true)
 
         // Download Tile (block level)
@@ -636,7 +645,7 @@ export struct MobileNetworkSpeedCardView {
             lineColor: this.palette.primary,
             fillAlphaHex: this.palette.primarySoft,
             chartHeight: 50,
-            revisionTick: this.revisionTick
+            revisionTick: this.revisionTick + this.liveStatsTick
           })
 
           Column({ space: 4 }) {
@@ -674,7 +683,7 @@ export struct MobileNetworkSpeedCardView {
         .layoutWeight(1)
         .height(114)
         .backgroundColor(this.palette.block)
-        .borderRadius(22)
+        .borderRadius(ResponsiveLayout.innerBlockRadius(this.windowWidthVp))
         .clip(true)
       }
       .width('100%')
@@ -682,7 +691,7 @@ export struct MobileNetworkSpeedCardView {
     .width('100%')
     .padding(18)
     .backgroundColor(this.palette.card)
-    .borderRadius(34)
+    .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
   }
 }
 
@@ -690,6 +699,7 @@ export struct MobileNetworkSpeedCardView {
 export struct OutboundModeCardView {
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop revisionTick: number = 0;
+  @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
 
   private store: AppStateStore = AppStateStore.getInstance();
 
@@ -759,7 +769,7 @@ export struct OutboundModeCardView {
     .width('100%')
     .padding(18)
     .backgroundColor(this.palette.card)
-    .borderRadius(34)
+    .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
   }
 }
 
@@ -767,6 +777,7 @@ export struct OutboundModeCardView {
 export struct VpnCardView {
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop revisionTick: number = 0;
+  @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
   onRequireProfile: () => void = (): void => {};
 
   private store: AppStateStore = AppStateStore.getInstance();
@@ -885,7 +896,7 @@ export struct VpnCardView {
     .width('100%')
     .padding({ left: 18, right: 18, top: 16, bottom: 16 })
     .backgroundColor(this.palette.card)
-    .borderRadius(34)
+    .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
     .alignItems(VerticalAlign.Center)
     .onClick((): void => {
       this.handleToggleVpn();
@@ -897,8 +908,19 @@ export struct VpnCardView {
 export struct IntranetIpCardView {
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop revisionTick: number = 0;
+  @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
+  @State showLanQr: boolean = false;
 
   private store: AppStateStore = AppStateStore.getInstance();
+
+  private hasValidLanIp(): boolean {
+    const ip: string = this.getIntranetIpText();
+    return ip.length > 0 && ip !== '—' && ip !== '127.0.0.1';
+  }
+
+  private lanProxyShareUri(): string {
+    return `http://${this.getIntranetIpText()}:${this.store.mixedPort}`;
+  }
 
   private copyIpAddress(): void {
     const text: string = this.store.allowLan
@@ -935,6 +957,20 @@ export struct IntranetIpCardView {
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette.onSurface)
         Blank()
+        if (this.hasValidLanIp()) {
+          Text(this.showLanQr
+            ? (this.store.localeLang === 'en_US' ? 'Hide QR' : '收起码')
+            : (this.store.localeLang === 'en_US' ? 'QR' : '二维码'))
+            .fontSize(11)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.showLanQr ? this.palette.onPrimary : this.palette.primary)
+            .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+            .borderRadius(14)
+            .backgroundColor(this.showLanQr ? this.palette.primary : this.palette.primarySoft)
+            .onClick((): void => {
+              this.showLanQr = !this.showLanQr;
+            })
+        }
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.plus_square_on_square'))
             .fontSize(15)
@@ -984,11 +1020,49 @@ export struct IntranetIpCardView {
       .backgroundColor(this.palette.block)
       .borderRadius(20)
       .alignItems(VerticalAlign.Center)
+
+      if (this.showLanQr && this.hasValidLanIp()) {
+        Column({ space: 8 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            QRCode(this.lanProxyShareUri())
+              .width(132)
+              .height(132)
+              .color('#1C1C1E')
+              .backgroundColor('#FFFFFF')
+          }
+          .padding(10)
+          .backgroundColor('#FFFFFF')
+          .borderRadius(16)
+
+          Text(`HTTP / SOCKS5 · ${this.getIntranetIpText()}:${this.store.mixedPort}`)
+            .fontSize(12)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette.onSurface)
+            .copyOption(CopyOptions.LocalDevice)
+
+          Text(this.isAllowLanReactive()
+            ? (this.store.localeLang === 'en_US'
+              ? 'Other devices on the same Wi-Fi can configure this proxy address.'
+              : '同局域网设备扫码或填入此地址与端口即可共享代理。')
+            : (this.store.localeLang === 'en_US'
+              ? 'Enable Allow LAN above to accept connections from other devices.'
+              : '请先开启上方「允许局域网连接」后再由其他设备接入。'))
+            .fontSize(11)
+            .fontColor(this.palette.onSurfaceVariant)
+            .textAlign(TextAlign.Center)
+        }
+        .width('100%')
+        .padding(14)
+        .margin({ top: 12 })
+        .backgroundColor(this.palette.block)
+        .borderRadius(20)
+        .alignItems(HorizontalAlign.Center)
+      }
     }
     .width('100%')
     .padding(18)
     .backgroundColor(this.palette.card)
-    .borderRadius(34)
+    .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
     .alignItems(HorizontalAlign.Start)
   }
 }
@@ -997,6 +1071,7 @@ export struct IntranetIpCardView {
 export struct ProfileSummaryCardView {
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop revisionTick: number = 0;
+  @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
   onNavigateProfiles: () => void = (): void => {};
 
   private store: AppStateStore = AppStateStore.getInstance();
@@ -1013,8 +1088,42 @@ export struct ProfileSummaryCardView {
     if (p.expireTimestamp <= 0) {
       return p.sourceType === 'url' ? '远程' : p.sourceType === 'custom' ? '自定义' : '本地';
     }
-    const diffDays: number = Math.max(0, Math.round((p.expireTimestamp - Date.now() / 1000) / 86400));
+    const diffDays: number = Math.round((p.expireTimestamp - Date.now() / 1000) / 86400);
+    if (diffDays <= 0) {
+      return this.store.localeLang === 'en_US' ? 'Expired' : '已过期';
+    }
     return `${diffDays} ${I18n.t('daysLeft', this.store.localeLang)}`;
+  }
+
+  private getSubscriptionReminderText(p: ProfileSubscriptionModel): string {
+    const isEn: boolean = this.store.localeLang === 'en_US';
+    if (p.expireTimestamp > 0) {
+      const diffDays: number = Math.ceil((p.expireTimestamp - Date.now() / 1000) / 86400);
+      if (diffDays <= 0) {
+        return isEn ? 'Expired' : '订阅已过期';
+      }
+      if (diffDays <= 7) {
+        return isEn ? `Expiring in ${diffDays}d` : `${diffDays} 天内到期`;
+      }
+    }
+    if (p.totalBytes > 0) {
+      const ratio: number = this.getUsageRatio(p);
+      if (ratio >= 0.85) {
+        const remainPct: number = Math.max(0, Math.round((1 - ratio) * 100));
+        return isEn ? `${remainPct}% left` : `余量不足（剩 ${remainPct}%）`;
+      }
+    }
+    return '';
+  }
+
+  private isReminderUrgent(p: ProfileSubscriptionModel): boolean {
+    if (p.expireTimestamp > 0 && p.expireTimestamp * 1000 <= Date.now()) {
+      return true;
+    }
+    if (p.totalBytes > 0 && this.getUsageRatio(p) >= 0.95) {
+      return true;
+    }
+    return false;
   }
 
   build() {
@@ -1073,9 +1182,21 @@ export struct ProfileSummaryCardView {
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
 
-          Text(this.getDaysLeftStr(this.store.getCurrentProfile()!))
-            .fontSize(12)
-            .fontColor(this.palette.onSurfaceVariant)
+          if (this.getSubscriptionReminderText(this.store.getCurrentProfile()!).length > 0) {
+            Text(this.getSubscriptionReminderText(this.store.getCurrentProfile()!))
+              .fontSize(10)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.isReminderUrgent(this.store.getCurrentProfile()!)
+                ? this.palette.onErrorContainer : this.palette.primary)
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+              .backgroundColor(this.isReminderUrgent(this.store.getCurrentProfile()!)
+                ? this.palette.errorContainer : this.palette.primarySoft)
+              .borderRadius(10)
+          } else {
+            Text(this.getDaysLeftStr(this.store.getCurrentProfile()!))
+              .fontSize(12)
+              .fontColor(this.palette.onSurfaceVariant)
+          }
         }
         .width('100%')
         .margin({ top: 12, bottom: 14 })
@@ -1151,7 +1272,7 @@ export struct ProfileSummaryCardView {
     .width('100%')
     .padding(18)
     .backgroundColor(this.palette.card)
-    .borderRadius(34)
+    .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
     .alignItems(HorizontalAlign.Start)
     .onClick((): void => {
       this.onNavigateProfiles();
@@ -1163,6 +1284,7 @@ export struct ProfileSummaryCardView {
 export struct ServiceStatusCardView {
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop revisionTick: number = 0;
+  @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
   onOpenServicesSheet: () => void = (): void => {};
 
   private store: AppStateStore = AppStateStore.getInstance();
@@ -1253,7 +1375,7 @@ export struct ServiceStatusCardView {
     .width('100%')
     .padding(18)
     .backgroundColor(this.palette.card)
-    .borderRadius(34)
+    .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
     .onClick((): void => {
       this.onOpenServicesSheet();
     })
@@ -1264,6 +1386,7 @@ export struct ServiceStatusCardView {
 export struct ProxyGroupsCardView {
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop revisionTick: number = 0;
+  @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
   onSelectGroupToSwitch: (groupId: string) => void = (_groupId: string): void => {};
 
   private store: AppStateStore = AppStateStore.getInstance();
@@ -1376,7 +1499,7 @@ export struct ProxyGroupsCardView {
                 this.onSelectGroupToSwitch(grp.id);
               })
             },
-            (grp: ProxyGroupItem): string => `${grp.id}_${grp.selectedName}_${this.revisionTick}`
+            (grp: ProxyGroupItem): string => `${grp.id}_${grp.selectedName}`
           )
         }
         .width('100%')
@@ -1385,7 +1508,7 @@ export struct ProxyGroupsCardView {
     .width('100%')
     .padding(18)
     .backgroundColor(this.palette.card)
-    .borderRadius(34)
+    .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
   }
 }
 
@@ -1393,20 +1516,22 @@ export struct ProxyGroupsCardView {
 export struct ConnectionStatsCardView {
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop revisionTick: number = 0;
+  @Prop liveStatsTick: number = 0;
+  @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
   onOpenFeed: (feed: DashboardFeedKind) => void = (_feed: DashboardFeedKind): void => {};
 
   private store: AppStateStore = AppStateStore.getInstance();
 
   private getConnectionsCountText(): string {
-    return `${this.revisionTick >= 0 ? this.store.liveConnections.length : 0}`;
+    return `${(this.revisionTick + this.liveStatsTick) >= 0 ? this.store.liveConnections.length : 0}`;
   }
 
   private getRequestsCountText(): string {
-    return `${this.revisionTick >= 0 ? this.store.recentRequestsCount : 0}`;
+    return `${(this.revisionTick + this.liveStatsTick) >= 0 ? this.store.recentRequestsCount : 0}`;
   }
 
   private getDnsCountText(): string {
-    return `${this.revisionTick >= 0 ? this.store.dnsQueriesCount : 0}`;
+    return `${(this.revisionTick + this.liveStatsTick) >= 0 ? this.store.dnsQueriesCount : 0}`;
   }
 
   build() {
@@ -1462,7 +1587,7 @@ export struct ConnectionStatsCardView {
     .width('100%')
     .padding(8)
     .backgroundColor(this.palette.card)
-    .borderRadius(34)
+    .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
     .alignItems(VerticalAlign.Center)
   }
 }
@@ -1471,22 +1596,24 @@ export struct ConnectionStatsCardView {
 export struct MemoryInfoCardView {
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop revisionTick: number = 0;
+  @Prop liveStatsTick: number = 0;
+  @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
 
   private store: AppStateStore = AppStateStore.getInstance();
 
   private getTotalMB(): string {
-    const _t: number = this.revisionTick;
+    const _t: number = this.revisionTick + this.liveStatsTick;
     const total: number = _t >= 0 ? (this.store.memorySnapshot.appBytes + this.store.memorySnapshot.coreRssBytes) / 1048576 : 0;
     return total.toFixed(1);
   }
 
   private getAppMB(): string {
-    const _t: number = this.revisionTick;
+    const _t: number = this.revisionTick + this.liveStatsTick;
     return (_t >= 0 ? this.store.memorySnapshot.appBytes / 1048576 : 0).toFixed(1);
   }
 
   private getCoreMB(): string {
-    const _t: number = this.revisionTick;
+    const _t: number = this.revisionTick + this.liveStatsTick;
     if (_t < 0 || !this.store.isRunning || this.store.memorySnapshot.coreRssBytes <= 0) {
       return this.store.localeLang === 'en_US' ? 'Not running' : '内核未运行';
     }
@@ -1494,12 +1621,12 @@ export struct MemoryInfoCardView {
   }
 
   private getAppWeight(): number {
-    const _t: number = this.revisionTick;
+    const _t: number = this.revisionTick + this.liveStatsTick;
     return _t >= 0 ? Math.max(1, Math.round(this.store.memorySnapshot.appBytes / 1048576)) : 1;
   }
 
   private getCoreWeight(): number {
-    const _t: number = this.revisionTick;
+    const _t: number = this.revisionTick + this.liveStatsTick;
     return _t >= 0 ? Math.max(0, Math.round(this.store.memorySnapshot.coreRssBytes / 1048576)) : 0;
   }
 
@@ -1607,7 +1734,7 @@ export struct MemoryInfoCardView {
     .width('100%')
     .padding(18)
     .backgroundColor(this.palette.card)
-    .borderRadius(34)
+    .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
     .alignItems(HorizontalAlign.Start)
   }
 }

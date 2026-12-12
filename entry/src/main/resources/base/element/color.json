@@ -3,6 +3,38 @@
     {
       "name": "start_window_background",
       "value": "#F0F0F5"
+    },
+    {
+      "name": "widget_bg",
+      "value": "#FAFAFC"
+    },
+    {
+      "name": "widget_block",
+      "value": "#EFEFF4"
+    },
+    {
+      "name": "widget_on_surface",
+      "value": "#1C1C1E"
+    },
+    {
+      "name": "widget_on_surface_variant",
+      "value": "#6C6C74"
+    },
+    {
+      "name": "widget_primary",
+      "value": "#D97724"
+    },
+    {
+      "name": "widget_primary_soft",
+      "value": "#1ED97724"
+    },
+    {
+      "name": "widget_ok",
+      "value": "#16A34A"
+    },
+    {
+      "name": "widget_muted",
+      "value": "#A1A1AA"
     }
   ]
 }

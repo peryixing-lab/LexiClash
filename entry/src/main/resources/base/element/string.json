@@ -19,6 +19,34 @@
     {
       "name": "special_scenario_background_reason",
       "value": "用于在应用退至后台后持续保持 VPN 网络代理连接与后台任务运行。"
+    },
+    {
+      "name": "widget_compact_name",
+      "value": "跃萤快捷开关"
+    },
+    {
+      "name": "widget_compact_desc",
+      "value": "查看连接状态、当前节点并一键切换 VPN"
+    },
+    {
+      "name": "widget_wide_name",
+      "value": "跃萤控制台"
+    },
+    {
+      "name": "widget_wide_desc",
+      "value": "查看连接与流量，支持一键开关及规则/全局/直连切换"
+    },
+    {
+      "name": "shortcut_toggle_vpn",
+      "value": "切换 VPN 连接"
+    },
+    {
+      "name": "shortcut_test_delay",
+      "value": "快速节点测速"
+    },
+    {
+      "name": "shortcut_open_dns",
+      "value": "DNS 诊断查询"
     }
   ]
 }

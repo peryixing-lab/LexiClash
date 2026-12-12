@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const nodeCrypto = require('node:crypto');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const tsPath = process.env.LEXI_TYPESCRIPT_PATH || '/Applications/DevEco-Studio.app/Contents/tools/hvigor/hvigor/node_modules/typescript';
@@ -26,8 +27,8 @@ function runtime({
     physicalNetId: 100, netConnections: [], keepAliveStarts: [], keepAliveStops: 0,
     keepAliveCancelCb: null, keepAliveSuspendCb: null, keepAliveActiveCb: null, faultWatcher: null, notifications: [],
     keepAliveStoppedIds: [], systemVpnActive: false, systemVpnAddress: '172.19.0.1',
-    suspendDelays: [], cancelledSuspendDelays: [], authPrompts: [],
-    runningLockHolds: [], runningLockUnholds: 0
+    suspendDelays: [], cancelledSuspendDelays: [], authPrompts: [], dataTransferProgress: [],
+    runningLockHolds: [], runningLockUnholds: 0, formUpdates: []
   };
   const native = {
     nativeInitCore: () => JSON.stringify({ id: 0, result: loaded ? { initialized: true } : null, error: loaded ? null : 'CORE_UNAVAILABLE' }),
@@ -105,7 +106,7 @@ function runtime({
   const network = {
     http: {
       RequestMethod: { GET: 'GET', HEAD: 'HEAD', PATCH: 'PATCH', PUT: 'PUT', POST: 'POST', DELETE: 'DELETE' },
-      HttpDataType: { STRING: 0 },
+      HttpDataType: { STRING: 0, ARRAY_BUFFER: 2 },
       AddressFamily: { ONLY_V4: 1 },
       createHttp: () => ({
         request: async (url, options) => {
@@ -188,7 +189,23 @@ function runtime({
     const source = fs.readFileSync(file, 'utf8');
     const output = ts.transpileModule(source, { fileName: file.replace(/\.ets$/, '.ts'), compilerOptions: { target: ts.ScriptTarget.ES2021, module: ts.ModuleKind.CommonJS } });
     const requireLocal = specifier => {
-      if (specifier === '@kit.ArkTS') return { buffer: { Buffer, from: Buffer.from } };
+      if (specifier === '@kit.ArkTS') return {
+        buffer: { Buffer, from: Buffer.from },
+        util: {
+          TextEncoder: class TextEncoder {
+            encodeInto(str) { return Uint8Array.from(Buffer.from(String(str), 'utf8')); }
+          },
+          TextDecoder: {
+            create: () => ({
+              decodeToString: bytes => Buffer.from(bytes).toString('utf8')
+            })
+          },
+          Base64Helper: class Base64Helper {
+            encodeToStringSync(bytes) { return Buffer.from(bytes).toString('base64'); }
+            decodeSync(str) { return Uint8Array.from(Buffer.from(String(str), 'base64')); }
+          }
+        }
+      };
       if (specifier === '@kit.CoreFileKit') return { fileIo: fakeFs };
       if (specifier === '@kit.NetworkKit') return network;
       if (specifier === '@kit.NotificationKit') return { notificationManager: {
@@ -272,6 +289,10 @@ function runtime({
             vpnState.keepAliveStops += 1;
             vpnState.keepAliveStoppedIds.push(id);
           },
+          updateDataTransferProgress: (_ctx, info) => {
+            vpnState.dataTransferProgress.push(info);
+            if (vpnHooks.updateDataTransferProgress) vpnHooks.updateDataTransferProgress(_ctx, info);
+          },
           getAllContinuousTasks: async () => vpnState.keepAliveStarts.length > vpnState.keepAliveStops ? [{ id: 1 }] : []
         }
       };
@@ -299,7 +320,11 @@ function runtime({
       };
       if (specifier === '@kit.BasicServicesKit') return {
         deviceInfo: {
-          get deviceType() { return vpnHooks.deviceType || 'phone'; }
+          get deviceType() { return vpnHooks.deviceType || 'phone'; },
+          apiAvailable: version => {
+            if (typeof vpnHooks.apiAvailable === 'function') return vpnHooks.apiAvailable(version);
+            return vpnHooks.api261 === true && version === '26.0.1';
+          }
         },
         runningLock: {
           RunningLockType: { BACKGROUND_USER_IDLE: 129 },
@@ -315,6 +340,100 @@ function runtime({
         hilog: { info() {}, warn() {}, error() {}, debug() {} },
         hiAppEvent: { addWatcher(w) { vpnState.faultWatcher = w; }, EventType: { FAULT: 1 }, domain: { OS: 'OS' },
           event: { APP_CRASH: 'APP_CRASH', APP_FREEZE: 'APP_FREEZE', APP_KILLED: 'APP_KILLED', RESOURCE_OVERLIMIT: 'RESOURCE_OVERLIMIT' } }
+      };
+      if (specifier === '@kit.RemoteCommunicationKit') return {
+        rcp: {
+          Request: class Request {
+            constructor(url, method = 'GET', headers = {}, content = undefined, cookies = undefined, transferRange = undefined, configuration = undefined) {
+              this.url = url;
+              this.method = method;
+              this.headers = headers;
+              this.content = content;
+              this.configuration = configuration;
+            }
+          },
+          createSession: () => ({
+            fetch: async req => {
+              const res = vpnHooks.rcpHandler
+                ? await vpnHooks.rcpHandler(req)
+                : { statusCode: 200, body: '' };
+              return {
+                statusCode: res.statusCode,
+                toString: () => res.body ?? ''
+              };
+            },
+            close() {}
+          })
+        }
+      };
+      if (specifier === '@kit.CryptoArchitectureKit') return {
+        cryptoFramework: {
+          CryptoMode: { ENCRYPT_MODE: 0, DECRYPT_MODE: 1 },
+          createRandom: () => ({
+            generateRandomSync: len => ({
+              data: Uint8Array.from(Array.from({ length: len }, (_, i) => (0xa5 + i * 17) & 0xff))
+            })
+          }),
+          createKdf: () => ({
+            generateSecret: async spec => ({
+              data: Uint8Array.from(nodeCrypto.pbkdf2Sync(
+                Buffer.from(spec.password, 'utf8'),
+                Buffer.from(spec.salt),
+                spec.iterations,
+                spec.keySize,
+                'sha256'
+              ))
+            })
+          }),
+          createSymKeyGenerator: () => ({
+            convertKey: async blob => ({ rawKey: Buffer.from(blob.data) })
+          }),
+          createCipher: () => {
+            let mode = 0;
+            let engine = null;
+            return {
+              init: async (opMode, symKey, spec) => {
+                mode = opMode;
+                if (opMode === 0) {
+                  engine = nodeCrypto.createCipheriv('aes-256-gcm', symKey.rawKey, Buffer.from(spec.iv.data));
+                  if (spec.aad?.data?.length) engine.setAAD(Buffer.from(spec.aad.data));
+                } else {
+                  engine = nodeCrypto.createDecipheriv('aes-256-gcm', symKey.rawKey, Buffer.from(spec.iv.data));
+                  if (spec.aad?.data?.length) engine.setAAD(Buffer.from(spec.aad.data));
+                  engine.setAuthTag(Buffer.from(spec.authTag.data));
+                }
+              },
+              update: async blob => ({ data: Uint8Array.from(engine.update(Buffer.from(blob.data))) }),
+              doFinal: async blob => {
+                const chunks = [];
+                if (blob?.data?.length) chunks.push(engine.update(Buffer.from(blob.data)));
+                chunks.push(engine.final());
+                if (mode === 0) chunks.push(engine.getAuthTag());
+                return { data: Uint8Array.from(Buffer.concat(chunks)) };
+              }
+            };
+          }
+        }
+      };
+      if (specifier === '@kit.FormKit') return {
+        FormExtensionAbility: class FormExtensionAbility {
+          constructor() {
+            this.context = { filesDir: '/sandbox' };
+          }
+        },
+        formInfo: {
+          FormParam: { IDENTITY_KEY: 'ohos.extra.param.key.form_identity', DIMENSION_KEY: 'ohos.extra.param.key.form_dimension' },
+          FormState: { READY: 1 }
+        },
+        formBindingData: {
+          createFormBindingData: obj => ({ data: obj })
+        },
+        formProvider: {
+          updateForm: async (formId, binding) => {
+            if (vpnHooks.onFormUpdate) await vpnHooks.onFormUpdate(formId, binding);
+            vpnState.formUpdates.push({ formId, data: binding.data });
+          }
+        }
       };
       if (specifier === 'libclash_bridge.so') return native;
       if (specifier.startsWith('.')) return load(path.resolve(path.dirname(file), specifier + '.ets'));
@@ -355,13 +474,19 @@ function runtime({
   BackgroundKeepAlive.setAbilityContext({ bundleName: 'com.lovexjy.lexiclash' });
   const { VpnAuthorization } = load(path.join(root, 'entry/src/main/ets/core/VpnAuthorization.ets'));
   const { AppAccessControl } = load(path.join(root, 'entry/src/main/ets/core/AppAccessControl.ets'));
+  const { AppAccessPresets } = load(path.join(root, 'entry/src/main/ets/core/AppAccessPresets.ets'));
   const { TunConfig } = load(path.join(root, 'entry/src/main/ets/core/TunConfig.ets'));
   const { GeoDataAssets } = load(path.join(root, 'entry/src/main/ets/core/GeoDataAssets.ets'));
+  const { RuleMatcher } = load(path.join(root, 'entry/src/main/ets/core/RuleMatcher.ets'));
+  const { ImportCoordinator } = load(path.join(root, 'entry/src/main/ets/core/ImportCoordinator.ets'));
+  const { BackupSyncService } = load(path.join(root, 'entry/src/main/ets/core/BackupSyncService.ets'));
   const { RuntimeConfig } = load(path.join(root, 'entry/src/main/ets/core/RuntimeConfig.ets'));
+  const { WidgetStateBridge } = load(path.join(root, 'entry/src/main/ets/core/WidgetStateBridge.ets'));
+  const EntryFormAbility = load(path.join(root, 'entry/src/main/ets/formextensionability/EntryFormAbility.ets')).default;
   const LexiVpnExtension = load(path.join(root, 'entry/src/main/ets/vpnextension/LexiVpnExtension.ets')).default;
   const store = AppStateStore.getInstance();
   store.initialize('/sandbox');
-  return { chain: ProxyChainConfig, uriParser: ClashUriParser, parser: YamlProfileParser, ThemeManager, ResponsiveLayout, BackgroundKeepAlive, RuntimeDiagnostics, GeoDataAssets, RuntimeConfig, store, AppStateStore, controller: CoreController.getInstance(), VpnAuthorization, AppAccessControl, TunConfig, LexiVpnExtension, vpnState, calls, disk, httpState, dispose };
+  return { chain: ProxyChainConfig, uriParser: ClashUriParser, parser: YamlProfileParser, ThemeManager, ResponsiveLayout, BackgroundKeepAlive, RuntimeDiagnostics, GeoDataAssets, RuleMatcher, ImportCoordinator, BackupSyncService, RuntimeConfig, WidgetStateBridge, EntryFormAbility, AppAccessPresets, store, AppStateStore, controller: CoreController.getInstance(), VpnAuthorization, AppAccessControl, TunConfig, LexiVpnExtension, vpnState, calls, disk, httpState, dispose };
 }
 
 const fixture = `mixed-port: 7890
@@ -1167,6 +1292,31 @@ test('ResponsiveLayout: computes phone, tablet, and PC 2in1 breakpoints', () => 
   assert.equal(ResponsiveLayout.bottomContentPadding(390, 14), 118);
   assert.equal(ResponsiveLayout.secondaryBottomPadding(0), 28);
   assert.equal(ResponsiveLayout.secondaryBottomPadding(14), 42);
+  assert.equal(ResponsiveLayout.cardRadius(390), 30);
+  assert.equal(ResponsiveLayout.cardRadius(768), 22);
+  assert.equal(ResponsiveLayout.cardRadius(1280), 22);
+  assert.equal(ResponsiveLayout.dashboardGap(1280), 16);
+
+  const sampleWidgets = [
+    'currentOutbound', 'networkSpeed', 'outboundMode', 'vpnButton', 'profiles',
+    'serviceStatus', 'proxyGroups', 'connectionStats', 'intranetIp', 'memoryInfo'
+  ].map(id => ({ id, titleKey: id, descKey: id, enabled: true, removable: true, desktopOnly: false }));
+  const cols3 = ResponsiveLayout.packDashboardColumns(sampleWidgets, 3, false, 0);
+  assert.equal(cols3.length, 3);
+  assert.equal(cols3[0][0].id, 'currentOutbound');
+  assert.equal(cols3[1][0].id, 'networkSpeed');
+  assert.equal(cols3[2][0].id, 'outboundMode');
+  assert.equal(cols3.reduce((sum, col) => sum + col.length, 0), 10);
+  const heights3 = cols3.map(col => col.reduce((s, w) => s + ResponsiveLayout.estimateDashboardWidgetHeight(w.id, false, 0) + 16, 0));
+  assert.ok(Math.max(...heights3) - Math.min(...heights3) <= 150, `3-col Bento spread should stay balanced: ${heights3.join(',')}`);
+
+  const cols2 = ResponsiveLayout.packDashboardColumns(sampleWidgets, 2, true, 3);
+  assert.equal(cols2.length, 2);
+  assert.equal(cols2[0][0].id, 'currentOutbound');
+  assert.equal(cols2[1][0].id, 'networkSpeed');
+  assert.equal(cols2.reduce((sum, col) => sum + col.length, 0), 10);
+  const heights2 = cols2.map(col => col.reduce((s, w) => s + ResponsiveLayout.estimateDashboardWidgetHeight(w.id, true, 3) + 16, 0));
+  assert.ok(Math.max(...heights2) - Math.min(...heights2) <= 120, `2-col Bento spread should stay balanced: ${heights2.join(',')}`);
 });
 
 test('KeepAlive & Network Recovery: injects keep-alive YAML, tracks continuous task, pauses/resumes polling, and keeps the tunnel on netId change', async () => {
@@ -1276,6 +1426,18 @@ test('KeepAlive: an open-ended transfer stays unfinished while displaying real t
     );
     await r.BackgroundKeepAlive.stop();
     assert.deepEqual(r.vpnState.keepAliveStoppedIds, [91]);
+  } finally { r.dispose(); }
+});
+
+test('KeepAlive API 26.0.0 runtime: keeps the manual live-view fallback', async () => {
+  const r = runtime({ realTimers: true });
+  try {
+    await r.BackgroundKeepAlive.start('com.lovexjy.lexiclash', 'EntryAbility', async () => 3145728);
+    assert.equal(r.vpnState.keepAliveStarts[0].progressInfo, undefined);
+    await new Promise(resolve => setTimeout(resolve, 25));
+    assert.equal(r.vpnState.dataTransferProgress.length, 0);
+    assert.ok(r.vpnState.notifications.length >= 2);
+    await r.BackgroundKeepAlive.stop();
   } finally { r.dispose(); }
 });
 
@@ -2214,7 +2376,11 @@ test('VPN watchdog: shields recovery with suspend delay, detects background TUN 
     trigger2203002Once = true;
     r.vpnState.systemVpnActive = false;
     const deadline = Date.now() + 2000;
-    while (Date.now() < deadline && r.vpnState.startCalls.length < 2) {
+    while (
+      Date.now() < deadline &&
+      (r.vpnState.startCalls.length < 2 || createCalls < 3 || !r.vpnState.systemVpnActive ||
+        r.vpnState.suspendDelays.length < 1 || r.vpnState.cancelledSuspendDelays.length < r.vpnState.suspendDelays.length)
+    ) {
       await new Promise(res => setTimeout(res, 15));
     }
     assert.ok(r.vpnState.startCalls.length >= 2, 'Background periodic probe should detect missing TUN and recover extension');
@@ -2630,6 +2796,529 @@ test('VpnRuntimeManager & AppStateStore: fast delay tests skip HTTP proxy failur
     assert.ok(notifyCount < 20, `Throttled notifications should collapse bursts (saw ${notifyCount})`);
     assert.equal(r.store.getNodeByName('n0-dead').delayMs, -1);
     assert.equal(r.store.getNodeByName('n1').delayMs, 88);
+  } finally { r.dispose(); }
+});
+
+test('P1 WidgetStateBridge & EntryFormAbility: syncs snapshots, cross-checks stopped VPN, prunes stale form IDs, and switches mode', async () => {
+  let activeMode = 'rule';
+  const r = runtime({
+    loaded: true,
+    vpnHooks: {
+      onFormUpdate: async formId => {
+        if (formId === 'stale-form') {
+          throw { code: 16501001, message: 'form does not exist' };
+        }
+      },
+      httpHandler: async (url, options) => {
+        if (url.endsWith('/configs') && options?.method === 'PATCH') {
+          activeMode = JSON.parse(options.extraData).mode;
+          return { responseCode: 204, result: '' };
+        }
+        if (url.endsWith('/configs')) {
+          return { responseCode: 200, result: JSON.stringify({ mode: activeMode }) };
+        }
+        if (url.endsWith('/connections') && options?.method === 'DELETE') {
+          return { responseCode: 204, result: '' };
+        }
+        return { responseCode: 200, result: JSON.stringify({ uploadTotal: 1048576, downloadTotal: 2097152, connections: [] }) };
+      }
+    }
+  });
+  try {
+    const formAbility = new r.EntryFormAbility();
+    const initial = formAbility.onAddForm({ parameters: { 'ohos.extra.param.key.form_identity': 'form-1' } });
+    assert.equal(initial.data.running, false);
+    assert.equal(initial.data.mode, 'rule');
+    r.WidgetStateBridge.registerFormId('/sandbox', 'stale-form');
+    assert.deepEqual(Array.from(r.WidgetStateBridge.listFormIds('/sandbox')), ['form-1', 'stale-form']);
+
+    // Simulate a live VPN status snapshot and switch mode directly from the 2x4 card event.
+    r.disk.set('/sandbox/vpn-status.json', JSON.stringify({
+      sessionId: 's1', status: 'running', error: '', updatedAt: Date.now(), cleanupComplete: false
+    }));
+    formAbility.onFormEvent('form-1', JSON.stringify({ action: 'set_mode', mode: 'global' }));
+    await new Promise(res => setTimeout(res, 20));
+    assert.equal(activeMode, 'global');
+    assert.deepEqual(Array.from(r.WidgetStateBridge.listFormIds('/sandbox')), ['form-1'], 'Stale 16501001 form ID must be pruned');
+    const latestUpdate = r.vpnState.formUpdates[r.vpnState.formUpdates.length - 1];
+    assert.equal(latestUpdate.formId, 'form-1');
+    assert.equal(latestUpdate.data.mode, 'global');
+
+    // UI store adopts the pending mode set by the widget upon foreground resume.
+    r.store.setAppInForeground(false);
+    r.store.setAppInForeground(true);
+    await new Promise(res => setTimeout(res, 20));
+    assert.equal(r.store.outboundMode, 'global');
+
+    // Once vpn-status reports stopped, WidgetStateBridge must not lie about running=true.
+    r.disk.set('/sandbox/vpn-status.json', JSON.stringify({
+      sessionId: 's1', status: 'stopped', error: '', updatedAt: Date.now(), cleanupComplete: true
+    }));
+    const afterStop = r.WidgetStateBridge.readSnapshot('/sandbox');
+    assert.equal(afterStop.running, false);
+    formAbility.onRemoveForm('form-1');
+    assert.deepEqual(Array.from(r.WidgetStateBridge.listFormIds('/sandbox')), []);
+  } finally { r.dispose(); }
+});
+
+test('P1 AppAccessPresets: extracts bundle names from screenshots/URIs, imports batches, and round-trips exports', async () => {
+  const r = runtime();
+  try {
+    const fromUri = r.AppAccessPresets.extractBundleFromText(
+      'file://media/Photo/42/IMG_1734/Screenshot_20261212_102030_com.tencent.wechat.png',
+      false
+    );
+    assert.ok(fromUri !== null);
+    assert.equal(fromUri.bundleName, 'com.tencent.wechat');
+    assert.equal(fromUri.suggestedLabel, '微信');
+    assert.equal(fromUri.fromScreenshot, true);
+
+    const encoded = r.AppAccessPresets.extractBundleFromText(
+      'file%3A%2F%2Fmedia%2FPhoto%2FScreenshot_20261212_102030_com.alipay.mobile.client.jpg',
+      true
+    );
+    assert.equal(encoded.bundleName, 'com.alipay.mobile.client');
+    assert.equal(encoded.suggestedLabel, 'Alipay');
+
+    const batch = r.AppAccessPresets.parseBatchText([
+      '# comment line',
+      'com.tencent.wechat # WeChat',
+      'Screenshot_20261212_yylx.danmaku.bili.png',
+      'not-a-bundle',
+      'com.tencent.wechat # duplicate'
+    ].join('\n'), false);
+    assert.equal(batch.length, 2);
+    const added = r.store.importAppAccessBatch(batch);
+    assert.equal(added, 2);
+    assert.equal(r.store.appAccessList.length, 2);
+
+    const exported = r.store.exportAppAccessListText();
+    assert.ok(exported.includes('com.tencent.wechat # WeChat'));
+    assert.ok(exported.includes('yylx.danmaku.bili # 哔哩哔哩'));
+    const roundTrip = r.AppAccessPresets.parseBatchText(exported, false);
+    assert.equal(roundTrip.length, 2);
+  } finally { r.dispose(); }
+});
+
+test('P1 Diagnostics: real /dns/query diagnostic probe, quick override rules, and redacted diagnostic bundle', async () => {
+  const dnsUrls = [];
+  const r = runtime({
+    loaded: true,
+    vpnHooks: {
+      httpHandler: async url => {
+        if (url.includes('/dns/query')) {
+          dnsUrls.push(url);
+          if (url.includes('type=AAAA')) {
+            return { responseCode: 200, result: JSON.stringify({ Status: 3 }) };
+          }
+          return {
+            responseCode: 200,
+            result: JSON.stringify({
+              Status: 0,
+              Answer: [{ name: 'github.com.', type: 1, TTL: 60, data: '198.18.0.12' }]
+            })
+          };
+        }
+        return { responseCode: 200, result: JSON.stringify({ ok: true }) };
+      }
+    }
+  });
+  try {
+    // 1. DNS diagnostic requires active VPN.
+    await assert.rejects(() => r.store.runDnsDiagnosticQueryAsync('github.com', 'A'), /启动 VPN/);
+    r.store.isRunning = true;
+    r.store.managedRuntime = true;
+    const fakeIpRec = await r.store.runDnsDiagnosticQueryAsync('https://github.com/peryixing-lab', 'A');
+    assert.equal(fakeIpRec.domain, 'github.com');
+    assert.ok(fakeIpRec.answerText.includes('198.18.0.12'));
+    assert.ok(fakeIpRec.upstreamServer.includes('Fake-IP'));
+    const nxRec = await r.store.runDnsDiagnosticQueryAsync('missing.example', 'AAAA');
+    assert.ok(nxRec.upstreamServer.includes('NXDOMAIN'));
+    assert.equal(dnsUrls.length, 2);
+
+    // 2. Quick override rules cover suffix (multi-part TLD), exact domain, IPv4, IPv6, and dedup.
+    r.store.isRunning = false;
+    r.store.managedRuntime = false;
+    const r1 = r.store.addQuickOverrideRule('api.service.co.uk:443', 'DIRECT', 'suffix');
+    assert.equal(r1.ok, true);
+    assert.equal(r1.ruleText, 'DOMAIN-SUFFIX,service.co.uk,DIRECT');
+    const r1Update = r.store.addQuickOverrideRule('cdn.service.co.uk', 'REJECT', 'suffix');
+    assert.equal(r1Update.ruleText, 'DOMAIN-SUFFIX,service.co.uk,REJECT');
+    assert.equal(r.store.overrideRules.length, 1, 'Duplicate suffix rule must update in place');
+    const r2 = r.store.addQuickOverrideRule('203.0.113.9', 'DIRECT', 'ip');
+    assert.equal(r2.ruleText, 'IP-CIDR,203.0.113.9/32,DIRECT,no-resolve');
+    const r3 = r.store.addQuickOverrideRule('[2001:db8::1]', 'REJECT', 'suffix');
+    assert.equal(r3.ruleText, 'IP-CIDR6,2001:db8::1/128,REJECT,no-resolve');
+
+    // 3. Diagnostic bundle aggregates journals and redacts URLs, secrets, Bearer tokens, and share URIs.
+    r.RuntimeDiagnostics.watch('/sandbox', 'ui');
+    r.RuntimeDiagnostics.record('Sub https://sub.secret.example/api?token=abc password=my-pass vless://uuid@host:443#n Bearer super.jwt.token');
+    r.store.appendLog('info', 'Test', 'Sub', 'Imported ss://YWVzLTI1Ni1nY206cGFzcw@1.2.3.4:8388#node secret=topsecret');
+    const report = r.store.buildDiagnosticReportText('1.3.0 (1000003)');
+    assert.ok(report.includes('# Yueying Sanitized Diagnostic Report'));
+    assert.ok(report.includes('Version: 1.3.0 (1000003)'));
+    assert.ok(!report.includes('sub.secret.example'));
+    assert.ok(!report.includes('my-pass'));
+    assert.ok(!report.includes('super.jwt.token'));
+    assert.ok(!report.includes('YWVzLTI1Ni1nY206cGFzcw'));
+    assert.ok(!report.includes('topsecret'));
+    assert.ok(report.includes('[URL]'));
+    assert.ok(report.includes('Bearer [redacted]'));
+  } finally { r.dispose(); }
+});
+
+test('P2 Node Favorites & Fastest Pick: persists favorites and selects lowest-latency proxy node', async () => {
+  const r = runtime({ loaded: true });
+  try {
+    await r.store.addNewProfile('节点测试', '', 'file', fixture);
+    const grp = r.store.proxyGroups[0];
+    assert.ok(grp);
+    assert.equal(r.store.selectFastestNodeInGroup(grp.id).ok, false, 'Untested group cannot pick fastest');
+    r.store.getNodeByName('入口, A').delayMs = 180;
+    r.store.getNodeByName('出口 B').delayMs = 45;
+    const pick = r.store.selectFastestNodeInGroup(grp.id);
+    assert.equal(pick.ok, true);
+    assert.equal(pick.nodeName, '出口 B');
+    assert.equal(pick.delayMs, 45);
+    assert.equal(r.store.getGroupById(grp.id).selectedName, '出口 B');
+
+    assert.equal(r.store.toggleFavoriteNode('出口 B'), true);
+    assert.equal(r.store.isNodeFavorite('出口 B'), true);
+    r.store.persistState();
+    const persisted = JSON.parse(r.disk.get('/sandbox/yueying-state.json'));
+    assert.deepEqual(persisted.favoriteNodeNames, ['出口 B']);
+    assert.equal(r.store.toggleFavoriteNode('出口 B'), false);
+    assert.equal(r.store.isNodeFavorite('出口 B'), false);
+  } finally { r.dispose(); }
+});
+
+test('P2 Rules & Matcher: combines overrides + profile rules, tests DOMAIN/SUFFIX/IP-CIDR, and reads live /rules', async () => {
+  const r = runtime({
+    loaded: true,
+    vpnHooks: {
+      httpHandler: async url => {
+        if (url.endsWith('/rules')) {
+          return {
+            responseCode: 200,
+            result: JSON.stringify({
+              rules: [
+                { index: 0, type: 'DomainSuffix', payload: 'openai.com', proxy: 'Exit', extra: { hitCount: 7, disabled: false } },
+                { index: 1, type: 'Match', payload: '', proxy: 'DIRECT', extra: { hitCount: 42, disabled: false } }
+              ]
+            })
+          };
+        }
+        return { responseCode: 200, result: JSON.stringify({ ok: true }) };
+      }
+    }
+  });
+  try {
+    const ruleYaml = `mixed-port: 7890
+proxies:
+  - { name: Exit, type: http, server: 127.0.0.1, port: 8080 }
+proxy-groups:
+  - name: Proxy
+    type: select
+    proxies: [Exit]
+rules:
+  - DOMAIN,exact.example.com,DIRECT
+  - GEOSITE,cn,DIRECT
+  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+  - DOMAIN-SUFFIX,github.com,Proxy
+  - MATCH,Proxy
+`;
+    await r.store.addNewProfile('规则配置', '', 'file', ruleYaml);
+    r.store.addQuickOverrideRule('blocked.test', 'REJECT', 'domain');
+
+    const mOverride = r.store.testRuleMatch('https://blocked.test/path');
+    assert.equal(mOverride.matched, true);
+    assert.equal(mOverride.rule.targetProxy, 'REJECT');
+    assert.equal(mOverride.rule.source, 'override');
+
+    const mCidr = r.store.testRuleMatch('192.168.12.34');
+    assert.equal(mCidr.matched, true);
+    assert.equal(mCidr.rule.ruleType, 'IP-CIDR');
+    assert.equal(mCidr.skippedDynamicRules, 1);
+
+    const mSuffix = r.store.testRuleMatch('api.github.com:443');
+    assert.equal(mSuffix.matched, true);
+    assert.equal(mSuffix.rule.payload, 'github.com');
+
+    // Live /rules query when VPN running
+    r.store.isRunning = true;
+    r.store.managedRuntime = true;
+    const live = await r.store.refreshRulesAsync();
+    assert.equal(live.length, 2);
+    assert.equal(live[0].hitCount, 7);
+    assert.equal(live[0].source, 'live');
+  } finally { r.dispose(); }
+});
+
+test('P2 External Resources & CSPRNG: validates downloaded GeoData before replacing, updates providers, and uses CSPRNG secret', async () => {
+  const validMmdb = buildTestMmdbBuffer();
+  let returnCorrupt = true;
+  const providerPuts = [];
+  const r = runtime({
+    loaded: true,
+    vpnHooks: {
+      httpHandler: async (url, options) => {
+        if (url.includes('geoip.metadb')) {
+          const buf = returnCorrupt ? Buffer.from('corrupt-geoip-payload-12345678901234567890') : validMmdb;
+          return { responseCode: 200, result: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) };
+        }
+        if (url.endsWith('/providers/proxies')) {
+          return { responseCode: 200, result: JSON.stringify({ providers: { SubA: { vehicleType: 'HTTP', proxies: [1, 2, 3], updatedAt: '2026-12-12T02:00:00Z' } } }) };
+        }
+        if (url.endsWith('/providers/rules')) {
+          return { responseCode: 200, result: JSON.stringify({ providers: { RejectSet: { vehicleType: 'HTTP', behavior: 'domain', ruleCount: 512, updatedAt: '2026-12-12T02:00:00Z' } } }) };
+        }
+        if (options?.method === 'PUT' && url.includes('/providers/')) {
+          providerPuts.push(url);
+          return { responseCode: 204, result: '' };
+        }
+        return { responseCode: 200, result: JSON.stringify({ ok: true }) };
+      }
+    }
+  });
+  try {
+    // Seed existing valid geoip.metadb
+    r.disk.set('/sandbox/geoip.metadb', validMmdb);
+    r.store.isRunning = true;
+    r.store.managedRuntime = true;
+    const resources = await r.store.refreshExternalResourcesAsync();
+    assert.ok(resources.some(item => item.id === 'geo_geoip' && item.behaviorText === '已校验'));
+    assert.ok(resources.some(item => item.id === 'ProxyProvider_SubA' && item.entriesCount === 3));
+    assert.ok(resources.some(item => item.id === 'RuleProvider_RejectSet' && item.entriesCount === 512));
+
+    // Corrupt online download must fail validation and keep original valid file intact.
+    const errCorrupt = await r.store.updateExternalResourceAsync('geo_geoip');
+    assert.match(errCorrupt, /校验失败/);
+    assert.equal(r.GeoDataAssets.isValidMmdbFile('/sandbox/geoip.metadb'), true);
+
+    // Valid online download succeeds and replaces atomically.
+    returnCorrupt = false;
+    const errValid = await r.store.updateExternalResourceAsync('geo_geoip');
+    assert.equal(errValid, '');
+
+    // Provider PUT update works cleanly.
+    const errProv = await r.store.updateExternalResourceAsync('RuleProvider_RejectSet');
+    assert.equal(errProv, '');
+    assert.equal(providerPuts.length, 1);
+
+    // CSPRNG token produces deterministic 32-hex suffix from mock cryptoFramework.
+    r.store.vpnManager.prepareStartFiles(fixture, {});
+    const secret = r.store.vpnManager.getSecret();
+    assert.match(secret, /^[0-9a-f]+_[0-9a-f]{32}$/);
+    assert.ok(secret.endsWith('a5b6c7d8e9fa0b1c2d3e4f60718293a4'));
+  } finally { r.dispose(); }
+});
+
+test('P3 Release Hygiene: version metadata, en/base string parity, and ArkGuard keep-rules stay aligned', () => {
+  const appJson = JSON.parse(fs.readFileSync(path.join(root, 'AppScope/app.json5'), 'utf8'));
+  const entryPkg = JSON.parse(fs.readFileSync(path.join(root, 'entry/oh-package.json5'), 'utf8'));
+  const entryBuild = JSON.parse(fs.readFileSync(path.join(root, 'entry/build-profile.json5'), 'utf8'));
+  assert.equal(appJson.app.versionName, '1.3.0');
+  assert.equal(appJson.app.versionCode, 1000003);
+  assert.equal(entryPkg.version, appJson.app.versionName);
+
+  const checkParity = (baseRel, enRel) => {
+    const baseEntries = JSON.parse(fs.readFileSync(path.join(root, baseRel), 'utf8')).string;
+    const enEntries = JSON.parse(fs.readFileSync(path.join(root, enRel), 'utf8')).string;
+    const baseKeys = baseEntries.map(item => item.name).sort();
+    const enKeys = enEntries.map(item => item.name).sort();
+    assert.deepEqual(enKeys, baseKeys, `Resource key mismatch between ${baseRel} and ${enRel}`);
+    for (const item of enEntries) {
+      assert.ok(typeof item.value === 'string' && item.value.trim().length > 0, `Empty en value for ${item.name}`);
+    }
+  };
+  checkParity('AppScope/resources/base/element/string.json', 'AppScope/resources/en/element/string.json');
+  checkParity('entry/src/main/resources/base/element/string.json', 'entry/src/main/resources/en/element/string.json');
+
+  const releaseOpt = entryBuild.buildOptionSet.find(item => item.name === 'release');
+  assert.equal(releaseOpt?.arkOptions?.obfuscation?.ruleOptions?.enable, true);
+  const rulesText = fs.readFileSync(path.join(root, 'entry/obfuscation-rules.txt'), 'utf8');
+  assert.ok(!/^\s*-compact\b/m.test(rulesText), 'Do not strip line numbers in release stack traces');
+  assert.ok(!/^\s*-enable-string-property-obfuscation\b/m.test(rulesText), 'Do not obfuscate string-literal JSON keys');
+  const ruleLines = new Set(rulesText.split(/\r?\n/).map(line => line.trim()));
+  for (const criticalProp of [
+    'favoriteNodeNames', 'tunSettings', 'networkSettings', 'overrideRules',
+    'sessionId', 'cleanupComplete', 'accessControl', 'bundleNames',
+    'lexiAction', 'trafficText', 'statusLabel', 'modeLabel',
+    'hitCount', 'vehicleType', 'ruleCount', 'uploadTotal', 'downloadTotal',
+    'last_exit_detail_info', 'process_name', 'launchAsync', 'probeVideo', 'durationMs',
+    'webdavUrl', 'webdavUser', 'webdavRemoteDir', 'webdavUseProxy',
+    'lastUpdatedTimestamp', 'updateChannel', 'saltB64', 'ivB64', 'tagB64', 'ciphertextB64', 'fileUri'
+  ]) {
+    assert.ok(ruleLines.has(criticalProp), `Missing ArkGuard keep rule for ${criticalProp}`);
+  }
+  assert.ok(fs.existsSync(path.join(root, 'CHANGELOG.md')));
+});
+
+test('P0 ImportCoordinator: parses clash:// DeepLinks, file URIs, QR share URIs, and YAML payloads', () => {
+  const r = runtime({ loaded: true });
+  try {
+    const dl = r.ImportCoordinator.parseDeepLink(
+      'clash://install-config?url=https%3A%2F%2Fsub.example.com%2Fapi%3Ftoken%3Dabc&name=My%20Sub'
+    );
+    assert.equal(dl.kind, 'subscription_url');
+    assert.equal(dl.url, 'https://sub.example.com/api?token=abc');
+    assert.equal(dl.name, 'My Sub');
+
+    const fileIntent = r.ImportCoordinator.parseDeepLink('file://docs/storage/Users/currentUser/Download/office%20vpn.yaml');
+    assert.equal(fileIntent.kind, 'file_uri');
+    assert.equal(fileIntent.name, 'office vpn');
+
+    const qrNode = r.ImportCoordinator.classifyScannedPayload('vless://11111111-2222-3333-4444-555555555555@example.com:443#Tokyo');
+    assert.equal(qrNode.kind, 'share_uris');
+
+    const qrYaml = r.ImportCoordinator.classifyScannedPayload('mixed-port: 7890\nproxies:\n  - {name: A, type: http, server: 1.1.1.1, port: 80}');
+    assert.equal(qrYaml.kind, 'yaml_content');
+    assert.equal(r.ImportCoordinator.classifyScannedPayload('hello world'), null);
+  } finally { r.dispose(); }
+});
+
+test('P0 BackupSyncService: round-trips plain & AES-256-GCM backups, rejects bad passphrases, and syncs WebDAV', async () => {
+  const davStore = new Map();
+  const davMethods = [];
+  const r = runtime({
+    loaded: true,
+    vpnHooks: {
+      rcpHandler: async req => {
+        davMethods.push(`${req.method} ${req.url}`);
+        if (req.method === 'PROPFIND') {
+          if (req.headers?.['depth'] === '0') {
+            return { statusCode: 207, body: '<d:multistatus/>' };
+          }
+          const hrefs = [...davStore.keys()].map(k => `<d:response><d:href>/dav/Yueying/${encodeURIComponent(k)}</d:href></d:response>`).join('');
+          return { statusCode: 207, body: `<d:multistatus>${hrefs}</d:multistatus>` };
+        }
+        if (req.method === 'MKCOL') return { statusCode: 201, body: '' };
+        if (req.method === 'PUT') {
+          const name = decodeURIComponent(req.url.split('/').pop());
+          davStore.set(name, String(req.content ?? ''));
+          return { statusCode: 201, body: '' };
+        }
+        if (req.method === 'GET') {
+          const name = decodeURIComponent(req.url.split('/').pop());
+          return davStore.has(name) ? { statusCode: 200, body: davStore.get(name) } : { statusCode: 404, body: '' };
+        }
+        return { statusCode: 405, body: '' };
+      }
+    }
+  });
+  try {
+    await r.store.addNewProfile('主配置', '', 'file', fixture);
+    r.store.toggleFavoriteNode('出口 B');
+    r.store.addQuickOverrideRule('backup.test', 'DIRECT', 'domain');
+    r.store.saveWebdavSettings('https://dav.example.com/dav/', 'alice', 'super-secret-pass', 'Yueying', false);
+
+    // Encrypted AES-256-GCM round-trip + exclude WebDAV password from portable snapshot.
+    const encrypted = await r.store.exportBackupContentAsync('passphrase-123', '1.3.0');
+    assert.ok(!encrypted.includes('super-secret-pass'), 'WebDAV password must not leak into backup');
+    assert.ok(!encrypted.includes('backup.test'), 'Encrypted payload must not expose plaintext');
+
+    const missingPassErr = await r.store.restoreBackupContentAsync(encrypted, '');
+    assert.match(missingPassErr, /口令/);
+    const wrongPassErr = await r.store.restoreBackupContentAsync(encrypted, 'wrong-pass');
+    assert.match(wrongPassErr, /解密失败/);
+
+    // Mutate state, then restore cleanly from encrypted backup.
+    r.store.deleteProfile(r.store.profiles[0].id);
+    assert.equal(r.store.profiles.length, 0);
+    const restoreErr = await r.store.restoreBackupContentAsync(encrypted, 'passphrase-123');
+    assert.equal(restoreErr, '');
+    assert.equal(r.store.profiles.length, 1);
+    assert.equal(r.store.isNodeFavorite('出口 B'), true);
+    assert.ok(r.store.overrideRules.some(rule => rule.payload === 'backup.test'));
+
+    // WebDAV test -> upload -> list -> restore
+    assert.equal(await r.store.testWebdavConnectionAsync(), '');
+    assert.equal(r.store.webdavConnected, true);
+    assert.equal(await r.store.uploadBackupToWebdavAsync('cloud-key', '1.3.0'), '');
+    const list = await r.store.listWebdavBackupsAsync();
+    assert.equal(list.length, 1);
+    assert.ok(list[0].endsWith('.yybackup'));
+
+    r.store.deleteProfile(r.store.profiles[0].id);
+    assert.equal(await r.store.restoreBackupFromWebdavAsync(list[0], 'cloud-key'), '');
+    assert.equal(r.store.profiles.length, 1);
+    assert.ok(davMethods.some(m => m.startsWith('PROPFIND ')) && davMethods.some(m => m.startsWith('MKCOL ')) && davMethods.some(m => m.startsWith('PUT ')) && davMethods.some(m => m.startsWith('GET ')));
+  } finally { r.dispose(); }
+});
+
+test('P0 Performance Stream: live stats polling notifies liveStatsListeners without firing structural listeners', async () => {
+  const r = runtime({
+    loaded: true,
+    vpnHooks: {
+      httpHandler: async url => {
+        if (url.endsWith('/connections')) {
+          return { responseCode: 200, result: JSON.stringify({ uploadTotal: 4096, downloadTotal: 8192, connections: [] }) };
+        }
+        return { responseCode: 200, result: JSON.stringify({ ok: true }) };
+      }
+    }
+  });
+  try {
+    let structuralCalls = 0;
+    let liveCalls = 0;
+    r.store.subscribe(() => { structuralCalls++; });
+    r.store.subscribeLiveStats(() => { liveCalls++; });
+
+    r.disk.set('/sandbox/vpn-status.json', JSON.stringify({
+      sessionId: 'sess-live-1',
+      status: 'running',
+      error: '',
+      updatedAt: Date.now(),
+      cleanupComplete: false
+    }));
+    r.store.isRunning = true;
+    r.store.managedRuntime = true;
+    r.store.lastSystemVpnCheckAt = Date.now();
+    await r.store.pollLiveVpnStatsAsync();
+    assert.equal(structuralCalls, 0, 'Live telemetry poll must not trigger structural revisionTick');
+    assert.equal(liveCalls, 1, 'Live telemetry poll must notify liveStatsListeners');
+    assert.equal(r.store.totalDownloadBytes, 8192);
+  } finally { r.dispose(); }
+});
+
+test('P0 Subscription Auto-Update & Dual-Channel: falls back from direct to local proxy and runs scheduled auto-sync', async () => {
+  const seenProxies = [];
+  let syncedYaml = fixture.replace('出口 B', '出口 B2');
+  const r = runtime({
+    loaded: true,
+    vpnHooks: {
+      httpHandler: async (url, options) => {
+        if (url === 'https://blocked-sub.example/clash.yaml') {
+          const usedProxy = Boolean(options?.usingProxy && typeof options.usingProxy === 'object');
+          seenProxies.push(usedProxy);
+          if (!usedProxy) {
+            throw new Error('direct blocked');
+          }
+          return { responseCode: 200, result: syncedYaml, header: { 'subscription-userinfo': 'upload=100; download=900; total=1000; expire=1900000000' } };
+        }
+        return { responseCode: 200, result: JSON.stringify({ ok: true }) };
+      }
+    }
+  });
+  try {
+    // Enable active VPN port so 'auto' dual-channel can fall back from blocked direct to 127.0.0.1:7890.
+    r.store.isRunning = true;
+    r.store.mixedPort = 7890;
+    const addErr = await r.store.addNewProfile('双通道订阅', 'https://blocked-sub.example/clash.yaml', 'url', '');
+    assert.equal(addErr, '');
+    assert.deepEqual(seenProxies, [false, true], 'Auto channel must try direct first then fall back to local proxy');
+
+    // Scheduled auto-update skips fresh profiles and updates overdue profiles silently.
+    const prof = r.store.profiles[0];
+    r.store.updateProfileSyncPolicy(prof.id, 'auto', true, 720);
+    assert.equal(await r.store.checkAndRunAutoUpdateProfilesAsync(Date.now()), 0, 'Fresh profile should not auto-update');
+
+    prof.lastUpdatedTimestamp = Date.now() - 13 * 3600 * 1000;
+    syncedYaml = fixture.replace('出口 B', '出口 AutoUpdated');
+    const updatedCount = await r.store.checkAndRunAutoUpdateProfilesAsync(Date.now());
+    assert.equal(updatedCount, 1);
+    assert.ok(prof.yamlContent.includes('出口 AutoUpdated'));
+    assert.equal(prof.lastUpdatedText, '刚刚（代理）');
   } finally { r.dispose(); }
 });
 

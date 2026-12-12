@@ -205,7 +205,8 @@ export default class LexiVpnExtension extends VpnExtensionAbility {
       this.publishStatus('starting', '', 'core');
       RuntimeDiagnostics.record('VPN startup: launching native core');
       this.coreAttempted = true;
-      const launchError: string = await launchAsync(this.context.filesDir, secret);
+      const launchTask: Promise<string> = launchAsync(this.context.filesDir, secret);
+      const launchError: string = await launchTask;
       this.checkStartAllowed();
       if (launchError.length > 0) { throw new Error(launchError); }
       RuntimeDiagnostics.record('VPN startup: native core ready');
@@ -250,7 +251,8 @@ export default class LexiVpnExtension extends VpnExtensionAbility {
       this.publishStatus('starting', '', 'native-tun');
       const fd: number = this.pendingFd;
       this.pendingFd = -1;
-      const started: boolean = await startTunAsync(fd);
+      const startTask: Promise<boolean> = startTunAsync(fd);
+      const started: boolean = await startTask;
       this.checkStartAllowed();
       if (!started) {
         throw new Error(`mihomo 无法读取系统 TUN 接口: ${getTunError()}`);
@@ -309,11 +311,13 @@ export default class LexiVpnExtension extends VpnExtensionAbility {
   }
 
   private stopCore(): Promise<void> {
-    if (!this.coreStopping) {
-      this.coreStopping = this.coreAttempted ? stopAsync() : Promise.resolve();
-      this.coreStopping.catch((): void => {});
+    if (this.coreStopping !== undefined) {
+      return this.coreStopping;
     }
-    return this.coreStopping;
+    const stopping: Promise<void> = this.coreAttempted ? stopAsync() : Promise.resolve();
+    stopping.catch((): void => {});
+    this.coreStopping = stopping;
+    return stopping;
   }
 
   private releaseResources(): Promise<void> {

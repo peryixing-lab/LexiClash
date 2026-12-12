@@ -1,5 +1,13 @@
+import { pasteboard } from '@kit.BasicServicesKit';
+import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { FlClashColorPalette, ThemeManager } from '../common/ThemeManager';
 import { AppAccessControl, LexiAppAccessMode } from '../core/AppAccessControl';
+import {
+  AppAccessPresets,
+  LexiAppPresetCategoryId,
+  LexiAppPresetItem,
+  LexiBundleExtractResult
+} from '../core/AppAccessPresets';
 import { AppAccessItem } from '../core/CoreProtocol';
 import { AppStateStore } from '../store/AppStateStore';
 
@@ -13,6 +21,8 @@ export struct AppAccessSettingsView {
   @State bundleInput: string = '';
   @State nameInput: string = '';
   @State searchInput: string = '';
+  @State showPresets: boolean = true;
+  @State presetCategory: LexiAppPresetCategoryId = 'all';
   @State busy: boolean = false;
   @State running: boolean = false;
   @State pendingChanges: boolean = false;
@@ -41,6 +51,14 @@ export struct AppAccessSettingsView {
     return this.english ? en : zh;
   }
 
+  private showToast(message: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: message, duration: 1800 });
+    } catch (_err) {
+      // ignore
+    }
+  }
+
   private changeMode(mode: LexiAppAccessMode): void {
     this.store.setAppAccessMode(mode);
     this.feedback = '';
@@ -49,8 +67,162 @@ export struct AppAccessSettingsView {
 
   private addApp(): void {
     this.formError = this.store.addAppAccessEntry(this.bundleInput, this.nameInput);
-    if (this.formError.length === 0) { this.bundleInput = ''; this.nameInput = ''; this.feedback = ''; }
+    if (this.formError.length === 0) {
+      this.bundleInput = '';
+      this.nameInput = '';
+      this.feedback = '';
+    }
     this.syncSettings();
+  }
+
+  private isBundleSelected(bundleName: string): boolean {
+    for (let i: number = 0; i < this.appItems.length; i++) {
+      if (this.appItems[i].bundleName === bundleName) {
+        return this.appItems[i].isSelected;
+      }
+    }
+    return false;
+  }
+
+  private togglePreset(item: LexiAppPresetItem): void {
+    if (this.busy) {
+      return;
+    }
+    const existing: AppAccessItem | undefined = this.appItems.find(
+      (entry: AppAccessItem): boolean => entry.bundleName === item.bundleName
+    );
+    if (existing !== undefined) {
+      this.store.setAppAccessSelected(item.bundleName, !existing.isSelected);
+    } else {
+      this.store.importAppAccessBatch([item]);
+    }
+    this.feedback = '';
+    this.syncSettings();
+  }
+
+  private addPopularDomesticPresets(): void {
+    if (this.busy) {
+      return;
+    }
+    const domestic: LexiAppPresetItem[] = AppAccessPresets.PRESETS.filter(
+      (item: LexiAppPresetItem): boolean => item.category !== 'system'
+    );
+    const changed: number = this.store.importAppAccessBatch(domestic);
+    this.syncSettings();
+    const msg: string = changed > 0
+      ? this.text(`已勾选 ${changed} 个常用国内应用预设`, `Added/checked ${changed} common presets`)
+      : this.text('常用国内应用预设均已在列表中并勾选', 'All common presets are already checked');
+    this.feedback = msg;
+    this.showToast(msg);
+  }
+
+  private async pickScreenshotForBundle(): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    this.formError = '';
+    try {
+      const photoPicker: photoAccessHelper.PhotoViewPicker = new photoAccessHelper.PhotoViewPicker();
+      const result: photoAccessHelper.PhotoSelectResult = await photoPicker.select({
+        MIMEType: photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE,
+        maxSelectNumber: 1
+      });
+      if (result.photoUris.length === 0) {
+        return;
+      }
+      const uri: string = result.photoUris[0];
+      const extracted: LexiBundleExtractResult | null = AppAccessPresets.extractBundleFromText(uri, this.english);
+      if (extracted === null) {
+        this.formError = this.text(
+          '未能从所选图片文件名中提取到包名，请选择应用内系统截图（文件名以 _包名.png 结尾）',
+          'Could not extract a bundle name from this image filename. Pick an in-app HarmonyOS screenshot.'
+        );
+        return;
+      }
+      this.bundleInput = extracted.bundleName;
+      if (extracted.suggestedLabel.length > 0 && this.nameInput.trim().length === 0) {
+        this.nameInput = extracted.suggestedLabel;
+      }
+      const notice: string = this.text(
+        `已从截图提取包名：${extracted.bundleName}`,
+        `Extracted from screenshot: ${extracted.bundleName}`
+      );
+      this.feedback = notice;
+      this.showToast(notice);
+    } catch (err) {
+      this.formError = this.text('无法读取所选截图：', 'Could not read screenshot: ') +
+        (err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private async recognizeFromClipboard(): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    this.formError = '';
+    try {
+      const data: pasteboard.PasteData = await pasteboard.getSystemPasteboard().getData();
+      const raw: string = (data.getPrimaryText() ?? '').trim();
+      if (raw.length === 0) {
+        this.formError = this.text('剪贴板为空', 'Clipboard is empty');
+        return;
+      }
+      const batch: LexiAppPresetItem[] = AppAccessPresets.parseBatchText(raw, this.english);
+      if (batch.length > 1) {
+        const changed: number = this.store.importAppAccessBatch(batch);
+        this.syncSettings();
+        const msg: string = this.text(
+          `已从剪贴板批量导入/勾选 ${changed} 个应用（识别到 ${batch.length} 个有效包名）`,
+          `Imported/checked ${changed} apps from clipboard (${batch.length} valid bundle names)`
+        );
+        this.feedback = msg;
+        this.showToast(msg);
+        return;
+      }
+      const extracted: LexiBundleExtractResult | null = AppAccessPresets.extractBundleFromText(raw, this.english);
+      if (extracted === null) {
+        this.formError = this.text(
+          '剪贴板中未识别到有效包名或截图文件名',
+          'No valid bundle name or screenshot filename found in clipboard'
+        );
+        return;
+      }
+      this.bundleInput = extracted.bundleName;
+      if (extracted.suggestedLabel.length > 0 && this.nameInput.trim().length === 0) {
+        this.nameInput = extracted.suggestedLabel;
+      }
+      const msg: string = this.text(
+        `已识别包名：${extracted.bundleName}`,
+        `Detected bundle name: ${extracted.bundleName}`
+      );
+      this.feedback = msg;
+      this.showToast(msg);
+    } catch (err) {
+      this.formError = this.text('读取剪贴板失败：', 'Clipboard read failed: ') +
+        (err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private async exportListToClipboard(): Promise<void> {
+    if (this.appItems.length === 0) {
+      this.showToast(this.text('当前名单为空', 'App list is empty'));
+      return;
+    }
+    try {
+      const exported: string = this.store.exportAppAccessListText();
+      await pasteboard.getSystemPasteboard().setData(
+        pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, exported)
+      );
+      const msg: string = this.text(
+        `已复制 ${this.appItems.length} 个应用名单到剪贴板`,
+        `Copied ${this.appItems.length} app entries to clipboard`
+      );
+      this.feedback = msg;
+      this.showToast(msg);
+    } catch (err) {
+      this.feedback = this.text('复制名单失败：', 'Copy failed: ') +
+        (err instanceof Error ? err.message : String(err));
+    }
   }
 
   private visibleApps(): AppAccessItem[] {
@@ -74,6 +246,20 @@ export struct AppAccessSettingsView {
         : this.text('设置已保存，下次连接时生效', 'Saved. Applies on the next connection.'))
       : this.store.lastOperationError;
     this.syncSettings();
+  }
+
+  @Builder
+  presetCategoryChip(catId: LexiAppPresetCategoryId, zh: string, en: string) {
+    Text(this.text(zh, en))
+      .fontSize(11)
+      .fontWeight(FontWeight.Bold)
+      .fontColor(this.presetCategory === catId ? this.palette.onPrimary : this.palette.onSurface)
+      .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+      .backgroundColor(this.presetCategory === catId ? this.palette.primary : this.palette.block)
+      .borderRadius(12)
+      .onClick((): void => {
+        this.presetCategory = catId;
+      })
   }
 
   build() {
@@ -123,12 +309,99 @@ export struct AppAccessSettingsView {
       }.alignItems(HorizontalAlign.Start).width('100%').padding(16)
       .backgroundColor(this.palette.card).borderRadius(22)
 
+      // Curated HarmonyOS App Presets Card
+      Column({ space: 10 }) {
+        Row({ space: 8 }) {
+          Column({ space: 2 }) {
+            Text(this.text('常用鸿蒙应用预设库', 'HarmonyOS App Presets'))
+              .fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.palette.onSurface)
+            Text(this.text('免手动查包名，轻触即可勾选加入分应用名单',
+              'Tap to add & check common HarmonyOS apps without manual lookup'))
+              .fontSize(12).fontColor(this.palette.onSurfaceVariant)
+          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+
+          Text(this.showPresets ? this.text('收起', 'Hide') : this.text('展开', 'Show'))
+            .fontSize(12).fontWeight(FontWeight.Bold).fontColor(this.palette.primary)
+            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .backgroundColor(this.palette.primarySoft).borderRadius(12)
+            .onClick((): void => { this.showPresets = !this.showPresets; })
+        }.width('100%').alignItems(VerticalAlign.Center)
+
+        if (this.showPresets) {
+          Scroll() {
+            Row({ space: 6 }) {
+              this.presetCategoryChip('all', '全部', 'All')
+              this.presetCategoryChip('social', '社交通讯', 'Social')
+              this.presetCategoryChip('finance', '支付银行', 'Finance')
+              this.presetCategoryChip('media', '影音购物', 'Media')
+              this.presetCategoryChip('system', '系统应用', 'System')
+            }
+          }
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+          .width('100%')
+
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(
+              AppAccessPresets.listByCategory(this.presetCategory),
+              (preset: LexiAppPresetItem) => {
+                Row({ space: 5 }) {
+                  if (this.isBundleSelected(preset.bundleName)) {
+                    SymbolGlyph($r('sys.symbol.checkmark'))
+                      .fontSize(11)
+                      .fontColor([this.palette.onPrimary])
+                  }
+                  Text(AppAccessPresets.displayName(preset, this.english))
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.isBundleSelected(preset.bundleName)
+                      ? this.palette.onPrimary : this.palette.onSurface)
+                }
+                .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+                .margin({ right: 6, bottom: 6 })
+                .borderRadius(14)
+                .backgroundColor(this.isBundleSelected(preset.bundleName)
+                  ? this.palette.primary : this.palette.block)
+                .onClick((): void => { this.togglePreset(preset); })
+              },
+              (preset: LexiAppPresetItem): string => `preset_${preset.bundleName}_${this.isBundleSelected(preset.bundleName)}`
+            )
+          }.width('100%')
+
+          Button(this.text('一键勾选全部常用国内应用', 'Check all popular domestic apps'))
+            .width('100%').height(38).fontSize(12).fontWeight(FontWeight.Bold)
+            .fontColor(this.palette.primary).backgroundColor(this.palette.primarySoft)
+            .enabled(!this.busy)
+            .onClick((): void => { this.addPopularDomesticPresets(); })
+
+          Text(this.text('预设包名仅供参考，若个别应用未命中可通过下方「从截图识别包名」核准。',
+            'Presets are convenience references. Use screenshot extraction below to verify an exact bundle name.'))
+            .fontSize(11).fontColor(this.palette.onSurfaceVariant).width('100%')
+        }
+      }.alignItems(HorizontalAlign.Start).width('100%').padding(16)
+      .backgroundColor(this.palette.card).borderRadius(22)
+
+      // Manual + Screenshot + Clipboard Add Card
       Column({ space: 10 }) {
         Text(this.text('按应用包名添加', 'Add an app by bundle name'))
           .fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.palette.onSurface)
-        Text(this.text('鸿蒙手机限制普通应用读取完整安装列表。请填写已安装应用的准确包名；应用名称仅用于显示。',
-          'HarmonyOS phones restrict access to the full installed-app list. Enter the exact bundle name of an installed app. The label is for display only.'))
+        Text(this.text('支持直接选取目标应用内截图自动提取包名，或从剪贴板识别单条/批量名单。',
+          'Pick an in-app screenshot to auto-extract its bundle name, or import single/batch entries from clipboard.'))
           .fontSize(12).fontColor(this.palette.onSurfaceVariant)
+
+        Row({ space: 8 }) {
+          Button(this.text('从截图识别包名', 'From Screenshot'))
+            .layoutWeight(1).height(38).fontSize(12).fontWeight(FontWeight.Bold)
+            .fontColor(this.palette.primary).backgroundColor(this.palette.primarySoft)
+            .enabled(!this.busy)
+            .onClick((): void => { this.pickScreenshotForBundle(); })
+          Button(this.text('剪贴板识别/导入', 'From Clipboard'))
+            .layoutWeight(1).height(38).fontSize(12).fontWeight(FontWeight.Bold)
+            .fontColor(this.palette.onSurface).backgroundColor(this.palette.block)
+            .enabled(!this.busy)
+            .onClick((): void => { this.recognizeFromClipboard(); })
+        }.width('100%')
+
         TextInput({ placeholder: this.text('应用包名，如 com.example.app', 'Bundle name, e.g. com.example.app'),
           text: this.bundleInput })
           .maxLength(128).fontColor(this.palette.onSurface).enabled(!this.busy)
@@ -141,14 +414,25 @@ export struct AppAccessSettingsView {
           .enabled(!this.busy && this.bundleInput.trim().length > 0)
           .onClick((): void => { this.addApp(); })
         if (this.formError.length > 0) {
-          Text(this.formError).fontSize(12).fontColor(this.palette.onSurface)
+          Text(this.formError).fontSize(12).fontColor(this.palette.error)
         }
       }.alignItems(HorizontalAlign.Start).width('100%').padding(16)
       .backgroundColor(this.palette.card).borderRadius(22)
 
-      Text(this.text(`已勾选 ${this.selectedCount()} 个应用（最多 256 个）`,
-        `${this.selectedCount()} apps checked (up to 256)`))
-        .fontSize(12).fontColor(this.palette.onSurfaceVariant).width('100%')
+      Row({ space: 8 }) {
+        Text(this.text(`已勾选 ${this.selectedCount()} 个应用（最多 256 个）`,
+          `${this.selectedCount()} apps checked (up to 256)`))
+          .fontSize(12).fontColor(this.palette.onSurfaceVariant).layoutWeight(1)
+
+        if (this.appItems.length > 0) {
+          Text(this.text('复制名单', 'Export'))
+            .fontSize(12).fontWeight(FontWeight.Bold).fontColor(this.palette.primary)
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .backgroundColor(this.palette.primarySoft).borderRadius(12)
+            .onClick((): void => { this.exportListToClipboard(); })
+        }
+      }.width('100%').alignItems(VerticalAlign.Center)
+
       Search({ value: this.searchInput, placeholder: this.text('搜索名称或包名', 'Search labels or bundle names') })
         .fontColor(this.palette.onSurface)
         .onChange((input: string): void => { this.searchInput = input; })
@@ -178,7 +462,7 @@ export struct AppAccessSettingsView {
           }.width('100%')
           Button(this.text('移除', 'Remove'))
             .fontSize(12).height(36).fontColor(this.palette.onSurfaceVariant)
-            .backgroundColor(this.palette.card).enabled(!this.busy)
+            .backgroundColor(this.palette.block).enabled(!this.busy)
             .onClick((): void => {
               this.store.removeAppAccessEntry(app.bundleName);
               this.feedback = '';
@@ -189,7 +473,7 @@ export struct AppAccessSettingsView {
       }, (app: AppAccessItem): string => `${app.bundleName}_${app.isSelected}`)
 
       if (this.validationMessage.length > 0) {
-        Text(this.validationMessage).fontSize(13).fontColor(this.palette.onSurface).width('100%')
+        Text(this.validationMessage).fontSize(13).fontColor(this.palette.error).width('100%')
       }
       Text(this.running
         ? (this.pendingChanges ? this.text('有未应用的修改，点击下方按钮将短暂断开并重连 VPN。',

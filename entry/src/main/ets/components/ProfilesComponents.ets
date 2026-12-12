@@ -1,4 +1,10 @@
+import { common } from '@kit.AbilityKit';
+import { unifiedDataChannel, uniformTypeDescriptor } from '@kit.ArkData';
+import { util } from '@kit.ArkTS';
+import { fileIo as fs, picker } from '@kit.CoreFileKit';
+import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { ImmersiveTitleStyle } from '../common/ImmersiveTitleStyle';
+import { ImportCoordinator, LexiIncomingImportIntent } from '../core/ImportCoordinator';
 // ProfilesComponents.ets — Mobile FlClash Profiles View with ImmersivePage & NullStatus on Install
 
 import { ImmersiveNavDestination, ImmersiveTitlePage } from './ImmersiveTitlePage';
@@ -8,7 +14,8 @@ import { FlClashColorPalette, I18n, ThemeManager } from '../common/ThemeManager'
 import {
   OverrideRuleItem,
   ProfileSourceKind,
-  ProfileSubscriptionModel
+  ProfileSubscriptionModel,
+  SubscriptionUpdateChannel
 } from '../core/CoreProtocol';
 import { ParsedYamlSummary, YamlProfileParser } from '../core/YamlProfileParser';
 import { ClashProfileProxyItem, ClashProxyEntry, ClashUriParser } from '../core/ClashUriParser';
@@ -23,6 +30,8 @@ export struct ProfilesMainView {
   @StorageProp('lexiTopInset') titleTopInset: number = 0;
   @StorageProp('lexiBottomInset') bottomInset: number = 0;
   @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
+  @StorageProp('lexiScanImportTrigger') @Watch('onScanTriggerChanged') scanImportTrigger: number = 0;
+  private lastScanTriggerHandled: number = 0;
 
   @State @Watch('onSecondaryStateChange') activeModal: 'none' | 'add' | 'yamlEditor' | 'overrides' | 'proxiesEditor' = 'none';
   @State renderedModal: 'none' | 'add' | 'yamlEditor' | 'overrides' | 'proxiesEditor' = 'none';
@@ -49,6 +58,7 @@ export struct ProfilesMainView {
   @State newRuleType: string = 'DOMAIN-SUFFIX';
   @State newRulePayload: string = '';
   @State newRuleTarget: string = 'Proxy';
+  @State expandedPolicyProfileId: string = '';
   @State localTick: number = 0;
 
   private profilesNavStack: NavPathStack = new NavPathStack();
@@ -93,6 +103,160 @@ export struct ProfilesMainView {
     if (message.length === 0) { return; }
     try { this.getUIContext().getPromptAction().showToast({ message: message, duration: 3000 }); }
     catch (error) { /* The page may already have closed. */ }
+  }
+
+  private onScanTriggerChanged(): void {
+    if (this.scanImportTrigger > 0 && this.scanImportTrigger !== this.lastScanTriggerHandled) {
+      this.lastScanTriggerHandled = this.scanImportTrigger;
+      this.scanQrToImportAsync();
+    }
+  }
+
+  private async readTextFromUri(uri: string): Promise<string> {
+    const file: fs.File = await fs.open(uri, fs.OpenMode.READ_ONLY);
+    try {
+      const st: fs.Stat = fs.statSync(file.fd);
+      const len: number = Math.min(Number(st.size ?? 0), 4 * 1024 * 1024);
+      if (len <= 0) {
+        return '';
+      }
+      const buf: ArrayBuffer = new ArrayBuffer(len);
+      const readBytes: number = fs.readSync(file.fd, buf);
+      const bytes: Uint8Array = new Uint8Array(buf, 0, readBytes);
+      return util.TextDecoder.create('utf-8').decodeToString(bytes);
+    } finally {
+      await fs.close(file);
+    }
+  }
+
+  private async pickLocalYamlFileAsync(fillDraftOnly: boolean = false): Promise<void> {
+    const isEn: boolean = this.store.localeLang === 'en_US';
+    try {
+      const hostCtx: common.Context | undefined = this.getUIContext().getHostContext();
+      if (hostCtx === undefined) {
+        this.showOperationError(isEn ? 'Unable to access file picker context' : '无法获取文件选择器上下文');
+        return;
+      }
+      const docPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(hostCtx);
+      const opts: picker.DocumentSelectOptions = new picker.DocumentSelectOptions();
+      opts.maxSelectNumber = 1;
+      opts.fileSuffixFilters = ['Clash YAML (.yaml, .yml)|.yaml,.yml', 'Text (.txt, .conf)|.txt,.conf'];
+      const uris: Array<string> = await docPicker.select(opts);
+      if (!uris || uris.length === 0) {
+        return;
+      }
+      const chosenUri: string = uris[0];
+      const text: string = await this.readTextFromUri(chosenUri);
+      if (text.trim().length === 0) {
+        this.showOperationError(isEn ? 'Selected file is empty' : '所选文件内容为空');
+        return;
+      }
+      const derivedName: string = ImportCoordinator.extractFileNameFromUri(chosenUri);
+      if (fillDraftOnly) {
+        this.newProfileFileYaml = text;
+        if (this.newProfileName.trim().length === 0 && derivedName.length > 0) {
+          this.newProfileName = derivedName;
+        }
+        this.submitErrorText = '';
+        this.showOperationError(isEn ? `Loaded ${derivedName || 'file'}` : `已载入本地文件${derivedName ? '：' + derivedName : ''}`);
+        return;
+      }
+      const err: string = await this.store.addNewProfile(
+        derivedName || (isEn ? 'Local File' : '本地配置文件'),
+        '',
+        'file',
+        text
+      );
+      this.showOperationError(err.length === 0 ? (isEn ? 'Imported local YAML file' : '已导入本地配置文件') : err);
+    } catch (err) {
+      const code: number = Number((err as Record<string, Object>)?.['code'] ?? 0);
+      if (code === 13900001 || code === 1000500002) {
+        return;
+      }
+      this.showOperationError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private async scanQrToImportAsync(fillUrlInputOnly: boolean = false): Promise<void> {
+    const isEn: boolean = this.store.localeLang === 'en_US';
+    try {
+      const hostCtx: common.Context | undefined = this.getUIContext().getHostContext();
+      if (hostCtx === undefined) {
+        this.showOperationError(isEn ? 'Unable to open scanner' : '无法启动系统扫码');
+        return;
+      }
+      const options: scanBarcode.ScanOptions = {
+        scanTypes: [scanCore.ScanType.ALL],
+        enableMultiMode: false,
+        enableAlbum: true
+      };
+      const result: scanBarcode.ScanResult = await scanBarcode.startScanForResult(hostCtx, options);
+      const scannedText: string = String(result?.originalValue ?? '').trim();
+      if (scannedText.length === 0) {
+        return;
+      }
+      const intent: LexiIncomingImportIntent | null = ImportCoordinator.classifyScannedPayload(scannedText);
+      if (intent === null) {
+        this.showOperationError(isEn ? 'QR code is not a valid subscription or node link' : '未识别到有效的订阅链接或节点分享内容');
+        return;
+      }
+      if (fillUrlInputOnly && intent.kind === 'subscription_url') {
+        this.newProfileUrl = intent.url;
+        if (this.newProfileName.trim().length === 0 && intent.name.length > 0) {
+          this.newProfileName = intent.name;
+        }
+        this.submitErrorText = '';
+        this.showOperationError(isEn ? 'Scanned subscription URL' : '已填入扫码识别的订阅链接');
+        return;
+      }
+      if (intent.kind === 'subscription_url') {
+        this.showOperationError(isEn ? 'Fetching scanned subscription…' : '正在拉取扫码订阅…');
+        const err: string = await this.store.addNewProfile(intent.name, intent.url, 'url', '');
+        this.showOperationError(err.length === 0 ? (isEn ? 'Subscription imported' : '已通过扫码导入订阅') : err);
+        return;
+      }
+      if (intent.kind === 'share_uris') {
+        const currentProf: ProfileSubscriptionModel | null = this.store.getCurrentProfile();
+        if (currentProf !== null) {
+          const err: string = this.store.importUriTextToProfile(currentProf.id, 'prepend', intent.content);
+          this.showOperationError(err.length === 0
+            ? (isEn ? 'Imported scanned node into active profile' : '已将扫码节点导入当前配置')
+            : err);
+        } else {
+          const err: string = await this.store.addNewProfile(
+            isEn ? 'Scanned Nodes' : '扫码导入节点', '', 'file', intent.content
+          );
+          this.showOperationError(err.length === 0 ? (isEn ? 'Created profile from QR node' : '已从扫码节点创建配置') : err);
+        }
+        return;
+      }
+      const err: string = await this.store.addNewProfile(
+        isEn ? 'Scanned Config' : '扫码配置', '', 'file', intent.content
+      );
+      this.showOperationError(err.length === 0 ? (isEn ? 'Imported scanned config' : '已导入扫码配置') : err);
+    } catch (err) {
+      const code: number = Number((err as Record<string, Object>)?.['code'] ?? 0);
+      if (code === 1000500002) {
+        return; // User cancelled Scan Kit UI.
+      }
+      this.showOperationError(isEn ? 'Scan unavailable on this device' : '当前设备暂不支持系统扫码或扫码已取消');
+    }
+  }
+
+  private updateChannelLabel(channel?: SubscriptionUpdateChannel): string {
+    const isEn: boolean = this.store.localeLang === 'en_US';
+    if (channel === 'direct') { return isEn ? 'Direct' : '仅直连'; }
+    if (channel === 'proxy') { return isEn ? 'Proxy' : '仅代理'; }
+    return isEn ? 'Auto Dual' : '自动双通道';
+  }
+
+  private autoUpdateBadgeLabel(prof: ProfileSubscriptionModel): string {
+    const isEn: boolean = this.store.localeLang === 'en_US';
+    if (!prof.autoUpdate || prof.autoUpdateIntervalMinutes <= 0) {
+      return isEn ? 'Manual' : '手动更新';
+    }
+    const hrs: number = Math.max(1, Math.round(prof.autoUpdateIntervalMinutes / 60));
+    return isEn ? `Auto ${hrs}h` : `自动 ${hrs}h`;
   }
 
   private updateProfile(profileId: string): void {
@@ -352,6 +516,36 @@ export struct ProfilesMainView {
         .fontColor(this.palette.onSurface)
         .layoutWeight(1)
 
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.line_viewfinder'))
+          .fontSize(17)
+          .fontColor([this.palette.onSurface])
+      }
+      .width(36)
+      .height(36)
+      .borderRadius(18)
+      .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.store.liquidGlass, false))
+      .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.store.liquidGlass, false))
+      .accessibilityText(this.store.localeLang === 'en_US' ? 'Scan QR Code' : '扫码导入')
+      .onClick((): void => {
+        this.scanQrToImportAsync(false);
+      })
+
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.folder'))
+          .fontSize(17)
+          .fontColor([this.palette.onSurface])
+      }
+      .width(36)
+      .height(36)
+      .borderRadius(18)
+      .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.store.liquidGlass, false))
+      .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.store.liquidGlass, false))
+      .accessibilityText(this.store.localeLang === 'en_US' ? 'Import Local File' : '选取本地文件')
+      .onClick((): void => {
+        this.pickLocalYamlFileAsync(false);
+      })
+
       if (this.hasProfilesReactive()) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.arrow_clockwise'))
@@ -542,6 +736,97 @@ export struct ProfilesMainView {
         .borderRadius(14)
       }
 
+      if (prof.sourceType === 'url') {
+        Row({ space: 6 }) {
+          Text(`${this.updateChannelLabel(prof.updateChannel)} · ${this.autoUpdateBadgeLabel(prof)}`)
+            .fontSize(11)
+            .fontColor(this.palette.onSurfaceVariant)
+            .layoutWeight(1)
+          Text(this.expandedPolicyProfileId === prof.id
+            ? (this.store.localeLang === 'en_US' ? 'Done' : '收起')
+            : (this.store.localeLang === 'en_US' ? 'Sync Policy' : '更新策略'))
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.primary)
+            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+            .backgroundColor(this.palette.primarySoft)
+            .borderRadius(9)
+            .onClick((): void => {
+              this.expandedPolicyProfileId = this.expandedPolicyProfileId === prof.id ? '' : prof.id;
+            })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        if (this.expandedPolicyProfileId === prof.id) {
+          Column({ space: 8 }) {
+            Row({ space: 6 }) {
+              Text(this.store.localeLang === 'en_US' ? 'Channel' : '更新通道')
+                .fontSize(11)
+                .fontColor(this.palette.onSurfaceVariant)
+              ForEach(
+                ['auto', 'direct', 'proxy'],
+                (ch: string) => {
+                  Text(this.updateChannelLabel(ch as SubscriptionUpdateChannel))
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor((prof.updateChannel ?? 'auto') === ch ? this.palette.onPrimary : this.palette.onSurface)
+                    .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                    .backgroundColor((prof.updateChannel ?? 'auto') === ch ? this.palette.primary : this.palette.block)
+                    .borderRadius(9)
+                    .onClick((): void => {
+                      this.store.updateProfileSyncPolicy(
+                        prof.id,
+                        ch as SubscriptionUpdateChannel,
+                        prof.autoUpdate,
+                        prof.autoUpdateIntervalMinutes
+                      );
+                    })
+                },
+                (ch: string): string => `ch_${prof.id}_${ch}_${prof.updateChannel ?? 'auto'}`
+              )
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            Row({ space: 6 }) {
+              Text(this.store.localeLang === 'en_US' ? 'Auto' : '自动刷新')
+                .fontSize(11)
+                .fontColor(this.palette.onSurfaceVariant)
+              ForEach(
+                [0, 720, 1440, 4320],
+                (mins: number) => {
+                  Text(mins === 0 ? (this.store.localeLang === 'en_US' ? 'Off' : '关闭') : `${mins / 60}h`)
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor((mins === 0 ? !prof.autoUpdate : (prof.autoUpdate && prof.autoUpdateIntervalMinutes === mins))
+                      ? this.palette.onPrimary : this.palette.onSurface)
+                    .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                    .backgroundColor((mins === 0 ? !prof.autoUpdate : (prof.autoUpdate && prof.autoUpdateIntervalMinutes === mins))
+                      ? this.palette.primary : this.palette.block)
+                    .borderRadius(9)
+                    .onClick((): void => {
+                      this.store.updateProfileSyncPolicy(
+                        prof.id,
+                        prof.updateChannel ?? 'auto',
+                        mins > 0,
+                        mins > 0 ? mins : prof.autoUpdateIntervalMinutes
+                      );
+                    })
+                },
+                (mins: number): string => `int_${prof.id}_${mins}_${prof.autoUpdate}_${prof.autoUpdateIntervalMinutes}`
+              )
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+          }
+          .width('100%')
+          .padding(10)
+          .backgroundColor(this.palette.inset)
+          .borderRadius(14)
+        }
+      }
+
       Row({ space: 6 }) {
         if (prof.sourceType === 'url') {
           Row({ space: 4 }) {
@@ -705,9 +990,29 @@ export struct ProfilesMainView {
 
             if (this.addProfileTab === 'url') {
               Column({ space: 6 }) {
-                Text('URL')
-                  .fontSize(13)
-                  .fontColor(this.palette.onSurfaceVariant)
+                Row() {
+                  Text('URL')
+                    .fontSize(13)
+                    .fontColor(this.palette.onSurfaceVariant)
+                  Blank()
+                  Row({ space: 4 }) {
+                    SymbolGlyph($r('sys.symbol.line_viewfinder'))
+                      .fontSize(12)
+                      .fontColor([this.palette.primary])
+                    Text(this.store.localeLang === 'en_US' ? 'Scan QR' : '扫码识别')
+                      .fontSize(11)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(this.palette.primary)
+                  }
+                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                  .borderRadius(10)
+                  .backgroundColor(this.palette.primarySoft)
+                  .onClick((): void => {
+                    this.scanQrToImportAsync(true);
+                  })
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
                 TextInput({
                   placeholder: 'https://...',
                   text: this.newProfileUrl
@@ -726,9 +1031,29 @@ export struct ProfilesMainView {
               .width('100%')
             } else if (this.addProfileTab === 'file') {
               Column({ space: 6 }) {
-                Text(this.store.localeLang === 'en_US' ? 'YAML / Base64 / Node URIs' : 'YAML 配置、Base64 或节点分享链接')
-                  .fontSize(13)
-                  .fontColor(this.palette.onSurfaceVariant)
+                Row() {
+                  Text(this.store.localeLang === 'en_US' ? 'YAML / Base64 / Node URIs' : 'YAML 配置、Base64 或节点分享链接')
+                    .fontSize(13)
+                    .fontColor(this.palette.onSurfaceVariant)
+                    .layoutWeight(1)
+                  Row({ space: 4 }) {
+                    SymbolGlyph($r('sys.symbol.folder'))
+                      .fontSize(12)
+                      .fontColor([this.palette.primary])
+                    Text(this.store.localeLang === 'en_US' ? 'Pick File' : '选取文件')
+                      .fontSize(11)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(this.palette.primary)
+                  }
+                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                  .borderRadius(10)
+                  .backgroundColor(this.palette.primarySoft)
+                  .onClick((): void => {
+                    this.pickLocalYamlFileAsync(true);
+                  })
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
                 TextArea({
                   placeholder: '粘贴 Clash YAML、Base64 或多条 socks5:// / ss:// / trojan:// / vmess:// / vless:// / hy2:// 链接',
                   text: this.newProfileFileYaml
@@ -1377,6 +1702,47 @@ export struct ProfilesMainView {
             this.addProfileTab = 'url';
             this.openModal('add');
           })
+
+          Row({ space: 10 }) {
+            Button() {
+              Row({ space: 5 }) {
+                SymbolGlyph($r('sys.symbol.line_viewfinder'))
+                  .fontSize(14)
+                  .fontColor([this.palette.onSurface])
+                Text(this.store.localeLang === 'en_US' ? 'Scan QR' : '扫码导入')
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.onSurface)
+              }
+            }
+            .height(38)
+            .padding({ left: 16, right: 16 })
+            .backgroundColor(this.palette.card)
+            .borderRadius(19)
+            .onClick((): void => {
+              this.scanQrToImportAsync(false);
+            })
+
+            Button() {
+              Row({ space: 5 }) {
+                SymbolGlyph($r('sys.symbol.folder'))
+                  .fontSize(14)
+                  .fontColor([this.palette.onSurface])
+                Text(this.store.localeLang === 'en_US' ? 'Local File' : '本地文件')
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.onSurface)
+              }
+            }
+            .height(38)
+            .padding({ left: 16, right: 16 })
+            .backgroundColor(this.palette.card)
+            .borderRadius(19)
+            .onClick((): void => {
+              this.pickLocalYamlFileAsync(false);
+            })
+          }
+          .margin({ top: 4 })
         }
         .layoutWeight(1)
         .width('100%')
@@ -1395,7 +1761,7 @@ export struct ProfilesMainView {
                       this.profileCardItem(prof)
                     }
                   },
-                  (prof: ProfileSubscriptionModel): string => `${prof.id}_${this.isCurrentProfileReactive(prof.id)}_${prof.lastUpdatedText}_${prof.isUpdating}_${prof.proxiesCount}_${prof.groupsCount}`
+                  (prof: ProfileSubscriptionModel): string => `${prof.id}_${this.isCurrentProfileReactive(prof.id)}_${prof.lastUpdatedText}_${prof.isUpdating}_${prof.proxiesCount}_${prof.groupsCount}_${prof.updateChannel ?? 'auto'}_${prof.autoUpdate}_${prof.autoUpdateIntervalMinutes}_${this.expandedPolicyProfileId === prof.id}`
                 )
               }
               .columnsTemplate('1fr 1fr')
@@ -1409,7 +1775,7 @@ export struct ProfilesMainView {
                   (prof: ProfileSubscriptionModel) => {
                     this.profileCardItem(prof)
                   },
-                  (prof: ProfileSubscriptionModel): string => `${prof.id}_${this.isCurrentProfileReactive(prof.id)}_${prof.lastUpdatedText}_${prof.isUpdating}_${prof.proxiesCount}_${prof.groupsCount}`
+                  (prof: ProfileSubscriptionModel): string => `${prof.id}_${this.isCurrentProfileReactive(prof.id)}_${prof.lastUpdatedText}_${prof.isUpdating}_${prof.proxiesCount}_${prof.groupsCount}_${prof.updateChannel ?? 'auto'}_${prof.autoUpdate}_${prof.autoUpdateIntervalMinutes}_${this.expandedPolicyProfileId === prof.id}`
                 )
               }
               .width('100%')
@@ -1450,23 +1816,96 @@ export struct ProfilesMainView {
     })
   }
 
-  build() {
-    ImmersiveTitlePage({
-      palette: this.palette,
-      immersiveEnabled: this.store.liquidGlass,
-      scrollUnderTitle: true,
-      revisionTick: this.revisionTick,
-      navPathStack: this.profilesNavStack,
-      header: (): void => { this.mainHeader(); },
-      bodyContent: (): void => { this.mainBody(); },
-      navDestinationBuilder: (name: string): void => {
-        this.profilesNavDestination(name);
-      },
-      onNavBarVisibilityChange: (isVisible: boolean): void => {
-        if (isVisible && this.profilesNavStack.size() === 0 && this.activeModal !== 'none') {
-          this.activeModal = 'none';
+  private async handleDroppedProfile(event: DragEvent): Promise<void> {
+    try {
+      const data: unifiedDataChannel.UnifiedData | undefined = event.getData();
+      if (data === undefined || data === null) {
+        return;
+      }
+      const records: Array<unifiedDataChannel.UnifiedRecord> = data.getRecords();
+      let droppedYaml: string = '';
+      let droppedName: string = '';
+      for (let i: number = 0; i < records.length; i++) {
+        const record: unifiedDataChannel.UnifiedRecord = records[i];
+        const fileRec: unifiedDataChannel.File = record as unifiedDataChannel.File;
+        if (typeof fileRec.uri === 'string' && fileRec.uri.length > 0) {
+          const uri: string = fileRec.uri;
+          const file: fs.File = await fs.open(uri, fs.OpenMode.READ_ONLY);
+          try {
+            const st: fs.Stat = fs.statSync(file.fd);
+            const len: number = Math.min(Number(st.size ?? 0), 2 * 1024 * 1024);
+            if (len > 0) {
+              const buf: ArrayBuffer = new ArrayBuffer(len);
+              const readBytes: number = fs.readSync(file.fd, buf);
+              const bytes: Uint8Array = new Uint8Array(buf, 0, readBytes);
+              const decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
+              droppedYaml = decoder.decodeToString(bytes);
+            }
+          } finally {
+            await fs.close(file);
+          }
+          const slashIdx: number = uri.lastIndexOf('/');
+          droppedName = (slashIdx >= 0 ? uri.substring(slashIdx + 1) : uri).replace(/\.(ya?ml|txt)$/i, '');
+          if (droppedYaml.trim().length > 0) {
+            break;
+          }
+        }
+        const plainRec: unifiedDataChannel.PlainText = record as unifiedDataChannel.PlainText;
+        if (typeof plainRec.textContent === 'string' && plainRec.textContent.trim().length > 0) {
+          droppedYaml = plainRec.textContent.trim();
+          break;
         }
       }
+      if (droppedYaml.trim().length === 0) {
+        return;
+      }
+      const err: string = await this.store.addNewProfile(
+        droppedName || (this.store.localeLang === 'en_US' ? 'Dropped Profile' : '拖入配置'),
+        '',
+        'file',
+        droppedYaml
+      );
+      const msg: string = err.length === 0
+        ? (this.store.localeLang === 'en_US' ? 'Imported dropped profile' : '已导入拖入的配置文件')
+        : err;
+      try {
+        this.getUIContext().getPromptAction().showToast({ message: msg, duration: 2200 });
+      } catch (_toastErr) {}
+    } catch (dropErr) {
+      try {
+        this.getUIContext().getPromptAction().showToast({
+          message: dropErr instanceof Error ? dropErr.message : String(dropErr),
+          duration: 2200
+        });
+      } catch (_toastErr) {}
+    }
+  }
+
+  build() {
+    Column() {
+      ImmersiveTitlePage({
+        palette: this.palette,
+        immersiveEnabled: this.store.liquidGlass,
+        scrollUnderTitle: true,
+        revisionTick: this.revisionTick,
+        navPathStack: this.profilesNavStack,
+        header: (): void => { this.mainHeader(); },
+        bodyContent: (): void => { this.mainBody(); },
+        navDestinationBuilder: (name: string): void => {
+          this.profilesNavDestination(name);
+        },
+        onNavBarVisibilityChange: (isVisible: boolean): void => {
+          if (isVisible && this.profilesNavStack.size() === 0 && this.activeModal !== 'none') {
+            this.activeModal = 'none';
+          }
+        }
+      })
+    }
+    .width('100%')
+    .height('100%')
+    .allowDrop([uniformTypeDescriptor.UniformDataType.PLAIN_TEXT, uniformTypeDescriptor.UniformDataType.FILE])
+    .onDrop((event: DragEvent): void => {
+      this.handleDroppedProfile(event);
     })
   }
 }

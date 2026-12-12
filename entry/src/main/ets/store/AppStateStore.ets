@@ -1,5 +1,6 @@
 // AppStateStore.ets — Application state and runtime persistence.
 
+import { fileIo as fs } from '@kit.CoreFileKit';
 import {
   AppAccessItem,
   ColorStyleKind,
@@ -27,6 +28,7 @@ import {
   ProxyGroupItem,
   ProxyNodeItem,
   ServiceProbeItem,
+  SubscriptionUpdateChannel,
   ThemeModeKind,
   TrackerRecordItem
 } from '../core/CoreProtocol';
@@ -39,12 +41,36 @@ import {
 import { ParsedYamlSummary, YamlProfileParser } from '../core/YamlProfileParser';
 import { ClashProxyEntry, ClashSeqEditResult, ClashUriBatchResult, ClashUriParser } from '../core/ClashUriParser';
 import { LexiChainBuildResult, ProxyChainConfig } from '../core/ProxyChainConfig';
-import { LexiControllerTraffic, LexiVpnRuntimeStatus, VpnRuntimeManager } from '../core/VpnRuntimeManager';
+import {
+  LexiControllerTraffic,
+  LexiDnsQueryResponse,
+  LexiVpnRuntimeStatus,
+  VpnRuntimeManager
+} from '../core/VpnRuntimeManager';
 import { StateRepository } from './StateRepository';
 import { LexiRuntimePolicy, RuntimeConfig } from '../core/RuntimeConfig';
 import { AppAccessControl, LexiAppAccessMode, LexiAppAccessPolicy } from '../core/AppAccessControl';
-import { RuntimeDiagnostics } from '../core/RuntimeDiagnostics';
+import { AppAccessPresets, LexiAppPresetItem } from '../core/AppAccessPresets';
+import { BackupSyncService, LexiBackupDecodeResult, LexiWebdavConfig } from '../core/BackupSyncService';
+import { GeoDataAssets, LexiGeoAssetInfo } from '../core/GeoDataAssets';
+import { LexiRuleEntry, LexiRuleMatchResult, RuleMatcher } from '../core/RuleMatcher';
+import { LexiDiagnosticSummary, RuntimeDiagnostics } from '../core/RuntimeDiagnostics';
 import { LexiTunSettings, LexiTunStack, TunConfig } from '../core/TunConfig';
+import { LexiWidgetSnapshot, WidgetStateBridge } from '../core/WidgetStateBridge';
+
+export interface LexiQuickRuleResult {
+  ok: boolean;
+  ruleText: string;
+  message: string;
+  appliedImmediately: boolean;
+}
+
+export interface LexiFastestNodeResult {
+  ok: boolean;
+  nodeName: string;
+  delayMs: number;
+  message: string;
+}
 
 interface LexiPersistedState {
   tunSettings?: LexiTunSettings;
@@ -71,6 +97,11 @@ interface LexiPersistedState {
   hideTimeoutProxies: boolean;
   testUrl: string;
   overrideRules: OverrideRuleItem[];
+  favoriteNodeNames?: string[];
+  webdavUrl?: string;
+  webdavUser?: string;
+  webdavRemoteDir?: string;
+  webdavUseProxy?: boolean;
   autoRun: boolean;
   chainWarningAcknowledged?: boolean;
 }
@@ -93,6 +124,7 @@ export type StateChangeListener = () => void;
 export class AppStateStore {
   private static instance: AppStateStore | null = null;
   private listeners: StateChangeListener[] = [];
+  private liveStatsListeners: StateChangeListener[] = [];
   private core: CoreController = CoreController.getInstance();
   private repository: StateRepository = new StateRepository();
   private chains: LexiProxyChainDraft[] = [];
@@ -106,6 +138,9 @@ export class AppStateStore {
   private isPollingLiveStats: boolean = false;
   private managedRuntime: boolean = false;
   private outboundProbeSeq: number = 0;
+  private lastWidgetSignature: string = '';
+  private lastWidgetTrafficPushAt: number = 0;
+  private autoUpdateInFlight: boolean = false;
   lastOperationError: string = '';
   isVpnTransitioning: boolean = false;
   isChainConnecting: boolean = false;
@@ -266,6 +301,8 @@ export class AppStateStore {
   coreLogs: CoreLogRecordItem[] = [];
   externalResources: ExternalResourceItem[] = [];
   overrideRules: OverrideRuleItem[] = [];
+  favoriteNodeNames: string[] = [];
+  liveRules: LexiRuleEntry[] = [];
 
   // Access Control (Disabled by default on install)
   accessControlEnabled: boolean = false;
@@ -276,7 +313,10 @@ export class AppStateStore {
   webdavUrl: string = '';
   webdavUser: string = '';
   webdavPassword: string = '';
+  webdavRemoteDir: string = 'Yueying';
+  webdavUseProxy: boolean = false;
   webdavConnected: boolean = false;
+  webdavBackups: string[] = [];
   lastBackupTimeText: string = '暂无信息';
 
   private tickerId: number = -1;
@@ -310,6 +350,7 @@ export class AppStateStore {
   }
 
   private async resumeFromBackgroundAsync(): Promise<void> {
+    this.adoptWidgetPendingMode();
     await this.restoreExistingVpnSessionAsync();
     if (!this.isAppInForeground) {
       return;
@@ -323,6 +364,59 @@ export class AppStateStore {
       }
       await this.pollLiveVpnStatsAsync();
     }
+    this.checkAndRunAutoUpdateProfilesAsync();
+  }
+
+  private adoptWidgetPendingMode(): void {
+    const filesDir: string = this.vpnManager.getFilesDir();
+    if (filesDir.length === 0) {
+      return;
+    }
+    const pendingMode: OutboundModeType | null = WidgetStateBridge.consumePendingMode(filesDir);
+    if (pendingMode !== null && pendingMode !== this.outboundMode) {
+      this.outboundMode = pendingMode;
+      this.persistState();
+    }
+  }
+
+  syncWidgetSnapshot(forcePush: boolean = false): void {
+    const filesDir: string = this.vpnManager.getFilesDir();
+    if (filesDir.length === 0) {
+      return;
+    }
+    const isEn: boolean = this.localeLang === 'en_US';
+    const activeNode: ProxyNodeItem | null = this.getActiveSelectedProxyNode();
+    const nodeLabel: string = this.chainConnected && this.connectedChainNames.length > 0
+      ? this.connectedChainNames[this.connectedChainNames.length - 1]
+      : (activeNode !== null ? activeNode.name : (isEn ? 'No active node' : '未选择节点'));
+    const prof: ProfileSubscriptionModel | null = this.getCurrentProfile();
+    const profLabel: string = prof !== null ? prof.label : (isEn ? 'No profile' : '未添加配置');
+    const trafficText: string = WidgetStateBridge.formatCompactBytes(this.totalUploadBytes + this.totalDownloadBytes);
+    const snapshot: LexiWidgetSnapshot = {
+      running: this.isRunning,
+      transitioning: this.isVpnTransitioning,
+      mode: this.outboundMode,
+      modeLabel: WidgetStateBridge.modeLabel(this.outboundMode, this.localeLang),
+      statusLabel: WidgetStateBridge.statusLabel(this.isRunning, this.isVpnTransitioning, this.localeLang),
+      nodeName: nodeLabel,
+      profileName: profLabel,
+      trafficText: trafficText,
+      localeLang: this.localeLang,
+      updatedAt: Date.now()
+    };
+    const coreSignature: string =
+      `${snapshot.running}|${snapshot.transitioning}|${snapshot.mode}|${snapshot.nodeName}|${snapshot.profileName}|${snapshot.localeLang}`;
+    const now: number = Date.now();
+    const shouldPush: boolean = forcePush ||
+      coreSignature !== this.lastWidgetSignature ||
+      (this.isRunning && now - this.lastWidgetTrafficPushAt >= 8000);
+    if (!shouldPush) {
+      return;
+    }
+    this.lastWidgetSignature = coreSignature;
+    this.lastWidgetTrafficPushAt = now;
+    WidgetStateBridge.writeSnapshot(filesDir, snapshot);
+    WidgetStateBridge.pushAllForms(filesDir, snapshot).catch((): void => {});
   }
 
   async awaitStartupReadyAsync(maxWaitMs: number = 320): Promise<void> {
@@ -351,6 +445,8 @@ export class AppStateStore {
     this.vpnManager.enableBackgroundWatchdog();
     const raw: string = this.repository.initialize(filesDir, VpnRuntimeManager.BUNDLE_NAME);
     if (raw.length === 0) {
+      this.adoptWidgetPendingMode();
+      this.syncWidgetSnapshot(true);
       this.refreshIntranetIpAsync();
       return;
     }
@@ -370,11 +466,21 @@ export class AppStateStore {
       this.navBarStyle = saved.navBarStyle;
       this.dashboardWidgets = saved.dashboardWidgets;
       this.outboundMode = saved.outboundMode;
+      this.adoptWidgetPendingMode();
       this.proxiesViewStyle = saved.proxiesViewStyle;
       this.proxiesSortKind = saved.proxiesSortKind;
       this.hideTimeoutProxies = saved.hideTimeoutProxies;
       this.testUrl = saved.testUrl;
       this.overrideRules = saved.overrideRules ?? [];
+      this.favoriteNodeNames = Array.isArray(saved.favoriteNodeNames)
+        ? saved.favoriteNodeNames.filter((n: string): boolean => typeof n === 'string' && n.trim().length > 0)
+        : [];
+      this.webdavUrl = typeof saved.webdavUrl === 'string' ? saved.webdavUrl : '';
+      this.webdavUser = typeof saved.webdavUser === 'string' ? saved.webdavUser : '';
+      this.webdavRemoteDir = typeof saved.webdavRemoteDir === 'string' && saved.webdavRemoteDir.trim().length > 0
+        ? saved.webdavRemoteDir.trim() : 'Yueying';
+      this.webdavUseProxy = saved.webdavUseProxy === true;
+      this.loadPrivateWebdavPassword();
       this.accessControlEnabled = saved.accessControlEnabled === true;
       this.accessControlMode = saved.accessControlMode === 'whitelist' ? 'whitelist' : 'blacklist';
       this.appAccessList = AppAccessControl.restoreEntries(saved.appAccessList);
@@ -453,10 +559,250 @@ export class AppStateStore {
       dashboardWidgets: this.dashboardWidgets, outboundMode: this.outboundMode,
       proxiesViewStyle: this.proxiesViewStyle, proxiesSortKind: this.proxiesSortKind,
       hideTimeoutProxies: this.hideTimeoutProxies, testUrl: this.testUrl, overrideRules: this.overrideRules,
+      favoriteNodeNames: this.favoriteNodeNames,
+      webdavUrl: this.webdavUrl,
+      webdavUser: this.webdavUser,
+      webdavRemoteDir: this.webdavRemoteDir,
+      webdavUseProxy: this.webdavUseProxy,
       autoRun: this.autoRun, chainWarningAcknowledged: this.chainWarningAcknowledged
     };
     this.repository.save(JSON.stringify(state));
     if (this.repository.errorMessage.length > 0) { this.lastOperationError = this.repository.errorMessage; }
+  }
+
+  private buildPortablePersistedStateJson(): string {
+    // Exclude WebDAV credentials from portable backup exports so exported files never leak server passwords.
+    const snapshot: LexiPersistedState = {
+      tunSettings: this.getTunSettings(),
+      accessControlEnabled: this.accessControlEnabled,
+      accessControlMode: this.accessControlMode,
+      appAccessList: this.appAccessList,
+      networkSettings: this.networkPolicy(''),
+      version: 1,
+      profiles: this.profiles,
+      currentProfileId: this.currentProfileId,
+      chains: this.chains,
+      selections: this.selections,
+      localeLang: this.localeLang,
+      themeMode: this.themeMode,
+      seedColorId: this.seedColorId,
+      colorStyle: this.colorStyle,
+      pureBlack: this.pureBlack,
+      liquidGlass: this.liquidGlass,
+      navBarStyle: this.navBarStyle,
+      dashboardWidgets: this.dashboardWidgets,
+      outboundMode: this.outboundMode,
+      proxiesViewStyle: this.proxiesViewStyle,
+      proxiesSortKind: this.proxiesSortKind,
+      hideTimeoutProxies: this.hideTimeoutProxies,
+      testUrl: this.testUrl,
+      overrideRules: this.overrideRules,
+      favoriteNodeNames: this.favoriteNodeNames,
+      autoRun: this.autoRun,
+      chainWarningAcknowledged: this.chainWarningAcknowledged
+    };
+    return JSON.stringify(snapshot);
+  }
+
+  private loadPrivateWebdavPassword(): void {
+    const dir: string = this.vpnManager.getFilesDir();
+    if (dir.length === 0) {
+      return;
+    }
+    try {
+      const credPath: string = `${dir}/webdav-creds.json`;
+      if (!fs.accessSync(credPath)) {
+        return;
+      }
+      const parsed: Record<string, Object> = JSON.parse(fs.readTextSync(credPath)) as Record<string, Object>;
+      if (typeof parsed['password'] === 'string') {
+        this.webdavPassword = String(parsed['password']);
+      }
+    } catch (_err) {
+      // Ignore unreadable credentials file.
+    }
+  }
+
+  saveWebdavSettings(url: string, username: string, password: string, remoteDir: string, useProxy: boolean): void {
+    this.webdavUrl = url.trim();
+    this.webdavUser = username.trim();
+    this.webdavPassword = password;
+    this.webdavRemoteDir = remoteDir.trim().length > 0 ? remoteDir.trim() : 'Yueying';
+    this.webdavUseProxy = useProxy;
+    const dir: string = this.vpnManager.getFilesDir();
+    if (dir.length > 0) {
+      try {
+        const credPath: string = `${dir}/webdav-creds.json`;
+        const tmpPath: string = `${credPath}.tmp`;
+        const file: fs.File = fs.openSync(tmpPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+        try {
+          fs.writeSync(file.fd, JSON.stringify({ password: this.webdavPassword }));
+        } finally {
+          fs.closeSync(file);
+        }
+        fs.renameSync(tmpPath, credPath);
+      } catch (_err) {
+        // Non-fatal in mocked or restricted storage environments.
+      }
+    }
+    this.notify();
+  }
+
+  getWebdavConfig(): LexiWebdavConfig {
+    return {
+      url: this.webdavUrl,
+      username: this.webdavUser,
+      password: this.webdavPassword,
+      remoteDir: this.webdavRemoteDir,
+      useProxy: this.webdavUseProxy
+    };
+  }
+
+  async exportBackupContentAsync(passphrase: string = '', appVersion: string = '1.3.0'): Promise<string> {
+    return await BackupSyncService.encodeBackup(this.buildPortablePersistedStateJson(), passphrase, appVersion);
+  }
+
+  async restoreBackupContentAsync(rawContent: string, passphrase: string = ''): Promise<string> {
+    const decoded: LexiBackupDecodeResult = await BackupSyncService.decodeBackup(rawContent, passphrase);
+    if (!decoded.ok) {
+      return decoded.errorMessage;
+    }
+    let parsed: LexiPersistedState;
+    try {
+      parsed = JSON.parse(decoded.stateJson) as LexiPersistedState;
+    } catch (_err) {
+      return '恢复失败：解析快照 JSON 出错';
+    }
+    if (parsed.version !== 1 || !Array.isArray(parsed.profiles)) {
+      return '恢复失败：快照版本不受支持或缺少配置列表';
+    }
+    const tunSettings: LexiTunSettings = parsed.tunSettings ?? TunConfig.defaults();
+    if (TunConfig.validationError(tunSettings).length > 0) {
+      return '恢复失败：快照中的 TUN 配置无效';
+    }
+
+    // Apply atomically only after full decryption & schema validation succeed.
+    this.profiles = parsed.profiles.map((p: ProfileSubscriptionModel): ProfileSubscriptionModel => {
+      p.isUpdating = false;
+      return p;
+    });
+    this.currentProfileId = typeof parsed.currentProfileId === 'string' ? parsed.currentProfileId : '';
+    this.chains = Array.isArray(parsed.chains) ? parsed.chains : [];
+    this.selections = Array.isArray(parsed.selections) ? parsed.selections : [];
+    if (typeof parsed.localeLang === 'string' && parsed.localeLang.length > 0) { this.localeLang = parsed.localeLang; }
+    if (parsed.themeMode) { this.themeMode = parsed.themeMode; }
+    if (typeof parsed.seedColorId === 'string' && parsed.seedColorId.length > 0) { this.seedColorId = parsed.seedColorId; }
+    if (parsed.colorStyle) { this.colorStyle = parsed.colorStyle; }
+    if (typeof parsed.pureBlack === 'boolean') { this.pureBlack = parsed.pureBlack; }
+    if (typeof parsed.liquidGlass === 'boolean') { this.liquidGlass = parsed.liquidGlass; }
+    if (parsed.navBarStyle) { this.navBarStyle = parsed.navBarStyle; }
+    if (Array.isArray(parsed.dashboardWidgets) && parsed.dashboardWidgets.length > 0) {
+      this.dashboardWidgets = parsed.dashboardWidgets;
+    }
+    if (parsed.outboundMode) { this.outboundMode = parsed.outboundMode; }
+    if (parsed.proxiesViewStyle) { this.proxiesViewStyle = parsed.proxiesViewStyle; }
+    if (parsed.proxiesSortKind) { this.proxiesSortKind = parsed.proxiesSortKind; }
+    if (typeof parsed.hideTimeoutProxies === 'boolean') { this.hideTimeoutProxies = parsed.hideTimeoutProxies; }
+    if (typeof parsed.testUrl === 'string' && parsed.testUrl.length > 0) { this.testUrl = parsed.testUrl; }
+    this.overrideRules = Array.isArray(parsed.overrideRules) ? parsed.overrideRules : [];
+    this.favoriteNodeNames = Array.isArray(parsed.favoriteNodeNames)
+      ? parsed.favoriteNodeNames.filter((n: string): boolean => typeof n === 'string' && n.trim().length > 0)
+      : [];
+    this.accessControlEnabled = parsed.accessControlEnabled === true;
+    this.accessControlMode = parsed.accessControlMode === 'whitelist' ? 'whitelist' : 'blacklist';
+    this.appAccessList = AppAccessControl.restoreEntries(parsed.appAccessList);
+    this.tunStack = tunSettings.stack;
+    this.tunMtu = tunSettings.mtu;
+    if (parsed.networkSettings !== undefined) {
+      const settings: LexiRuntimePolicy = parsed.networkSettings;
+      this.ipv6Enabled = settings.ipv6;
+      this.blockStun = settings.blockStun;
+      this.snifferEnabled = settings.sniffer;
+      this.forceDnsMapping = settings.forceDnsMapping;
+      this.parsePureIp = settings.parsePureIp;
+      this.dnsEnhancedMode = settings.enhancedMode;
+      this.dnsNameserver = settings.nameservers.join(', ');
+      this.dnsFallback = settings.fallback.join(', ');
+    }
+    this.autoRun = parsed.autoRun === true;
+    this.chainWarningAcknowledged = parsed.chainWarningAcknowledged === true;
+
+    const activeProf: ProfileSubscriptionModel | null = this.getCurrentProfile();
+    if (activeProf !== null) {
+      this.currentProfileId = activeProf.id;
+      const summary: ParsedYamlSummary = YamlProfileParser.parseYaml(activeProf.yamlContent);
+      if (summary.valid) {
+        this.applyParsedProfileToRuntime(summary);
+      }
+      if (this.hasManagedRuntime()) {
+        this.restartVpnAfterConfigChangeAsync();
+      }
+    } else {
+      this.currentProfileId = '';
+      this.proxyNodes = [];
+      this.proxyGroups = [];
+      this.currentGroupId = '';
+    }
+    this.persistState();
+    this.notify();
+    this.appendLog('info', 'Backup', 'Restore', `已恢复备份快照（${this.profiles.length} 份配置）`);
+    return '';
+  }
+
+  async testWebdavConnectionAsync(): Promise<string> {
+    const proxyPort: number = this.isRunning ? this.mixedPort : 0;
+    const err: string = await BackupSyncService.testWebdavConnection(this.getWebdavConfig(), proxyPort);
+    this.webdavConnected = err.length === 0;
+    if (this.webdavConnected) {
+      try {
+        this.webdavBackups = await BackupSyncService.listWebdavBackups(this.getWebdavConfig(), proxyPort);
+      } catch (_listErr) {
+        this.webdavBackups = [];
+      }
+    }
+    this.notify(false);
+    return err;
+  }
+
+  async listWebdavBackupsAsync(): Promise<string[]> {
+    const proxyPort: number = this.isRunning ? this.mixedPort : 0;
+    const list: string[] = await BackupSyncService.listWebdavBackups(this.getWebdavConfig(), proxyPort);
+    this.webdavBackups = list;
+    this.webdavConnected = true;
+    this.notify(false);
+    return list;
+  }
+
+  async uploadBackupToWebdavAsync(passphrase: string = '', appVersion: string = '1.3.0'): Promise<string> {
+    try {
+      const content: string = await this.exportBackupContentAsync(passphrase, appVersion);
+      const fileName: string = BackupSyncService.buildBackupFileName(passphrase.trim().length > 0);
+      const proxyPort: number = this.isRunning ? this.mixedPort : 0;
+      const err: string = await BackupSyncService.uploadWebdavBackup(this.getWebdavConfig(), fileName, content, proxyPort);
+      if (err.length === 0) {
+        this.webdavConnected = true;
+        try {
+          this.webdavBackups = await BackupSyncService.listWebdavBackups(this.getWebdavConfig(), proxyPort);
+        } catch (_listErr) {}
+        this.notify(false);
+      }
+      return err;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  async restoreBackupFromWebdavAsync(fileName: string, passphrase: string = ''): Promise<string> {
+    if (fileName.trim().length === 0) {
+      return '请先选择要恢复的云端备份文件';
+    }
+    try {
+      const proxyPort: number = this.isRunning ? this.mixedPort : 0;
+      const content: string = await BackupSyncService.downloadWebdavBackup(this.getWebdavConfig(), fileName, proxyPort);
+      return await this.restoreBackupContentAsync(content, passphrase);
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
   }
 
   static getInstance(): AppStateStore {
@@ -479,12 +825,36 @@ export class AppStateStore {
     }
   }
 
+  subscribeLiveStats(listener: StateChangeListener): void {
+    if (!this.liveStatsListeners.includes(listener)) {
+      this.liveStatsListeners.push(listener);
+    }
+  }
+
+  unsubscribeLiveStats(listener: StateChangeListener): void {
+    const idx: number = this.liveStatsListeners.indexOf(listener);
+    if (idx >= 0) {
+      this.liveStatsListeners.splice(idx, 1);
+    }
+  }
+
+  private notifyLiveStats(): void {
+    this.syncWidgetSnapshot(false);
+    for (let i: number = 0; i < this.liveStatsListeners.length; i++) {
+      this.liveStatsListeners[i]();
+    }
+  }
+
   notify(persist: boolean = true): void {
     if (persist && this.persistenceTimer === -1) {
       this.persistenceTimer = setTimeout((): void => { this.persistenceTimer = -1; this.persistState(); }, 250);
     }
+    this.syncWidgetSnapshot(false);
     for (let i = 0; i < this.listeners.length; i++) {
       this.listeners[i]();
+    }
+    for (let i = 0; i < this.liveStatsListeners.length; i++) {
+      this.liveStatsListeners[i]();
     }
   }
 
@@ -823,7 +1193,7 @@ export class AppStateStore {
           this.runTimeSeconds += 1;
           this.memorySnapshot = this.core.queryMemoryStats(true);
         }
-        this.notify(false);
+        this.notifyLiveStats();
       }
     }, 1000);
   }
@@ -980,7 +1350,7 @@ export class AppStateStore {
       }
       this.recentRequestsCount = this.recentRequests.length;
       this.dnsQueriesCount = this.dnsQueries.length;
-      this.notify(false);
+      this.notifyLiveStats();
     } catch (error) {
       this.liveStatsFailureCount++;
       const status: LexiVpnRuntimeStatus = this.vpnManager.getRuntimeStatus();
@@ -1092,6 +1462,52 @@ export class AppStateStore {
     if (this.isVpnTransitioning) { return; }
     this.appAccessList = this.appAccessList.filter((app: AppAccessItem): boolean => app.bundleName !== bundleName);
     this.notify();
+  }
+
+  importAppAccessBatch(entries: LexiAppPresetItem[]): number {
+    if (this.isVpnTransitioning || entries.length === 0) {
+      return 0;
+    }
+    const isEn: boolean = this.localeLang === 'en_US';
+    let changed: number = 0;
+    for (let i: number = 0; i < entries.length; i++) {
+      const item: LexiAppPresetItem = entries[i];
+      const bundleName: string = item.bundleName.trim();
+      if (!AppAccessControl.isBundleName(bundleName)) {
+        continue;
+      }
+      const existing: AppAccessItem | undefined = this.appAccessList.find(
+        (entry: AppAccessItem): boolean => entry.bundleName === bundleName
+      );
+      if (existing !== undefined) {
+        if (!existing.isSelected) {
+          existing.isSelected = true;
+          changed++;
+        }
+        continue;
+      }
+      if (this.appAccessList.length >= AppAccessControl.MAX_APPS) {
+        break;
+      }
+      const label: string = AppAccessPresets.displayName(item, isEn).slice(0, 64) || bundleName;
+      this.appAccessList.push({
+        bundleName: bundleName,
+        appName: label,
+        iconLetter: label.charAt(0),
+        iconBgColor: '',
+        isSystemApp: item.category === 'system',
+        isSelected: true
+      });
+      changed++;
+    }
+    if (changed > 0) {
+      this.notify();
+    }
+    return changed;
+  }
+
+  exportAppAccessListText(): string {
+    return AppAccessPresets.exportEntriesText(this.appAccessList);
   }
 
   async applyAppAccessChangesAsync(): Promise<boolean> {
@@ -1922,6 +2338,106 @@ export class AppStateStore {
     return null;
   }
 
+  isNodeFavorite(nodeName: string): boolean {
+    return this.favoriteNodeNames.includes(nodeName);
+  }
+
+  toggleFavoriteNode(nodeName: string): boolean {
+    const clean: string = nodeName.trim();
+    if (clean.length === 0) {
+      return false;
+    }
+    const idx: number = this.favoriteNodeNames.indexOf(clean);
+    let isFav: boolean = false;
+    if (idx >= 0) {
+      this.favoriteNodeNames = this.favoriteNodeNames.filter((item: string): boolean => item !== clean);
+      isFav = false;
+    } else {
+      this.favoriteNodeNames = [clean].concat(this.favoriteNodeNames).slice(0, 128);
+      isFav = true;
+    }
+    this.notify();
+    return isFav;
+  }
+
+  selectFastestNodeInGroup(groupId: string): LexiFastestNodeResult {
+    const grp: ProxyGroupItem | null = this.getGroupById(groupId);
+    if (grp === null) {
+      return {
+        ok: false,
+        nodeName: '',
+        delayMs: 0,
+        message: this.localeLang === 'en_US' ? 'Proxy group not found' : '未找到目标代理分组'
+      };
+    }
+    let bestName: string = '';
+    let bestDelay: number = 999999;
+    for (let i: number = 0; i < grp.nodeNames.length; i++) {
+      const memberName: string = grp.nodeNames[i];
+      if (memberName === 'DIRECT' || memberName === 'REJECT') {
+        continue;
+      }
+      const node: ProxyNodeItem | null = this.getNodeByName(memberName);
+      if (node !== null && node.delayMs > 0 && node.delayMs < bestDelay) {
+        bestDelay = node.delayMs;
+        bestName = node.name;
+      }
+    }
+    if (bestName.length === 0) {
+      return {
+        ok: false,
+        nodeName: '',
+        delayMs: 0,
+        message: this.localeLang === 'en_US'
+          ? 'Run delay test first to find the fastest node'
+          : '请先测速后再一键选择最低延迟节点'
+      };
+    }
+    this.selectProxyInGroup(grp.id, bestName);
+    if (this.lastOperationError.length > 0) {
+      return {
+        ok: false,
+        nodeName: bestName,
+        delayMs: bestDelay,
+        message: this.lastOperationError
+      };
+    }
+    return {
+      ok: true,
+      nodeName: bestName,
+      delayMs: bestDelay,
+      message: this.localeLang === 'en_US'
+        ? `Selected fastest: ${bestName} (${bestDelay} ms)`
+        : `已切换至最快节点：${bestName}（${bestDelay} ms）`
+    };
+  }
+
+  getEffectiveRules(): LexiRuleEntry[] {
+    const prof: ProfileSubscriptionModel | null = this.getCurrentProfile();
+    const yaml: string = prof !== null ? prof.yamlContent : '';
+    const live: LexiRuleEntry[] | undefined = this.isRunning && this.liveRules.length > 0 ? this.liveRules : undefined;
+    return RuleMatcher.combineRules(this.overrideRules, yaml, live);
+  }
+
+  async refreshRulesAsync(): Promise<LexiRuleEntry[]> {
+    if (this.isRunning && this.hasManagedRuntime()) {
+      try {
+        this.liveRules = await this.vpnManager.getRules();
+        this.notify(false);
+        return this.liveRules;
+      } catch (_err) {
+        // Fall back to static combined rules if controller is unreachable.
+      }
+    } else {
+      this.liveRules = [];
+    }
+    return this.getEffectiveRules();
+  }
+
+  testRuleMatch(input: string): LexiRuleMatchResult {
+    return RuleMatcher.testMatch(input, this.getEffectiveRules(), this.localeLang === 'en_US');
+  }
+
   private async selectProxyWhileVpnRunningAsync(groupName: string, nodeName: string): Promise<void> {
     try {
       await this.vpnManager.selectProxy(groupName, nodeName);
@@ -2350,6 +2866,64 @@ export class AppStateStore {
     };
   }
 
+  updateProfileSyncPolicy(
+    profileId: string,
+    channel: SubscriptionUpdateChannel,
+    autoUpdate: boolean,
+    intervalMinutes: number
+  ): void {
+    for (let i: number = 0; i < this.profiles.length; i++) {
+      if (this.profiles[i].id === profileId) {
+        const p: ProfileSubscriptionModel = this.profiles[i];
+        p.updateChannel = channel;
+        p.autoUpdate = autoUpdate && intervalMinutes > 0;
+        p.autoUpdateIntervalMinutes = intervalMinutes > 0 ? intervalMinutes : 1440;
+        if (p.autoUpdate && (p.lastUpdatedTimestamp === undefined || p.lastUpdatedTimestamp <= 0)) {
+          p.lastUpdatedTimestamp = Date.now();
+        }
+        this.notify();
+        return;
+      }
+    }
+  }
+
+  async checkAndRunAutoUpdateProfilesAsync(nowMs: number = Date.now()): Promise<number> {
+    if (this.autoUpdateInFlight) {
+      return 0;
+    }
+    const dueIds: string[] = [];
+    for (let i: number = 0; i < this.profiles.length; i++) {
+      const p: ProfileSubscriptionModel = this.profiles[i];
+      if (p.sourceType !== 'url' || !p.autoUpdate || p.isUpdating || p.url.trim().length === 0) {
+        continue;
+      }
+      const intervalMs: number = Math.max(60, p.autoUpdateIntervalMinutes || 1440) * 60000;
+      const lastTs: number = p.lastUpdatedTimestamp ?? 0;
+      if (lastTs > 0 && nowMs - lastTs >= intervalMs) {
+        dueIds.push(p.id);
+      }
+    }
+    if (dueIds.length === 0) {
+      return 0;
+    }
+    this.autoUpdateInFlight = true;
+    let updatedCount: number = 0;
+    try {
+      for (let i: number = 0; i < dueIds.length; i++) {
+        const err: string = await this.syncProfileById(dueIds[i]);
+        if (err.length === 0) {
+          updatedCount += 1;
+        }
+      }
+      if (updatedCount > 0) {
+        this.appendLog('info', 'Profile', 'AutoSync', `已静默自动更新 ${updatedCount} 份订阅配置`);
+      }
+    } finally {
+      this.autoUpdateInFlight = false;
+    }
+    return updatedCount;
+  }
+
   async syncProfileById(profileId: string): Promise<string> {
     let target: ProfileSubscriptionModel | null = null;
     for (let i = 0; i < this.profiles.length; i++) {
@@ -2364,7 +2938,9 @@ export class AppStateStore {
     target.isUpdating = true;
     this.notify();
 
-    const fetchRes: SubscriptionFetchResult = await this.core.fetchSubscriptionFromUrl(target.url);
+    const channel: SubscriptionUpdateChannel = target.updateChannel ?? 'auto';
+    const proxyPort: number = this.isRunning ? this.mixedPort : 0;
+    const fetchRes: SubscriptionFetchResult = await this.core.fetchSubscriptionFromUrl(target.url, channel, proxyPort);
     target.isUpdating = false;
     if (!fetchRes.ok) {
       this.notify();
@@ -2392,7 +2968,8 @@ export class AppStateStore {
     target.groupsCount = parsed.groupsCount;
     target.proxiesCount = parsed.proxiesCount;
     target.rulesCount = parsed.rulesCount;
-    target.lastUpdatedText = '刚刚';
+    target.lastUpdatedTimestamp = Date.now();
+    target.lastUpdatedText = fetchRes.usedChannel === 'proxy' ? '刚刚（代理）' : '刚刚';
 
     if (this.currentProfileId === target.id) {
       this.applyParsedProfileToRuntime(parsed);
@@ -2413,7 +2990,8 @@ export class AppStateStore {
     let expSec: number = 0;
 
     if (sourceType === 'url') {
-      const fetchRes: SubscriptionFetchResult = await this.core.fetchSubscriptionFromUrl(url);
+      const proxyPort: number = this.isRunning ? this.mixedPort : 0;
+      const fetchRes: SubscriptionFetchResult = await this.core.fetchSubscriptionFromUrl(url, 'auto', proxyPort);
       if (!fetchRes.ok) {
         return fetchRes.errorMessage;
       }
@@ -2459,6 +3037,8 @@ export class AppStateStore {
       totalBytes: totBytes,
       expireTimestamp: expSec,
       lastUpdatedText: '刚刚',
+      lastUpdatedTimestamp: Date.now(),
+      updateChannel: 'auto',
       autoUpdate: sourceType === 'url',
       autoUpdateIntervalMinutes: 1440,
       isUpdating: false,
@@ -2648,21 +3228,289 @@ export class AppStateStore {
     this.notify();
   }
 
-  updateExternalResource(resId: string): void {
-    for (let i = 0; i < this.externalResources.length; i++) {
-      if (this.externalResources[i].id === resId) {
-        const item: ExternalResourceItem = this.externalResources[i];
-        item.isUpdating = true;
-        this.notify();
-        this.lastOperationError = this.core.execute(CoreMethodNames.PROVIDER_UPDATE, JSON.stringify({ name: item.name }));
-        item.isUpdating = false;
-        if (this.lastOperationError.length === 0) {
-          item.updatedAtText = '刚刚';
-        }
-        this.notify();
-        break;
+  private static describeDnsRcode(rcode: number): string {
+    if (rcode === 0) { return 'NOERROR'; }
+    if (rcode === 1) { return 'FORMERR'; }
+    if (rcode === 2) { return 'SERVFAIL'; }
+    if (rcode === 3) { return 'NXDOMAIN'; }
+    if (rcode === 5) { return 'REFUSED'; }
+    return `RCODE=${rcode}`;
+  }
+
+  private static isFakeIpAddress(ip: string): boolean {
+    const trimmed: string = ip.trim().toLowerCase();
+    if (/^198\.1[89]\.\d{1,3}\.\d{1,3}$/.test(trimmed)) {
+      return true;
+    }
+    if (trimmed.startsWith('fc00:') || trimmed.startsWith('fdfe:')) {
+      return true;
+    }
+    return false;
+  }
+
+  async runDnsDiagnosticQueryAsync(
+    rawDomain: string,
+    qtype: 'A' | 'AAAA' | 'HTTPS' | 'CNAME' = 'A'
+  ): Promise<DnsQueryRecordItem> {
+    const cleanDomain: string = rawDomain
+      .trim()
+      .replace(/^https?:\/\//i, '')
+      .split('/')[0]
+      .split(':')[0]
+      .trim()
+      .toLowerCase();
+    if (cleanDomain.length === 0 || cleanDomain.includes(' ') || !cleanDomain.includes('.')) {
+      throw new Error(this.localeLang === 'en_US' ? 'Please enter a valid domain name' : '请输入有效的域名（如 github.com）');
+    }
+    if (!this.isRunning || !this.hasManagedRuntime()) {
+      throw new Error(this.localeLang === 'en_US'
+        ? 'Start VPN first to query the mihomo DNS resolver'
+        : '请先启动 VPN 后再执行内核 DNS 诊断查询');
+    }
+    const resp: LexiDnsQueryResponse = await this.vpnManager.queryDns(cleanDomain, qtype);
+    const rcodeText: string = AppStateStore.describeDnsRcode(resp.status);
+    const values: string[] = resp.answers.map((item): string =>
+      item.ttl > 0 ? `${item.data} (TTL ${item.ttl}s)` : item.data
+    );
+    const hasFakeIp: boolean = resp.answers.some((item): boolean => AppStateStore.isFakeIpAddress(item.data));
+    const answerText: string = values.length > 0
+      ? values.join(', ')
+      : (resp.status === 0
+        ? (this.localeLang === 'en_US' ? 'No records returned (NOERROR)' : '无匹配记录（NOERROR）')
+        : `${rcodeText}`);
+    const upstreamLabel: string = hasFakeIp
+      ? `mihomo DNS · Fake-IP (${rcodeText})`
+      : `mihomo DNS (${rcodeText})`;
+    const now: Date = new Date();
+    const hh: string = now.getHours() < 10 ? `0${now.getHours()}` : `${now.getHours()}`;
+    const mm: string = now.getMinutes() < 10 ? `0${now.getMinutes()}` : `${now.getMinutes()}`;
+    const ss: string = now.getSeconds() < 10 ? `0${now.getSeconds()}` : `${now.getSeconds()}`;
+    const record: DnsQueryRecordItem = {
+      id: `dns_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+      domain: cleanDomain,
+      qtype: qtype,
+      answerText: answerText,
+      upstreamServer: upstreamLabel,
+      durationMs: resp.durationMs,
+      cacheHit: false,
+      initiator: this.outboundMode === 'direct' ? 'direct' : 'proxy',
+      timeText: `${hh}:${mm}:${ss}`
+    };
+    this.dnsQueries = [record].concat(this.dnsQueries).slice(0, 100);
+    this.dnsQueriesCount = this.dnsQueries.length;
+    this.appendLog('info', 'DNS', qtype, `${cleanDomain} -> ${answerText} (${resp.durationMs} ms)`);
+    this.notify(false);
+    return record;
+  }
+
+  static suggestRuleDomainSuffix(rawHost: string): string {
+    const clean: string = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, '').split(':')[0];
+    if (clean.length === 0) {
+      return '';
+    }
+    const parts: string[] = clean.split('.').filter((part: string): boolean => part.length > 0);
+    if (parts.length <= 2) {
+      return clean;
+    }
+    const lastTwo: string = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+    const commonMultiPartTlds: string[] = ['co.uk', 'com.cn', 'org.cn', 'net.cn', 'gov.cn', 'com.hk', 'com.tw', 'co.jp', 'com.au'];
+    if (commonMultiPartTlds.includes(lastTwo) && parts.length >= 3) {
+      return `${parts[parts.length - 3]}.${lastTwo}`;
+    }
+    return lastTwo;
+  }
+
+  static isIpLiteral(rawHost: string): boolean {
+    const clean: string = rawHost.trim().replace(/^\[|\]$/g, '');
+    if (/^(\d{1,3}\.){3}\d{1,3}$/.test(clean)) {
+      return true;
+    }
+    return clean.includes(':') && /^[0-9a-fA-F:]+$/.test(clean);
+  }
+
+  addQuickOverrideRule(
+    rawHostOrIp: string,
+    targetGroup: string,
+    ruleMode: 'domain' | 'suffix' | 'ip' = 'suffix'
+  ): LexiQuickRuleResult {
+    let clean: string = rawHostOrIp.trim();
+    if (clean.startsWith('[') && clean.includes(']')) {
+      clean = clean.substring(1, clean.indexOf(']'));
+    } else if (!AppStateStore.isIpLiteral(clean) && clean.includes(':')) {
+      clean = clean.split(':')[0];
+    }
+    clean = clean.trim().toLowerCase();
+    const cleanTarget: string = targetGroup.trim();
+    if (clean.length === 0 || clean === 'unknown' || cleanTarget.length === 0) {
+      return {
+        ok: false,
+        ruleText: '',
+        message: this.localeLang === 'en_US' ? 'Invalid host or target group' : '无效的目标地址或出站策略',
+        appliedImmediately: false
+      };
+    }
+    let ruleType: string = 'DOMAIN-SUFFIX';
+    let payload: string = clean;
+    let noResolve: boolean = false;
+    if (AppStateStore.isIpLiteral(clean) || ruleMode === 'ip') {
+      const isV6: boolean = clean.includes(':');
+      ruleType = isV6 ? 'IP-CIDR6' : 'IP-CIDR';
+      payload = clean.includes('/') ? clean : `${clean}/${isV6 ? '128' : '32'}`;
+      noResolve = true;
+    } else if (ruleMode === 'domain') {
+      ruleType = 'DOMAIN';
+      payload = clean;
+    } else {
+      ruleType = 'DOMAIN-SUFFIX';
+      payload = AppStateStore.suggestRuleDomainSuffix(clean);
+    }
+    const existing: OverrideRuleItem | undefined = this.overrideRules.find(
+      (item: OverrideRuleItem): boolean => item.ruleType === ruleType && item.payload.toLowerCase() === payload.toLowerCase()
+    );
+    if (existing !== undefined) {
+      existing.targetGroup = cleanTarget;
+      existing.noResolve = noResolve;
+      existing.enabled = true;
+    } else {
+      this.overrideRules.unshift({
+        id: `or_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+        ruleType: ruleType,
+        payload: payload,
+        targetGroup: cleanTarget,
+        noResolve: noResolve,
+        enabled: true
+      });
+    }
+    const ruleText: string = `${ruleType},${payload},${cleanTarget}${noResolve ? ',no-resolve' : ''}`;
+    const willHotReload: boolean = this.isRunning && this.hasManagedRuntime();
+    this.appendLog('info', 'Rule', 'Override', `Added quick override: ${ruleText}`);
+    this.applyNetworkSettings();
+    return {
+      ok: true,
+      ruleText: ruleText,
+      message: this.localeLang === 'en_US'
+        ? (willHotReload ? `Applied rule: ${ruleText}` : `Saved rule: ${ruleText}`)
+        : (willHotReload ? `已添加并热重载规则：${ruleText}` : `已保存覆写规则：${ruleText}`),
+      appliedImmediately: willHotReload
+    };
+  }
+
+  buildDiagnosticReportText(appVersion: string = ''): string {
+    const vpnStatus: LexiVpnRuntimeStatus = this.vpnManager.getRuntimeStatus();
+    const prof: ProfileSubscriptionModel | null = this.getCurrentProfile();
+    const activeNode: ProxyNodeItem | null = this.getActiveSelectedProxyNode();
+    const accessPolicy: LexiAppAccessPolicy = this.getAppAccessPolicy();
+    const accessSummary: string = accessPolicy.enabled
+      ? `${accessPolicy.mode} (${accessPolicy.bundleNames.length} selected / ${this.appAccessList.length} total)`
+      : `disabled (${this.appAccessList.length} saved)`;
+    const recentLogs: string[] = this.coreLogs.slice(0, 60).map((item: CoreLogRecordItem): string =>
+      `[${item.timeText}] [${item.level.toUpperCase()}] [${item.tag}/${item.sourceText}] ${item.payloadText}`
+    );
+    const heartbeatAge: number = vpnStatus.updatedAt > 0 ? Math.max(0, Date.now() - vpnStatus.updatedAt) : -1;
+    const summary: LexiDiagnosticSummary = {
+      generatedAt: new Date().toISOString(),
+      appVersion: appVersion || '1.3.0',
+      running: this.isRunning,
+      vpnEnabled: this.vpnEnabled,
+      outboundMode: this.outboundMode,
+      activeProfileLabel: prof !== null ? prof.label : 'none',
+      profilesCount: this.profiles.length,
+      activeNodeName: activeNode !== null ? activeNode.name : 'none',
+      proxyChainActive: this.chainConnected,
+      tunStack: this.tunStack,
+      tunMtu: this.tunMtu,
+      ipv6Enabled: this.ipv6Enabled,
+      blockStun: this.blockStun,
+      dnsEnhancedMode: this.dnsEnhancedMode,
+      appAccessSummary: accessSummary,
+      keepAliveStatus: this.vpnManager.getKeepAliveStatus(),
+      keepAliveError: this.vpnManager.getBackgroundError(),
+      vpnRuntimeStatus: vpnStatus.status,
+      vpnRuntimeStage: vpnStatus.stage ?? '',
+      vpnRuntimeError: vpnStatus.error,
+      vpnHeartbeatAgeMs: heartbeatAge,
+      overrideRulesCount: this.overrideRules.filter((r: OverrideRuleItem): boolean => r.enabled).length,
+      recentLogs: recentLogs
+    };
+    return RuntimeDiagnostics.buildDiagnosticBundle(summary, this.vpnManager.getFilesDir());
+  }
+
+  async refreshExternalResourcesAsync(): Promise<ExternalResourceItem[]> {
+    const items: ExternalResourceItem[] = [];
+    const filesDir: string = this.vpnManager.getFilesDir();
+    const geoAssets: LexiGeoAssetInfo[] = GeoDataAssets.inspectLocalAssets(filesDir);
+    for (let i: number = 0; i < geoAssets.length; i++) {
+      const geo: LexiGeoAssetInfo = geoAssets[i];
+      items.push({
+        id: geo.id,
+        name: geo.name,
+        category: 'GeoData',
+        vehicleType: geo.exists ? 'File' : 'Inline',
+        behaviorText: geo.valid ? '已校验' : (geo.exists ? '校验异常' : '离线内置'),
+        entriesCount: 0,
+        sizeText: geo.sizeText,
+        updatedAtText: geo.updatedAtText,
+        url: geo.downloadUrl,
+        isUpdating: false
+      });
+    }
+    if (this.isRunning && this.hasManagedRuntime()) {
+      const liveProviders: ExternalResourceItem[] = await this.vpnManager.getExternalProviders();
+      for (let i: number = 0; i < liveProviders.length; i++) {
+        items.push(liveProviders[i]);
       }
     }
+    this.externalResources = items;
+    this.notify(false);
+    return items;
+  }
+
+  async updateExternalResourceAsync(resId: string): Promise<string> {
+    const target: ExternalResourceItem | undefined = this.externalResources.find(
+      (item: ExternalResourceItem): boolean => item.id === resId
+    );
+    if (target === undefined) {
+      return '未找到目标外部资源';
+    }
+    target.isUpdating = true;
+    this.notify(false);
+    try {
+      if (target.category === 'GeoData') {
+        const kind: 'geoip' | 'geosite' = target.id === 'geo_geoip' ? 'geoip' : 'geosite';
+        const proxyPort: number = this.isRunning ? this.mixedPort : 0;
+        await GeoDataAssets.downloadAndReplaceAsset(this.vpnManager.getFilesDir(), kind, target.url, proxyPort);
+        await this.refreshExternalResourcesAsync();
+        this.appendLog('info', 'GeoData', target.name, `Updated ${target.name} successfully`);
+        return '';
+      }
+      if (this.isRunning && this.hasManagedRuntime()) {
+        if (target.category === 'ProxyProvider') {
+          await this.vpnManager.updateProxyProvider(target.name);
+        } else {
+          await this.vpnManager.updateRuleProvider(target.name);
+        }
+        await this.refreshExternalResourcesAsync();
+        this.appendLog('info', 'Provider', target.name, `Updated ${target.name} successfully`);
+        return '';
+      }
+      this.lastOperationError = this.core.execute(CoreMethodNames.PROVIDER_UPDATE, JSON.stringify({ name: target.name }));
+      if (this.lastOperationError.length === 0) {
+        target.updatedAtText = '刚刚';
+      }
+      return this.lastOperationError;
+    } catch (err) {
+      const msg: string = err instanceof Error ? err.message : String(err);
+      this.lastOperationError = msg;
+      this.appendLog('error', 'Resource', target.name, msg);
+      return msg;
+    } finally {
+      target.isUpdating = false;
+      this.notify(false);
+    }
+  }
+
+  updateExternalResource(resId: string): void {
+    this.updateExternalResourceAsync(resId).catch((): void => {});
   }
 
   moveDashboardWidget(index: number, delta: number): void {

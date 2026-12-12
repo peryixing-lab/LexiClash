@@ -54,6 +54,7 @@ export type ProxiesSortKind = 'none' | 'delay' | 'name';
 export type ProxiesLayoutDensity = 'tight' | 'standard' | 'loose';
 export type ProxyCardSizeKind = 'expand' | 'shrink' | 'min';
 export type ProfileSourceKind = 'url' | 'file' | 'custom';
+export type SubscriptionUpdateChannel = 'auto' | 'direct' | 'proxy';
 export type ThemeModeKind = 'auto' | 'light' | 'dark';
 export type ColorStyleKind = 'vivid' | 'tinted' | 'soft' | 'monochrome';
 export type NavBarStyleKind = 'floating' | 'docked';
@@ -147,6 +148,8 @@ export interface ProfileSubscriptionModel {
   totalBytes: number;
   expireTimestamp: number; // unix seconds
   lastUpdatedText: string;
+  lastUpdatedTimestamp?: number;
+  updateChannel?: SubscriptionUpdateChannel;
   autoUpdate: boolean;
   autoUpdateIntervalMinutes: number;
   isUpdating: boolean;

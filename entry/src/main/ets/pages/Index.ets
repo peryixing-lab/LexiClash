@@ -2,7 +2,11 @@ import { ImmersiveTitleStyle } from '../common/ImmersiveTitleStyle';
 // Index.ets — Yueying application shell for HarmonyOS.
 
 import { accessibility } from '@kit.AccessibilityKit';
+import { util } from '@kit.ArkTS';
 import { curves, uiMaterial } from '@kit.ArkUI';
+import { fileIo as fs } from '@kit.CoreFileKit';
+import { KeyCode } from '@kit.InputKit';
+import { ImportCoordinator, LexiIncomingImportIntent } from '../core/ImportCoordinator';
 import { ImmersiveTitlePage } from '../components/ImmersiveTitlePage';
 import { LexiLaunchScreen } from '../components/LexiLaunchScreen';
 import { BackNavigationCoordinator, ImmersivePageTransition } from '../components/ImmersiveBackButton';
@@ -49,6 +53,7 @@ struct Index {
   @State monitorInitialTab: LexiMonitorTab = 'connections';
   @State reduceMotion: boolean = false;
   @State revisionTick: number = 0;
+  @State liveStatsTick: number = 0;
   @State uiLocaleLang: string = AppStateStore.getInstance().localeLang;
   @State windowWidthVp: number = 390;
   @StorageProp('lexiWindowWidthVp') storedWindowWidthVp: number = 0;
@@ -56,6 +61,8 @@ struct Index {
   @StorageProp('lexiBottomInset') bottomInset: number = 0;
   @StorageProp('lexiProfilesSecondary') profilesSecondaryOpen: boolean = false;
   @StorageProp('lexiToolsSecondary') toolsSecondaryOpen: boolean = false;
+  @StorageProp('lexiPendingAction') @Watch('consumePendingAction') pendingActionToken: string = '';
+  @StorageProp('lexiPendingImport') @Watch('consumePendingImport') pendingImportPayload: string = '';
   @State isEditingDashboard: boolean = false;
   @State activeSheet: 'none' | 'ipDetail' | 'serviceDetail' = 'none';
   @State launchReady: boolean = false;
@@ -63,6 +70,8 @@ struct Index {
   @State startupError: string = '';
   private launchDestroyed: boolean = false;
   private launchTimerIds: number[] = [];
+  private lastHandledActionToken: string = '';
+  private lastHandledImportPayload: string = '';
 
   @StorageProp('lexiSystemDark') @Watch('updateWindowChrome') systemDarkMode: boolean = false;
   @StorageProp('lexiWindowReady') @Watch('updateWindowChrome') immersiveWindowReady: boolean = false;
@@ -71,12 +80,22 @@ struct Index {
   // Match LexiNote-Harmony's native tab spring and 220ms base transition.
   private readonly tabSpring: curves.ICurve = curves.springMotion(0.35, 0.86);
   private readonly selectionCurve: curves.ICurve = curves.cubicBezierCurve(0.23, 1, 0.32, 1);
-  private readonly dockMaterial: uiMaterial.ImmersiveMaterial = new uiMaterial.ImmersiveMaterial({
-    style: uiMaterial.ImmersiveStyle.THIN,
-    interactive: false,
-    applyShadow: true,
-    lightEffect: null
-  });
+  private dockMaterialCache: uiMaterial.ImmersiveMaterial | null = null;
+
+  private getDockMaterial(): uiMaterial.Material {
+    if (!this.store.liquidGlass || !ImmersiveTitleStyle.isSupported()) {
+      return uiMaterial.Material.empty;
+    }
+    if (this.dockMaterialCache === null) {
+      this.dockMaterialCache = new uiMaterial.ImmersiveMaterial({
+        style: uiMaterial.ImmersiveStyle.THIN,
+        interactive: false,
+        applyShadow: true,
+        lightEffect: null
+      });
+    }
+    return this.dockMaterialCache;
+  }
   private motionListening: boolean = false;
   private readonly motionListener: (enabled: boolean) => void = (enabled: boolean): void => {
     this.reduceMotion = enabled;
@@ -88,11 +107,15 @@ struct Index {
     this.uiLocaleLang = this.store.localeLang;
     this.updateWindowChrome();
   };
+  private liveStatsListener: () => void = (): void => {
+    this.liveStatsTick += 1;
+  };
 
   aboutToAppear(): void {
     this.launchDestroyed = false;
     this.uiLocaleLang = this.store.localeLang;
     this.store.subscribe(this.storeListener);
+    this.store.subscribeLiveStats(this.liveStatsListener);
     this.updateWindowChrome();
     try {
       this.reduceMotion = accessibility.isAnimationReduceEnabledSync();
@@ -145,9 +168,162 @@ struct Index {
       await this.pauseLaunchMs(this.reduceMotion ? 40 : 240);
       if (!this.launchDestroyed) {
         this.launchReady = true;
+        this.consumePendingAction();
+        this.consumePendingImport();
+        this.store.checkAndRunAutoUpdateProfilesAsync();
       }
     } catch (err) {
       this.startupError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  private consumePendingAction(): void {
+    if (!this.launchReady) {
+      return;
+    }
+    const token: string = this.pendingActionToken;
+    if (token.length === 0 || token === this.lastHandledActionToken) {
+      return;
+    }
+    this.lastHandledActionToken = token;
+    AppStorage.setOrCreate<string>('lexiPendingAction', '');
+    const sep: number = token.indexOf('@');
+    const action: string = sep >= 0 ? token.substring(0, sep) : token;
+    if (action === 'toggle_vpn') {
+      this.selectTab('dashboard');
+      if (!this.store.hasProfiles()) {
+        this.selectTab('profiles');
+        try {
+          this.getUIContext().getPromptAction().showToast({
+            message: this.uiLocaleLang === 'en_US' ? 'Add a profile first to connect' : '请先添加配置后再连接 VPN',
+            duration: 2000
+          });
+        } catch (_toastErr) {}
+        return;
+      }
+      if (!this.store.isVpnTransitioning) {
+        this.store.toggleRunningAsync();
+      }
+    } else if (action === 'test_delay') {
+      this.selectTab('proxies');
+      const targetGroupId: string = this.store.currentGroupId ||
+        (this.store.proxyGroups.length > 0 ? this.store.proxyGroups[0].id : '');
+      if (targetGroupId.length > 0) {
+        this.store.testGroupDelays(targetGroupId);
+      }
+    } else if (action === 'open_dns') {
+      this.monitorInitialTab = 'dns';
+      this.selectTab('connections');
+    } else if (action === 'open_dashboard') {
+      this.selectTab('dashboard');
+    } else if (action === 'scan_import') {
+      this.selectTab('profiles');
+      AppStorage.setOrCreate<number>('lexiScanImportTrigger', Date.now());
+    }
+  }
+
+  private consumePendingImport(): void {
+    if (!this.launchReady) {
+      return;
+    }
+    const raw: string = this.pendingImportPayload;
+    if (raw.length === 0 || raw === this.lastHandledImportPayload) {
+      return;
+    }
+    this.lastHandledImportPayload = raw;
+    AppStorage.setOrCreate<string>('lexiPendingImport', '');
+    this.executePendingImportAsync(raw);
+  }
+
+  private showShellToast(message: string): void {
+    if (message.length === 0) {
+      return;
+    }
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: message, duration: 2600 });
+    } catch (_err) {}
+  }
+
+  private async readTextFromIncomingFile(fileUri: string): Promise<string> {
+    const file: fs.File = await fs.open(fileUri, fs.OpenMode.READ_ONLY);
+    try {
+      const st: fs.Stat = fs.statSync(file.fd);
+      const len: number = Math.min(Number(st.size ?? 0), 4 * 1024 * 1024);
+      if (len <= 0) {
+        return '';
+      }
+      const buf: ArrayBuffer = new ArrayBuffer(len);
+      const readBytes: number = fs.readSync(file.fd, buf);
+      const bytes: Uint8Array = new Uint8Array(buf, 0, readBytes);
+      return util.TextDecoder.create('utf-8').decodeToString(bytes);
+    } finally {
+      await fs.close(file);
+    }
+  }
+
+  private async executePendingImportAsync(rawPayload: string): Promise<void> {
+    let intent: LexiIncomingImportIntent | null = null;
+    try {
+      const parsed: Record<string, Object> = JSON.parse(rawPayload) as Record<string, Object>;
+      const kindStr: string = String(parsed['kind'] ?? '');
+      if (kindStr === 'subscription_url' || kindStr === 'share_uris' ||
+        kindStr === 'yaml_content' || kindStr === 'file_uri') {
+        intent = {
+          kind: kindStr,
+          url: String(parsed['url'] ?? ''),
+          name: String(parsed['name'] ?? ''),
+          content: String(parsed['content'] ?? ''),
+          fileUri: String(parsed['fileUri'] ?? '')
+        };
+      }
+    } catch (_parseErr) {
+      intent = ImportCoordinator.parseDeepLink(rawPayload);
+    }
+    if (intent === null) {
+      return;
+    }
+    this.selectTab('profiles');
+    const isEn: boolean = this.uiLocaleLang === 'en_US';
+    try {
+      if (intent.kind === 'subscription_url') {
+        this.showShellToast(isEn ? 'Importing subscription…' : '正在导入外部订阅…');
+        const err: string = await this.store.addNewProfile(intent.name, intent.url, 'url', '');
+        this.showShellToast(err.length === 0 ? (isEn ? 'Subscription imported' : '外部订阅已导入') : err);
+        return;
+      }
+      if (intent.kind === 'file_uri') {
+        const text: string = await this.readTextFromIncomingFile(intent.fileUri);
+        if (text.trim().length === 0) {
+          this.showShellToast(isEn ? 'Selected file is empty' : '所选配置文件内容为空');
+          return;
+        }
+        const label: string = intent.name || ImportCoordinator.extractFileNameFromUri(intent.fileUri) ||
+          (isEn ? 'Imported File' : '外部配置文件');
+        const err: string = await this.store.addNewProfile(label, '', 'file', text);
+        this.showShellToast(err.length === 0 ? (isEn ? 'Imported file profile' : '已导入外部配置文件') : err);
+        return;
+      }
+      if (intent.kind === 'share_uris') {
+        const active = this.store.getCurrentProfile();
+        if (active !== null) {
+          const err: string = this.store.importUriTextToProfile(active.id, 'prepend', intent.content);
+          this.showShellToast(err.length === 0
+            ? (isEn ? 'Imported node into active profile' : '已将节点导入当前配置')
+            : err);
+        } else {
+          const err: string = await this.store.addNewProfile(
+            intent.name || (isEn ? 'Imported Nodes' : '导入节点'), '', 'file', intent.content
+          );
+          this.showShellToast(err.length === 0 ? (isEn ? 'Created profile from node URI' : '已从节点链接创建配置') : err);
+        }
+        return;
+      }
+      const err: string = await this.store.addNewProfile(
+        intent.name || (isEn ? 'Imported Config' : '导入配置'), '', 'file', intent.content
+      );
+      this.showShellToast(err.length === 0 ? (isEn ? 'Profile imported' : '配置已导入') : err);
+    } catch (err) {
+      this.showShellToast(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -158,6 +334,7 @@ struct Index {
     }
     this.launchTimerIds = [];
     this.store.unsubscribe(this.storeListener);
+    this.store.unsubscribeLiveStats(this.liveStatsListener);
     if (this.motionListening) {
       try {
         accessibility.offAnimationReduceStateChange(this.motionListener);
@@ -298,33 +475,41 @@ struct Index {
 
   @Builder
   dashboardTopBar() {
-    Row({ space: 10 }) {
-      Text(this.isEditingDashboard
-        ? I18n.t('editDashboard', this.uiLocaleLang)
-        : I18n.t('dashboard', this.uiLocaleLang))
-        .fontSize(26)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.getPalette().onSurface)
-        .layoutWeight(1)
+    Row() {
+      Row({ space: 10 }) {
+        Text(this.isEditingDashboard
+          ? I18n.t('editDashboard', this.uiLocaleLang)
+          : I18n.t('dashboard', this.uiLocaleLang))
+          .fontSize(26)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.getPalette().onSurface)
+          .layoutWeight(1)
 
-      // Edit Dashboard Button (Pencil / Check — matching FlClash mobile Dashboard top bar)
-      Stack({ alignContent: Alignment.Center }) {
-        SymbolGlyph(this.isEditingDashboard ? $r('sys.symbol.checkmark') : $r('sys.symbol.square_and_pencil'))
-          .fontSize(16)
-          .fontColor([this.isEditingDashboard ? this.getPalette().primary : this.getPalette().onSurface])
+        // Edit Dashboard Button (Pencil / Check — aligned with Bento grid right edge)
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph(this.isEditingDashboard ? $r('sys.symbol.checkmark') : $r('sys.symbol.square_and_pencil'))
+            .fontSize(16)
+            .fontColor([this.isEditingDashboard ? this.getPalette().primary : this.getPalette().onSurface])
+        }
+        .width(34)
+        .height(34)
+        .borderRadius(17)
+        .backgroundColor(ImmersiveTitleStyle.background(this.getPalette(), this.store.liquidGlass, this.isEditingDashboard))
+        .systemMaterial(ImmersiveTitleStyle.material(this.getPalette(), this.store.liquidGlass, this.isEditingDashboard))
+        .onClick((): void => {
+          this.isEditingDashboard = !this.isEditingDashboard;
+        })
       }
-      .width(34)
-      .height(34)
-      .borderRadius(17)
-      .backgroundColor(ImmersiveTitleStyle.background(this.getPalette(), this.store.liquidGlass, this.isEditingDashboard))
-      .systemMaterial(ImmersiveTitleStyle.material(this.getPalette(), this.store.liquidGlass, this.isEditingDashboard))
-      .onClick((): void => {
-        this.isEditingDashboard = !this.isEditingDashboard;
+      .width('100%')
+      .constraintSize({ maxWidth: ResponsiveLayout.contentMaxWidth(this.effectiveWidthVp()) })
+      .padding({
+        left: ResponsiveLayout.horizontalPadding(this.effectiveWidthVp()),
+        right: ResponsiveLayout.horizontalPadding(this.effectiveWidthVp())
       })
+      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
-    .padding({ left: 18, right: 18 })
-    .alignItems(VerticalAlign.Center)
+    .justifyContent(FlexAlign.Center)
   }
 
   private effectiveWidthVp(): number {
@@ -363,25 +548,22 @@ struct Index {
       barBottomMargin: this.bottomInset,
       maskColor: this.getPalette().page,
       maskHeight: 100 + this.bottomInset,
-      systemMaterial: this.store.liquidGlass && ImmersiveTitleStyle.isSupported()
-        ? this.dockMaterial : uiMaterial.Material.empty
+      systemMaterial: this.getDockMaterial()
     };
   }
 
   private enabledWidgetsForColumn(colIdx: number, totalCols: number): DashboardWidgetConfigItem[] {
-    const enabled: DashboardWidgetConfigItem[] = this.store.dashboardWidgets.filter(
-      (item: DashboardWidgetConfigItem): boolean => item.enabled
+    const _rev: number = this.revisionTick;
+    const enabled: DashboardWidgetConfigItem[] = _rev >= 0
+      ? this.store.dashboardWidgets.filter((item: DashboardWidgetConfigItem): boolean => item.enabled)
+      : [];
+    const packed: DashboardWidgetConfigItem[][] = ResponsiveLayout.packDashboardColumns(
+      enabled,
+      totalCols,
+      this.store.hasProfiles(),
+      this.store.proxyGroups.length
     );
-    if (totalCols <= 1) {
-      return enabled;
-    }
-    const result: DashboardWidgetConfigItem[] = [];
-    for (let i: number = 0; i < enabled.length; i++) {
-      if (i % totalCols === colIdx) {
-        result.push(enabled[i]);
-      }
-    }
-    return result;
+    return colIdx >= 0 && colIdx < packed.length ? packed[colIdx] : [];
   }
 
   @Builder
@@ -390,6 +572,7 @@ struct Index {
       CurrentOutboundCardView({
         palette: this.getPalette(),
         revisionTick: this.revisionTick,
+        liveStatsTick: this.liveStatsTick,
         onOpenIpSheet: (): void => {
           this.activeSheet = 'ipDetail';
         },
@@ -400,7 +583,8 @@ struct Index {
     } else if (wItem.id === 'networkSpeed') {
       MobileNetworkSpeedCardView({
         palette: this.getPalette(),
-        revisionTick: this.revisionTick
+        revisionTick: this.revisionTick,
+        liveStatsTick: this.liveStatsTick
       })
     } else if (wItem.id === 'outboundMode') {
       OutboundModeCardView({
@@ -444,6 +628,7 @@ struct Index {
       ConnectionStatsCardView({
         palette: this.getPalette(),
         revisionTick: this.revisionTick,
+        liveStatsTick: this.liveStatsTick,
         onOpenFeed: (feed: DashboardFeedKind): void => {
           this.monitorInitialTab = feed;
           this.selectTab('connections');
@@ -457,7 +642,8 @@ struct Index {
     } else if (wItem.id === 'memoryInfo') {
       MemoryInfoCardView({
         palette: this.getPalette(),
-        revisionTick: this.revisionTick
+        revisionTick: this.revisionTick,
+        liveStatsTick: this.liveStatsTick
       })
     }
   }
@@ -466,7 +652,7 @@ struct Index {
   mobileDashboardList() {
     Column({ space: 10 }) {
       Scroll() {
-        Column({ space: 14 }) {
+        Column({ space: ResponsiveLayout.dashboardGap(this.effectiveWidthVp()) }) {
           if (this.isEditingDashboard) {
             Column() {
               DashboardEditorView({
@@ -485,28 +671,28 @@ struct Index {
               (wItem: DashboardWidgetConfigItem) => {
                 this.renderDashboardWidget(wItem)
               },
-              (wItem: DashboardWidgetConfigItem): string => `${wItem.id}_${wItem.enabled}_${this.revisionTick}`
+              (wItem: DashboardWidgetConfigItem): string => wItem.id
             )
           } else if (ResponsiveLayout.dashboardColumns(this.effectiveWidthVp()) === 2) {
-            Row({ space: 14 }) {
-              Column({ space: 14 }) {
+            Row({ space: ResponsiveLayout.dashboardGap(this.effectiveWidthVp()) }) {
+              Column({ space: ResponsiveLayout.dashboardGap(this.effectiveWidthVp()) }) {
                 ForEach(
                   this.enabledWidgetsForColumn(0, 2),
                   (wItem: DashboardWidgetConfigItem) => {
                     this.renderDashboardWidget(wItem)
                   },
-                  (wItem: DashboardWidgetConfigItem): string => `c0_${wItem.id}_${this.revisionTick}`
+                  (wItem: DashboardWidgetConfigItem): string => `c0_${wItem.id}`
                 )
               }
               .layoutWeight(1)
 
-              Column({ space: 14 }) {
+              Column({ space: ResponsiveLayout.dashboardGap(this.effectiveWidthVp()) }) {
                 ForEach(
                   this.enabledWidgetsForColumn(1, 2),
                   (wItem: DashboardWidgetConfigItem) => {
                     this.renderDashboardWidget(wItem)
                   },
-                  (wItem: DashboardWidgetConfigItem): string => `c1_${wItem.id}_${this.revisionTick}`
+                  (wItem: DashboardWidgetConfigItem): string => `c1_${wItem.id}`
                 )
               }
               .layoutWeight(1)
@@ -514,36 +700,36 @@ struct Index {
             .width('100%')
             .alignItems(VerticalAlign.Top)
           } else {
-            Row({ space: 14 }) {
-              Column({ space: 14 }) {
+            Row({ space: ResponsiveLayout.dashboardGap(this.effectiveWidthVp()) }) {
+              Column({ space: ResponsiveLayout.dashboardGap(this.effectiveWidthVp()) }) {
                 ForEach(
                   this.enabledWidgetsForColumn(0, 3),
                   (wItem: DashboardWidgetConfigItem) => {
                     this.renderDashboardWidget(wItem)
                   },
-                  (wItem: DashboardWidgetConfigItem): string => `w0_${wItem.id}_${this.revisionTick}`
+                  (wItem: DashboardWidgetConfigItem): string => `w0_${wItem.id}`
                 )
               }
               .layoutWeight(1)
 
-              Column({ space: 14 }) {
+              Column({ space: ResponsiveLayout.dashboardGap(this.effectiveWidthVp()) }) {
                 ForEach(
                   this.enabledWidgetsForColumn(1, 3),
                   (wItem: DashboardWidgetConfigItem) => {
                     this.renderDashboardWidget(wItem)
                   },
-                  (wItem: DashboardWidgetConfigItem): string => `w1_${wItem.id}_${this.revisionTick}`
+                  (wItem: DashboardWidgetConfigItem): string => `w1_${wItem.id}`
                 )
               }
               .layoutWeight(1)
 
-              Column({ space: 14 }) {
+              Column({ space: ResponsiveLayout.dashboardGap(this.effectiveWidthVp()) }) {
                 ForEach(
                   this.enabledWidgetsForColumn(2, 3),
                   (wItem: DashboardWidgetConfigItem) => {
                     this.renderDashboardWidget(wItem)
                   },
-                  (wItem: DashboardWidgetConfigItem): string => `w2_${wItem.id}_${this.revisionTick}`
+                  (wItem: DashboardWidgetConfigItem): string => `w2_${wItem.id}`
                 )
               }
               .layoutWeight(1)
@@ -936,6 +1122,64 @@ struct Index {
     }
   }
 
+  private formatRailSpeed(bytesPerSec: number): string {
+    const parts: string[] = ThemeManager.formatSpeedValueAndUnit(bytesPerSec);
+    return `${parts[0]} ${parts[1]}`;
+  }
+
+  private handleRailToggleVpn(): void {
+    if (this.store.isVpnTransitioning) {
+      return;
+    }
+    if (!this.store.hasProfiles()) {
+      this.selectTab('profiles');
+      try {
+        this.getUIContext().getPromptAction().showToast({
+          message: this.uiLocaleLang === 'en_US' ? 'Add a profile first to connect' : '请先添加配置后再连接 VPN',
+          duration: 1800
+        });
+      } catch (_err) {}
+      return;
+    }
+    this.store.toggleRunningAsync();
+  }
+
+  private handleGlobalKeyEvent(event: KeyEvent): void {
+    if (!this.launchReady || event.type !== KeyType.Down) {
+      return;
+    }
+    let hasCtrlOrMeta: boolean = false;
+    try {
+      const ctrlPressed: boolean = event.getModifierKeyState ? event.getModifierKeyState(['Ctrl']) : false;
+      const metaPressed: boolean = event.getModifierKeyState ? event.getModifierKeyState(['Meta']) : false;
+      hasCtrlOrMeta = ctrlPressed || metaPressed;
+    } catch (_modErr) {
+      hasCtrlOrMeta = false;
+    }
+    if (!hasCtrlOrMeta) {
+      return;
+    }
+    if (event.keyCode === KeyCode.KEYCODE_K) {
+      this.selectTab('proxies');
+      AppStorage.setOrCreate<number>('lexiProxySearchTrigger', Date.now());
+    } else if (event.keyCode === KeyCode.KEYCODE_T) {
+      this.selectTab('proxies');
+      const targetGroupId: string = this.store.currentGroupId ||
+        (this.store.proxyGroups.length > 0 ? this.store.proxyGroups[0].id : '');
+      if (targetGroupId.length > 0) {
+        this.store.testGroupDelays(targetGroupId);
+      }
+    } else if (event.keyCode === KeyCode.KEYCODE_1) {
+      this.selectTab('dashboard');
+    } else if (event.keyCode === KeyCode.KEYCODE_2) {
+      this.selectTab('proxies');
+    } else if (event.keyCode === KeyCode.KEYCODE_3) {
+      this.selectTab('profiles');
+    } else if (event.keyCode === KeyCode.KEYCODE_4) {
+      this.selectTab('tools');
+    }
+  }
+
   @Builder
   expandedNavigationRail() {
     Column({ space: 8 }) {
@@ -972,23 +1216,70 @@ struct Index {
       Blank()
 
       if (this.effectiveWidthVp() >= ResponsiveLayout.WIDE_MIN_VP) {
-        Row({ space: 8 }) {
-          Circle({ width: 8, height: 8 })
-            .fill(this.revisionTick >= 0 && this.store.isRunning
-              ? this.getPalette().onOkContainer : this.getPalette().onSurfaceVariant)
-          Text(this.revisionTick >= 0 && this.store.isRunning
-            ? I18n.t('running', this.uiLocaleLang)
-            : I18n.t('stopped', this.uiLocaleLang))
-            .fontSize(12)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.revisionTick >= 0 && this.store.isRunning
-              ? this.getPalette().onOkContainer : this.getPalette().onSurfaceVariant)
+        Column({ space: 8 }) {
+          if ((this.revisionTick + this.liveStatsTick) >= 0 && this.store.isRunning) {
+            Column({ space: 2 }) {
+              Text(`↓ ${this.formatRailSpeed(this.liveStatsTick >= 0 ? this.store.currentDownloadSpeed : 0)}`)
+                .fontSize(11)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.getPalette().primary)
+              Text(`↑ ${this.formatRailSpeed(this.liveStatsTick >= 0 ? this.store.currentUploadSpeed : 0)}`)
+                .fontSize(11)
+                .fontColor(this.getPalette().onSurfaceVariant)
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+            .backgroundColor(this.getPalette().block)
+            .borderRadius(12)
+            .alignItems(HorizontalAlign.Start)
+          }
+
+          Row({ space: 8 }) {
+            Circle({ width: 8, height: 8 })
+              .fill(this.revisionTick >= 0 && this.store.isRunning
+                ? this.getPalette().onOkContainer : this.getPalette().onSurfaceVariant)
+            Text(this.revisionTick >= 0 && this.store.isVpnTransitioning
+              ? (this.uiLocaleLang === 'en_US' ? 'Working…' : '切换中…')
+              : (this.revisionTick >= 0 && this.store.isRunning
+                ? I18n.t('running', this.uiLocaleLang)
+                : I18n.t('stopped', this.uiLocaleLang)))
+              .fontSize(12)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.revisionTick >= 0 && this.store.isRunning
+                ? this.getPalette().onOkContainer : this.getPalette().onSurfaceVariant)
+              .layoutWeight(1)
+            SymbolGlyph(this.revisionTick >= 0 && this.store.isRunning
+              ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
+              .fontSize(12)
+              .fontColor([this.revisionTick >= 0 && this.store.isRunning
+                ? this.getPalette().onOkContainer : this.getPalette().primary])
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+          .backgroundColor(this.revisionTick >= 0 && this.store.isRunning
+            ? this.getPalette().okContainer : this.getPalette().block)
+          .borderRadius(14)
+          .onClick((): void => {
+            this.handleRailToggleVpn();
+          })
         }
         .width('100%')
-        .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+      } else {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph(this.revisionTick >= 0 && this.store.isRunning
+            ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
+            .fontSize(16)
+            .fontColor([this.revisionTick >= 0 && this.store.isRunning
+              ? this.getPalette().onOkContainer : this.getPalette().primary])
+        }
+        .width(44)
+        .height(44)
+        .borderRadius(22)
         .backgroundColor(this.revisionTick >= 0 && this.store.isRunning
           ? this.getPalette().okContainer : this.getPalette().block)
-        .borderRadius(14)
+        .onClick((): void => {
+          this.handleRailToggleVpn();
+        })
       }
     }
     .width(this.effectiveWidthVp() >= ResponsiveLayout.WIDE_MIN_VP ? 196 : 86)
@@ -1107,6 +1398,9 @@ struct Index {
     .height(LayoutPolicy.matchParent)
     .background(this.getPalette().page)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+    .onKeyEvent((event: KeyEvent): void => {
+      this.handleGlobalKeyEvent(event);
+    })
     .onAreaChange((_oldVal: Area, newVal: Area): void => {
       const w: number = Number(newVal.width);
       if (w > 0 && Math.abs(w - this.windowWidthVp) > 4) {

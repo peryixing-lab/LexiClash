@@ -12,7 +12,7 @@ import {
   pollDelayJob,
   testProfileDelay
 } from 'libclash_bridge.so';
-import { CoreMemorySnapshot, CoreMethodNames, OutboundIpModel } from './CoreProtocol';
+import { CoreMemorySnapshot, CoreMethodNames, OutboundIpModel, SubscriptionUpdateChannel } from './CoreProtocol';
 
 export interface SubscriptionFetchResult {
   ok: boolean;
@@ -21,6 +21,7 @@ export interface SubscriptionFetchResult {
   downloadBytes: number;
   totalBytes: number;
   expireTimestamp: number;
+  usedChannel?: 'direct' | 'proxy';
   errorMessage: string;
 }
 
@@ -148,7 +149,8 @@ export class CoreController {
       return -1;
     }
     try {
-      const raw: string = await testProfileDelay(content, nodeName);
+      const delayTask: Promise<string> = testProfileDelay(content, nodeName);
+      const raw: string = await delayTask;
       const parsed: Record<string, Object> = JSON.parse(raw) as Record<string, Object>;
       if (parsed['error']) {
         return -1;
@@ -780,41 +782,22 @@ export class CoreController {
     return Array.isArray(reply.result) ? reply.result as LexiServiceCheckResult[] : [];
   }
 
-  async fetchSubscriptionFromUrl(rawUrl: string): Promise<SubscriptionFetchResult> {
-    let targetUrl: string = rawUrl.trim();
-    if (
-      targetUrl.startsWith('clash://install-config?url=') ||
-      targetUrl.startsWith('flclash://install-config?url=') ||
-      targetUrl.startsWith('clashmeta://install-config?url=')
-    ) {
-      const eqIdx: number = targetUrl.indexOf('url=');
-      if (eqIdx >= 0) {
-        try {
-          targetUrl = decodeURIComponent(targetUrl.substring(eqIdx + 4).split('&')[0]);
-        } catch (e) {
-          targetUrl = targetUrl.substring(eqIdx + 4);
-        }
-      }
-    }
-
-    if (!targetUrl.startsWith('http://') && !targetUrl.startsWith('https://')) {
-      return {
-        ok: false,
-        yamlContent: '',
-        uploadBytes: 0,
-        downloadBytes: 0,
-        totalBytes: 0,
-        expireTimestamp: 0,
-        errorMessage: '请输入以 http:// 或 https:// 开头的有效订阅链接'
-      };
-    }
-
+  private async fetchSubscriptionSingleChannel(
+    targetUrl: string,
+    useProxy: boolean,
+    proxyPort: number
+  ): Promise<SubscriptionFetchResult> {
     const httpRequest: http.HttpRequest = http.createHttp();
     try {
+      const proxyOpt: boolean | http.HttpProxy = useProxy && proxyPort > 0
+        ? { host: '127.0.0.1', port: proxyPort, exclusionList: [] }
+        : false;
       const resp: http.HttpResponse = await httpRequest.request(targetUrl, {
         method: http.RequestMethod.GET,
         connectTimeout: 8000,
-        readTimeout: 8000,
+        readTimeout: 10000,
+        usingCache: false,
+        usingProxy: proxyOpt,
         header: {
           'User-Agent': 'FlClash/v0.8.92 clash.meta/v1.19.15 mihomo/1.19.15'
         }
@@ -845,6 +828,7 @@ export class CoreController {
           downloadBytes: downBytes,
           totalBytes: totBytes,
           expireTimestamp: expSec,
+          usedChannel: useProxy && proxyPort > 0 ? 'proxy' : 'direct',
           errorMessage: ''
         };
       }
@@ -858,7 +842,7 @@ export class CoreController {
         expireTimestamp: 0,
         errorMessage: `服务器返回 HTTP ${resp.responseCode}`
       };
-    } catch (e) {
+    } catch (_e) {
       return {
         ok: false,
         yamlContent: '',
@@ -868,6 +852,81 @@ export class CoreController {
         expireTimestamp: 0,
         errorMessage: '网络请求失败，请检查网络连接或订阅链接是否正确'
       };
-    } finally { httpRequest.destroy(); }
+    } finally {
+      httpRequest.destroy();
+    }
+  }
+
+  async fetchSubscriptionFromUrl(
+    rawUrl: string,
+    channel: SubscriptionUpdateChannel = 'auto',
+    proxyPort: number = 0
+  ): Promise<SubscriptionFetchResult> {
+    let targetUrl: string = rawUrl.trim();
+    if (
+      targetUrl.startsWith('clash://install-config?url=') ||
+      targetUrl.startsWith('flclash://install-config?url=') ||
+      targetUrl.startsWith('clashmeta://install-config?url=') ||
+      targetUrl.startsWith('yueying://install-config?url=')
+    ) {
+      const eqIdx: number = targetUrl.indexOf('url=');
+      if (eqIdx >= 0) {
+        try {
+          targetUrl = decodeURIComponent(targetUrl.substring(eqIdx + 4).split('&')[0]);
+        } catch (_e) {
+          targetUrl = targetUrl.substring(eqIdx + 4);
+        }
+      }
+    }
+
+    if (!targetUrl.startsWith('http://') && !targetUrl.startsWith('https://')) {
+      return {
+        ok: false,
+        yamlContent: '',
+        uploadBytes: 0,
+        downloadBytes: 0,
+        totalBytes: 0,
+        expireTimestamp: 0,
+        errorMessage: '请输入以 http:// 或 https:// 开头的有效订阅链接'
+      };
+    }
+
+    if (channel === 'proxy') {
+      if (proxyPort <= 0) {
+        return {
+          ok: false,
+          yamlContent: '',
+          uploadBytes: 0,
+          downloadBytes: 0,
+          totalBytes: 0,
+          expireTimestamp: 0,
+          errorMessage: '仅代理通道更新需要先开启 VPN 连接'
+        };
+      }
+      return await this.fetchSubscriptionSingleChannel(targetUrl, true, proxyPort);
+    }
+
+    if (channel === 'direct' || proxyPort <= 0) {
+      return await this.fetchSubscriptionSingleChannel(targetUrl, false, 0);
+    }
+
+    // 'auto' dual-channel mode with active VPN: try direct first, then automatically fall back via local proxy.
+    const directRes: SubscriptionFetchResult = await this.fetchSubscriptionSingleChannel(targetUrl, false, 0);
+    if (directRes.ok) {
+      return directRes;
+    }
+    const proxyRes: SubscriptionFetchResult = await this.fetchSubscriptionSingleChannel(targetUrl, true, proxyPort);
+    if (proxyRes.ok) {
+      return proxyRes;
+    }
+    return {
+      ok: false,
+      yamlContent: '',
+      uploadBytes: 0,
+      downloadBytes: 0,
+      totalBytes: 0,
+      expireTimestamp: 0,
+      errorMessage: `直连与代理双通道更新均失败（直连：${directRes.errorMessage}；代理：${proxyRes.errorMessage}）`
+    };
   }
 }

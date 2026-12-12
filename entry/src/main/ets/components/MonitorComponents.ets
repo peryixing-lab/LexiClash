@@ -1,17 +1,23 @@
 // MonitorComponents.ets — Standalone Mobile Views for Live Connections, Requests, DNS Queries, External Resources & Logs
 
+import { bundleManager, common } from '@kit.AbilityKit';
+import { pasteboard } from '@kit.BasicServicesKit';
+import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { ImmersiveTitleStyle } from '../common/ImmersiveTitleStyle';
 import { ImmersiveTitleHeader } from './ImmersiveTitlePage';
 import { ImmersiveBackButton } from './ImmersiveBackButton';
+import { LexiLazyDataSource } from '../common/LazyDataSource';
 import { ResponsiveLayout } from '../common/ResponsiveLayout';
 import { FlClashColorPalette, I18n, ThemeManager } from '../common/ThemeManager';
 import {
   CoreLogRecordItem,
   DnsQueryRecordItem,
   ExternalResourceItem,
+  ProxyGroupItem,
   TrackerRecordItem
 } from '../core/CoreProtocol';
-import { AppStateStore } from '../store/AppStateStore';
+import { LexiRuleEntry, LexiRuleMatchResult } from '../core/RuleMatcher';
+import { AppStateStore, LexiQuickRuleResult } from '../store/AppStateStore';
 
 class MonitorDataHelper {
   static filterConnections(
@@ -156,7 +162,7 @@ struct MonitorSearchRow {
 @Component
 export struct LiveConnectionsPage {
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
-  @Prop revisionTick: number = 0;
+  @Prop @Watch('refreshConnectionsSource') revisionTick: number = 0;
   @Prop showBackButton: boolean = true;
   @StorageProp('lexiTopInset') titleTopInset: number = 0;
   @StorageProp('lexiBottomInset') bottomInset: number = 0;
@@ -164,9 +170,58 @@ export struct LiveConnectionsPage {
   @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
   onBack: () => void = (): void => {};
 
-  @State searchKeyword: string = '';
-  @State activeNetworkFilter: string = 'ALL';
+  @State @Watch('refreshConnectionsSource') searchKeyword: string = '';
+  @State @Watch('refreshConnectionsSource') activeNetworkFilter: string = 'ALL';
+  @State @Watch('refreshConnectionsSource') expandedRuleCardId: string = '';
+  @State @Watch('refreshConnectionsSource') quickRuleScope: 'suffix' | 'domain' = 'suffix';
+  @State @Watch('refreshConnectionsSource') liveTick: number = 0;
+  @State itemsCount: number = 0;
+  private connectionsSource: LexiLazyDataSource<TrackerRecordItem> = new LexiLazyDataSource<TrackerRecordItem>();
   private store: AppStateStore = AppStateStore.getInstance();
+  private liveStatsListener: () => void = (): void => {
+    this.liveTick += 1;
+  };
+
+  aboutToAppear(): void {
+    this.store.subscribeLiveStats(this.liveStatsListener);
+    this.refreshConnectionsSource();
+  }
+
+  aboutToDisappear(): void {
+    this.store.unsubscribeLiveStats(this.liveStatsListener);
+  }
+
+  private refreshConnectionsSource(): void {
+    const items: TrackerRecordItem[] = this.getItems();
+    this.itemsCount = items.length;
+    const sig: string = `${this.revisionTick}|${this.liveTick}|${this.searchKeyword}|${this.activeNetworkFilter}|${this.expandedRuleCardId}|${this.quickRuleScope}|${items.length}`;
+    this.connectionsSource.replaceAll(items, sig);
+  }
+
+  private resolveProxyTargetGroup(): string {
+    const grp: ProxyGroupItem | null = this.store.getGroupById(this.store.currentGroupId);
+    if (grp !== null && grp.name.length > 0 && grp.name !== 'DIRECT' && grp.name !== 'REJECT') {
+      return grp.name;
+    }
+    for (let i: number = 0; i < this.store.proxyGroups.length; i++) {
+      const candidate: string = this.store.proxyGroups[i].name;
+      if (candidate.length > 0 && candidate !== 'GLOBAL' && candidate !== 'DIRECT' && candidate !== 'REJECT') {
+        return candidate;
+      }
+    }
+    return 'PROXY';
+  }
+
+  private applyQuickRule(host: string, targetGroup: string): void {
+    const mode: 'domain' | 'suffix' | 'ip' = AppStateStore.isIpLiteral(host) ? 'ip' : this.quickRuleScope;
+    const res: LexiQuickRuleResult = this.store.addQuickOverrideRule(host, targetGroup, mode);
+    if (res.ok) {
+      this.expandedRuleCardId = '';
+    }
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: res.message, duration: 2000 });
+    } catch (_err) {}
+  }
 
   private getItems(): TrackerRecordItem[] {
     const _tick: number = this.revisionTick;
@@ -206,9 +261,9 @@ export struct LiveConnectionsPage {
         }
         .height(34)
         .padding({ left: 12, right: 12 })
+        .borderRadius(17)
         .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.store.liquidGlass, false))
         .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.store.liquidGlass, false))
-        .borderRadius(17)
         .onClick((): void => {
           this.store.closeAllConnections();
         })
@@ -250,7 +305,7 @@ export struct LiveConnectionsPage {
         this.protocolFilterChip('TCP', 'TCP')
         this.protocolFilterChip('UDP', 'UDP')
         Blank()
-        Text(`${this.getItems().length} ${this.store.localeLang === 'en_US' ? 'active' : '条连接'}`)
+        Text(`${this.itemsCount} ${this.store.localeLang === 'en_US' ? 'active' : '条连接'}`)
           .fontSize(12)
           .fontColor(this.palette.onSurfaceVariant)
       }
@@ -258,17 +313,17 @@ export struct LiveConnectionsPage {
       .constraintSize({ maxWidth: ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
       .alignItems(VerticalAlign.Center)
 
-      if (this.getItems().length === 0) {
+      if (this.itemsCount === 0) {
         MonitorEmptyView({
           palette: this.palette,
           labelText: this.store.localeLang === 'en_US' ? 'No connections' : '暂无实时连接'
         })
       } else {
-        Scroll() {
-          Column({ space: 8 }) {
-            ForEach(
-              this.getItems(),
-              (conn: TrackerRecordItem) => {
+        List({ space: 8 }) {
+          LazyForEach(
+            this.connectionsSource,
+            (conn: TrackerRecordItem) => {
+              ListItem() {
                 Column({ space: 8 }) {
                   Row({ space: 8 }) {
                     Text(conn.sourceProcess)
@@ -318,28 +373,90 @@ export struct LiveConnectionsPage {
                       .fontSize(11)
                       .fontWeight(FontWeight.Bold)
                       .fontColor(this.palette.primary)
+                      .layoutWeight(1)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    Text(this.expandedRuleCardId === conn.id
+                      ? (this.store.localeLang === 'en_US' ? 'Cancel' : '收起')
+                      : (this.store.localeLang === 'en_US' ? '+ Rule' : '+ 规则'))
+                      .fontSize(11)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(this.palette.primary)
+                      .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                      .backgroundColor(this.palette.primarySoft)
+                      .borderRadius(10)
+                      .onClick((): void => {
+                        this.expandedRuleCardId = this.expandedRuleCardId === conn.id ? '' : conn.id;
+                      })
                   }
                   .width('100%')
+                  .alignItems(VerticalAlign.Center)
+
+                  if (this.expandedRuleCardId === conn.id) {
+                    Column({ space: 8 }) {
+                      if (!AppStateStore.isIpLiteral(conn.targetHost)) {
+                        Row({ space: 6 }) {
+                          Text(this.store.localeLang === 'en_US'
+                            ? `Suffix (${AppStateStore.suggestRuleDomainSuffix(conn.targetHost)})`
+                            : `主域名 (${AppStateStore.suggestRuleDomainSuffix(conn.targetHost)})`)
+                            .fontSize(11)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(this.quickRuleScope === 'suffix' ? this.palette.onPrimary : this.palette.onSurface)
+                            .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                            .backgroundColor(this.quickRuleScope === 'suffix' ? this.palette.primary : this.palette.block)
+                            .borderRadius(10)
+                            .onClick((): void => { this.quickRuleScope = 'suffix'; })
+                          Text(this.store.localeLang === 'en_US' ? 'Exact Domain' : '精确域名')
+                            .fontSize(11)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(this.quickRuleScope === 'domain' ? this.palette.onPrimary : this.palette.onSurface)
+                            .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                            .backgroundColor(this.quickRuleScope === 'domain' ? this.palette.primary : this.palette.block)
+                            .borderRadius(10)
+                            .onClick((): void => { this.quickRuleScope = 'domain'; })
+                        }
+                        .width('100%')
+                      }
+                      Row({ space: 8 }) {
+                        Button(this.store.localeLang === 'en_US' ? 'DIRECT' : '直连')
+                          .layoutWeight(1).height(34).fontSize(12).fontWeight(FontWeight.Bold)
+                          .fontColor(this.palette.onOkContainer).backgroundColor(this.palette.okContainer)
+                          .onClick((): void => { this.applyQuickRule(conn.targetHost, 'DIRECT'); })
+                        Button(this.store.localeLang === 'en_US'
+                          ? `Proxy (${this.resolveProxyTargetGroup()})`
+                          : `代理 (${this.resolveProxyTargetGroup()})`)
+                          .layoutWeight(1).height(34).fontSize(12).fontWeight(FontWeight.Bold)
+                          .fontColor(this.palette.primary).backgroundColor(this.palette.primarySoft)
+                          .onClick((): void => { this.applyQuickRule(conn.targetHost, this.resolveProxyTargetGroup()); })
+                        Button(this.store.localeLang === 'en_US' ? 'REJECT' : '拒绝')
+                          .layoutWeight(1).height(34).fontSize(12).fontWeight(FontWeight.Bold)
+                          .fontColor(this.palette.onErrorContainer).backgroundColor(this.palette.errorContainer)
+                          .onClick((): void => { this.applyQuickRule(conn.targetHost, 'REJECT'); })
+                      }
+                      .width('100%')
+                    }
+                    .width('100%')
+                    .padding({ top: 6 })
+                  }
                 }
                 .width('100%')
                 .padding(16)
                 .backgroundColor(this.palette.card)
                 .borderRadius(22)
-              },
-              (conn: TrackerRecordItem): string => `conn_${conn.id}`
-            )
-          }
-          .width('100%')
-          .constraintSize({ maxWidth: ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
-          .padding({
-            left: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-            right: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-            bottom: ResponsiveLayout.secondaryBottomPadding(this.bottomInset)
-          })
+              }
+            },
+            (conn: TrackerRecordItem): string => `conn_${conn.id}_${conn.downloadBytes}_${conn.uploadBytes}_${this.expandedRuleCardId === conn.id}_${this.quickRuleScope}`
+          )
         }
+        .cachedCount(6)
         .layoutWeight(1)
         .width('100%')
-        .align(Alignment.Top)
+        .constraintSize({ maxWidth: ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
+        .padding({
+          left: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+          right: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+          bottom: ResponsiveLayout.secondaryBottomPadding(this.bottomInset)
+        })
       }
     }
     .width('100%')
@@ -389,7 +506,7 @@ export struct LiveConnectionsPage {
 @Component
 export struct RequestsMonitorPage {
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
-  @Prop revisionTick: number = 0;
+  @Prop @Watch('refreshRequestsSource') revisionTick: number = 0;
   @Prop showBackButton: boolean = true;
   @StorageProp('lexiTopInset') titleTopInset: number = 0;
   @StorageProp('lexiBottomInset') bottomInset: number = 0;
@@ -397,8 +514,57 @@ export struct RequestsMonitorPage {
   @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
   onBack: () => void = (): void => {};
 
-  @State searchKeyword: string = '';
+  @State @Watch('refreshRequestsSource') searchKeyword: string = '';
+  @State @Watch('refreshRequestsSource') expandedRuleCardId: string = '';
+  @State @Watch('refreshRequestsSource') quickRuleScope: 'suffix' | 'domain' = 'suffix';
+  @State @Watch('refreshRequestsSource') liveTick: number = 0;
+  @State requestsCount: number = 0;
+  private requestsSource: LexiLazyDataSource<TrackerRecordItem> = new LexiLazyDataSource<TrackerRecordItem>();
   private store: AppStateStore = AppStateStore.getInstance();
+  private liveStatsListener: () => void = (): void => {
+    this.liveTick += 1;
+  };
+
+  aboutToAppear(): void {
+    this.store.subscribeLiveStats(this.liveStatsListener);
+    this.refreshRequestsSource();
+  }
+
+  aboutToDisappear(): void {
+    this.store.unsubscribeLiveStats(this.liveStatsListener);
+  }
+
+  private refreshRequestsSource(): void {
+    const items: TrackerRecordItem[] = this.getRequests();
+    this.requestsCount = items.length;
+    const sig: string = `${this.revisionTick}|${this.liveTick}|${this.searchKeyword}|${this.expandedRuleCardId}|${this.quickRuleScope}|${items.length}`;
+    this.requestsSource.replaceAll(items, sig);
+  }
+
+  private resolveProxyTargetGroup(): string {
+    const grp: ProxyGroupItem | null = this.store.getGroupById(this.store.currentGroupId);
+    if (grp !== null && grp.name.length > 0 && grp.name !== 'DIRECT' && grp.name !== 'REJECT') {
+      return grp.name;
+    }
+    for (let i: number = 0; i < this.store.proxyGroups.length; i++) {
+      const candidate: string = this.store.proxyGroups[i].name;
+      if (candidate.length > 0 && candidate !== 'GLOBAL' && candidate !== 'DIRECT' && candidate !== 'REJECT') {
+        return candidate;
+      }
+    }
+    return 'PROXY';
+  }
+
+  private applyQuickRule(host: string, targetGroup: string): void {
+    const mode: 'domain' | 'suffix' | 'ip' = AppStateStore.isIpLiteral(host) ? 'ip' : this.quickRuleScope;
+    const res: LexiQuickRuleResult = this.store.addQuickOverrideRule(host, targetGroup, mode);
+    if (res.ok) {
+      this.expandedRuleCardId = '';
+    }
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: res.message, duration: 2000 });
+    } catch (_err) {}
+  }
 
   private getRequests(): TrackerRecordItem[] {
     const _tick: number = this.revisionTick;
@@ -431,9 +597,9 @@ export struct RequestsMonitorPage {
         .fontWeight(FontWeight.Bold)
         .fontColor(this.palette.primary)
         .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+        .borderRadius(14)
         .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.store.liquidGlass, true))
         .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.store.liquidGlass, true))
-        .borderRadius(14)
     }
     .width('100%')
     .padding({ left: 18, right: 18 })
@@ -452,17 +618,17 @@ export struct RequestsMonitorPage {
         }
       })
 
-      if (this.getRequests().length === 0) {
+      if (this.requestsCount === 0) {
         MonitorEmptyView({
           palette: this.palette,
           labelText: this.store.localeLang === 'en_US' ? 'No requests' : '暂无请求记录'
         })
       } else {
-        Scroll() {
-          Column({ space: 8 }) {
-            ForEach(
-              this.getRequests(),
-              (req: TrackerRecordItem) => {
+        List({ space: 8 }) {
+          LazyForEach(
+            this.requestsSource,
+            (req: TrackerRecordItem) => {
+              ListItem() {
                 Column({ space: 8 }) {
                   Row({ space: 8 }) {
                     Text(req.network)
@@ -501,28 +667,89 @@ export struct RequestsMonitorPage {
                       .fontSize(11)
                       .fontWeight(FontWeight.Bold)
                       .fontColor(this.palette.primary)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    Text(this.expandedRuleCardId === req.id
+                      ? (this.store.localeLang === 'en_US' ? 'Cancel' : '收起')
+                      : (this.store.localeLang === 'en_US' ? '+ Rule' : '+ 规则'))
+                      .fontSize(11)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(this.palette.primary)
+                      .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                      .backgroundColor(this.palette.primarySoft)
+                      .borderRadius(10)
+                      .onClick((): void => {
+                        this.expandedRuleCardId = this.expandedRuleCardId === req.id ? '' : req.id;
+                      })
                   }
                   .width('100%')
+                  .alignItems(VerticalAlign.Center)
+
+                  if (this.expandedRuleCardId === req.id) {
+                    Column({ space: 8 }) {
+                      if (!AppStateStore.isIpLiteral(req.targetHost)) {
+                        Row({ space: 6 }) {
+                          Text(this.store.localeLang === 'en_US'
+                            ? `Suffix (${AppStateStore.suggestRuleDomainSuffix(req.targetHost)})`
+                            : `主域名 (${AppStateStore.suggestRuleDomainSuffix(req.targetHost)})`)
+                            .fontSize(11)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(this.quickRuleScope === 'suffix' ? this.palette.onPrimary : this.palette.onSurface)
+                            .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                            .backgroundColor(this.quickRuleScope === 'suffix' ? this.palette.primary : this.palette.block)
+                            .borderRadius(10)
+                            .onClick((): void => { this.quickRuleScope = 'suffix'; })
+                          Text(this.store.localeLang === 'en_US' ? 'Exact Domain' : '精确域名')
+                            .fontSize(11)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(this.quickRuleScope === 'domain' ? this.palette.onPrimary : this.palette.onSurface)
+                            .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                            .backgroundColor(this.quickRuleScope === 'domain' ? this.palette.primary : this.palette.block)
+                            .borderRadius(10)
+                            .onClick((): void => { this.quickRuleScope = 'domain'; })
+                        }
+                        .width('100%')
+                      }
+                      Row({ space: 8 }) {
+                        Button(this.store.localeLang === 'en_US' ? 'DIRECT' : '直连')
+                          .layoutWeight(1).height(34).fontSize(12).fontWeight(FontWeight.Bold)
+                          .fontColor(this.palette.onOkContainer).backgroundColor(this.palette.okContainer)
+                          .onClick((): void => { this.applyQuickRule(req.targetHost, 'DIRECT'); })
+                        Button(this.store.localeLang === 'en_US'
+                          ? `Proxy (${this.resolveProxyTargetGroup()})`
+                          : `代理 (${this.resolveProxyTargetGroup()})`)
+                          .layoutWeight(1).height(34).fontSize(12).fontWeight(FontWeight.Bold)
+                          .fontColor(this.palette.primary).backgroundColor(this.palette.primarySoft)
+                          .onClick((): void => { this.applyQuickRule(req.targetHost, this.resolveProxyTargetGroup()); })
+                        Button(this.store.localeLang === 'en_US' ? 'REJECT' : '拒绝')
+                          .layoutWeight(1).height(34).fontSize(12).fontWeight(FontWeight.Bold)
+                          .fontColor(this.palette.onErrorContainer).backgroundColor(this.palette.errorContainer)
+                          .onClick((): void => { this.applyQuickRule(req.targetHost, 'REJECT'); })
+                      }
+                      .width('100%')
+                    }
+                    .width('100%')
+                    .padding({ top: 6 })
+                  }
                 }
                 .width('100%')
                 .padding(15)
                 .backgroundColor(this.palette.card)
                 .borderRadius(20)
-              },
-              (req: TrackerRecordItem): string => `req_${req.id}`
-            )
-          }
-          .width('100%')
-          .constraintSize({ maxWidth: ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
-          .padding({
-            left: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-            right: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-            bottom: ResponsiveLayout.secondaryBottomPadding(this.bottomInset)
-          })
+              }
+            },
+            (req: TrackerRecordItem): string => `req_${req.id}_${this.expandedRuleCardId === req.id}_${this.quickRuleScope}`
+          )
         }
+        .cachedCount(8)
         .layoutWeight(1)
         .width('100%')
-        .align(Alignment.Top)
+        .constraintSize({ maxWidth: ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
+        .padding({
+          left: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+          right: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+          bottom: ResponsiveLayout.secondaryBottomPadding(this.bottomInset)
+        })
       }
     }
     .width('100%')
@@ -581,11 +808,57 @@ export struct DnsQueriesMonitorPage {
   onBack: () => void = (): void => {};
 
   @State searchKeyword: string = '';
+  @State probeDomainInput: string = 'github.com';
+  @State probeRecordType: 'A' | 'AAAA' | 'HTTPS' | 'CNAME' = 'A';
+  @State isQueryingDns: boolean = false;
+  @State probeFeedback: string = '';
   private store: AppStateStore = AppStateStore.getInstance();
 
   private getDnsList(): DnsQueryRecordItem[] {
     const _tick: number = this.revisionTick;
     return _tick >= 0 ? MonitorDataHelper.filterDns(this.store.dnsQueries, this.searchKeyword) : [];
+  }
+
+  private async runDnsProbe(): Promise<void> {
+    if (this.isQueryingDns) {
+      return;
+    }
+    this.isQueryingDns = true;
+    this.probeFeedback = '';
+    try {
+      await this.store.runDnsDiagnosticQueryAsync(this.probeDomainInput, this.probeRecordType);
+    } catch (err) {
+      this.probeFeedback = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.isQueryingDns = false;
+    }
+  }
+
+  @Builder
+  dnsTypeChip(typeKey: 'A' | 'AAAA' | 'HTTPS' | 'CNAME') {
+    Text(typeKey)
+      .fontSize(11)
+      .fontWeight(FontWeight.Bold)
+      .fontColor(this.probeRecordType === typeKey ? this.palette.onPrimary : this.palette.onSurface)
+      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+      .backgroundColor(this.probeRecordType === typeKey ? this.palette.primary : this.palette.block)
+      .borderRadius(12)
+      .onClick((): void => {
+        this.probeRecordType = typeKey;
+      })
+  }
+
+  @Builder
+  quickDomainChip(domain: string) {
+    Text(domain)
+      .fontSize(11)
+      .fontColor(this.palette.onSurfaceVariant)
+      .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+      .backgroundColor(this.palette.block)
+      .borderRadius(10)
+      .onClick((): void => {
+        this.probeDomainInput = domain;
+      })
   }
 
   @Builder
@@ -618,9 +891,9 @@ export struct DnsQueriesMonitorPage {
       }
       .height(34)
       .padding({ left: 12, right: 12 })
+      .borderRadius(17)
       .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.store.liquidGlass, true))
       .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.store.liquidGlass, true))
-      .borderRadius(17)
       .onClick((): void => {
         this.store.clearDnsCache();
       })
@@ -633,6 +906,92 @@ export struct DnsQueriesMonitorPage {
   @Builder
   pageBody() {
     Column({ space: 12 }) {
+      // Real mihomo /dns/query diagnostic tool card
+      Column({ space: 10 }) {
+        Row({ space: 8 }) {
+          Text(this.store.localeLang === 'en_US' ? 'DNS Resolver Diagnostic' : '内核 DNS 诊断查询')
+            .fontSize(14)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette.onSurface)
+            .layoutWeight(1)
+          Text(this.store.dnsEnhancedMode)
+            .fontSize(11)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette.primary)
+            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+            .backgroundColor(this.palette.primarySoft)
+            .borderRadius(10)
+        }
+        .width('100%')
+
+        Row({ space: 8 }) {
+          TextInput({
+            placeholder: this.store.localeLang === 'en_US' ? 'Domain, e.g. github.com' : '输入域名，如 github.com',
+            text: this.probeDomainInput
+          })
+            .layoutWeight(1)
+            .height(40)
+            .fontSize(13)
+            .fontColor(this.palette.onSurface)
+            .placeholderColor(this.palette.onSurfaceVariant)
+            .backgroundColor(this.palette.block)
+            .borderRadius(14)
+            .onChange((val: string): void => {
+              this.probeDomainInput = val;
+            })
+            .onSubmit((): void => {
+              this.runDnsProbe();
+            })
+
+          Button(this.isQueryingDns
+            ? (this.store.localeLang === 'en_US' ? 'Querying…' : '查询中…')
+            : (this.store.localeLang === 'en_US' ? 'Query' : '查询'))
+            .height(40)
+            .fontSize(13)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette.onPrimary)
+            .backgroundColor(this.palette.primary)
+            .borderRadius(14)
+            .enabled(!this.isQueryingDns && this.probeDomainInput.trim().length > 0)
+            .onClick((): void => {
+              this.runDnsProbe();
+            })
+        }
+        .width('100%')
+
+        Row({ space: 6 }) {
+          this.dnsTypeChip('A')
+          this.dnsTypeChip('AAAA')
+          this.dnsTypeChip('HTTPS')
+          this.dnsTypeChip('CNAME')
+        }
+        .width('100%')
+
+        Scroll() {
+          Row({ space: 6 }) {
+            this.quickDomainChip('google.com')
+            this.quickDomainChip('github.com')
+            this.quickDomainChip('cloudflare.com')
+            this.quickDomainChip('baidu.com')
+          }
+        }
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
+        .width('100%')
+
+        if (this.probeFeedback.length > 0) {
+          Text(this.probeFeedback)
+            .fontSize(12)
+            .fontColor(this.palette.error)
+            .width('100%')
+        }
+      }
+      .width('92%')
+      .constraintSize({ maxWidth: ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
+      .padding(14)
+      .backgroundColor(this.palette.card)
+      .borderRadius(20)
+
       MonitorSearchRow({
         palette: this.palette,
         keyword: this.searchKeyword,
@@ -646,8 +1005,8 @@ export struct DnsQueriesMonitorPage {
         MonitorEmptyView({
           palette: this.palette,
           labelText: this.store.localeLang === 'en_US'
-            ? 'DNS query logging is not connected. This page cannot verify DNS leaks.'
-            : '暂未接入真实 DNS 查询日志，此页无法判断 DNS 是否泄露。'
+            ? 'Run a DNS query above while VPN is connected to inspect live mihomo resolver output.'
+            : '连接 VPN 后可在上方发起内核 DNS 诊断查询，核实 Fake-IP 与代理上游解析结果。'
         })
       } else {
         Scroll() {
@@ -669,6 +1028,8 @@ export struct DnsQueriesMonitorPage {
                       .fontWeight(FontWeight.Bold)
                       .fontColor(this.palette.onSurface)
                       .layoutWeight(1)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
                     Text(`${q.durationMs} ms`)
                       .fontSize(12)
                       .fontWeight(FontWeight.Bold)
@@ -676,10 +1037,24 @@ export struct DnsQueriesMonitorPage {
                   }
                   .width('100%')
 
-                  Text(`${q.answerText} · ${q.upstreamServer}`)
+                  Text(q.answerText)
                     .fontSize(12)
-                    .fontColor(this.palette.onSurfaceVariant)
+                    .fontColor(this.palette.onSurface)
                     .width('100%')
+                    .copyOption(CopyOptions.LocalDevice)
+
+                  Row({ space: 8 }) {
+                    Text(q.upstreamServer)
+                      .fontSize(11)
+                      .fontColor(this.palette.onSurfaceVariant)
+                      .layoutWeight(1)
+                    if (q.timeText.length > 0) {
+                      Text(q.timeText)
+                        .fontSize(11)
+                        .fontColor(this.palette.onSurfaceVariant)
+                    }
+                  }
+                  .width('100%')
                 }
                 .width('100%')
                 .padding(16)
@@ -757,7 +1132,37 @@ export struct ExternalResourcesPage {
   @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
   onBack: () => void = (): void => {};
 
+  @State isRefreshingResources: boolean = false;
+  @State resourceFeedback: string = '';
   private store: AppStateStore = AppStateStore.getInstance();
+
+  aboutToAppear(): void {
+    this.refreshResources();
+  }
+
+  private async refreshResources(): Promise<void> {
+    if (this.isRefreshingResources) {
+      return;
+    }
+    this.isRefreshingResources = true;
+    try {
+      await this.store.refreshExternalResourcesAsync();
+    } finally {
+      this.isRefreshingResources = false;
+    }
+  }
+
+  private async updateResource(item: ExternalResourceItem): Promise<void> {
+    this.resourceFeedback = '';
+    const err: string = await this.store.updateExternalResourceAsync(item.id);
+    const msg: string = err.length === 0
+      ? (this.store.localeLang === 'en_US' ? `Updated ${item.name}` : `已更新 ${item.name}`)
+      : err;
+    this.resourceFeedback = msg;
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: msg, duration: 2200 });
+    } catch (_err) {}
+  }
 
   private getResourcesList(): ExternalResourceItem[] {
     const _tick: number = this.revisionTick;
@@ -782,6 +1187,26 @@ export struct ExternalResourcesPage {
         .fontWeight(FontWeight.Bold)
         .fontColor(this.palette.onSurface)
         .layoutWeight(1)
+
+      Row({ space: 5 }) {
+        SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+          .fontSize(13)
+          .fontColor([this.palette.primary])
+        Text(this.isRefreshingResources
+          ? (this.store.localeLang === 'en_US' ? 'Scanning…' : '刷新中…')
+          : (this.store.localeLang === 'en_US' ? 'Refresh' : '刷新'))
+          .fontSize(12)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette.primary)
+      }
+      .height(34)
+      .padding({ left: 11, right: 11 })
+      .borderRadius(17)
+      .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.store.liquidGlass, true))
+      .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.store.liquidGlass, true))
+      .onClick((): void => {
+        this.refreshResources();
+      })
     }
     .width('100%')
     .padding({ left: 18, right: 18 })
@@ -804,11 +1229,24 @@ export struct ExternalResourcesPage {
               (resItem: ExternalResourceItem) => {
                 Row({ space: 12 }) {
                   Column({ space: 4 }) {
-                    Text(resItem.name)
-                      .fontSize(15)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(this.palette.onSurface)
-                    Text(`${resItem.entriesCount} entries · ${resItem.sizeText} · ${resItem.updatedAtText}`)
+                    Row({ space: 6 }) {
+                      Text(resItem.name)
+                        .fontSize(15)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor(this.palette.onSurface)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      Text(resItem.behaviorText || resItem.category)
+                        .fontSize(10)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor(this.palette.primary)
+                        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                        .backgroundColor(this.palette.primarySoft)
+                        .borderRadius(6)
+                    }
+                    Text(resItem.category === 'GeoData'
+                      ? `${resItem.sizeText} · ${resItem.updatedAtText}`
+                      : `${resItem.entriesCount} entries · ${resItem.sizeText} · ${resItem.updatedAtText}`)
                       .fontSize(12)
                       .fontColor(this.palette.onSurfaceVariant)
                   }
@@ -819,13 +1257,16 @@ export struct ExternalResourcesPage {
                     SymbolGlyph($r('sys.symbol.arrow_clockwise'))
                       .fontSize(14)
                       .fontColor([this.palette.primary])
+                      .rotate({ angle: resItem.isUpdating ? 360 : 0 })
+                      .animation({ duration: 600, curve: Curve.EaseInOut })
                   }
                   .width(34)
                   .height(34)
                   .padding(0)
                   .backgroundColor(this.palette.primarySoft)
+                  .enabled(!resItem.isUpdating)
                   .onClick((): void => {
-                    this.store.updateExternalResource(resItem.id);
+                    this.updateResource(resItem);
                   })
                 }
                 .width('100%')
@@ -834,8 +1275,15 @@ export struct ExternalResourcesPage {
                 .borderRadius(24)
                 .alignItems(VerticalAlign.Center)
               },
-              (resItem: ExternalResourceItem): string => `res_${resItem.id}`
+              (resItem: ExternalResourceItem): string => `res_${resItem.id}_${resItem.isUpdating}_${resItem.updatedAtText}`
             )
+            if (this.resourceFeedback.length > 0) {
+              Text(this.resourceFeedback)
+                .fontSize(12)
+                .fontColor(this.palette.onSurfaceVariant)
+                .width('100%')
+                .padding({ left: 6, right: 6, top: 4 })
+            }
           }
           .width('100%')
           .constraintSize({ maxWidth: ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
@@ -897,7 +1345,7 @@ export struct ExternalResourcesPage {
 @Component
 export struct LogsMonitorPage {
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
-  @Prop revisionTick: number = 0;
+  @Prop @Watch('refreshLogsSource') revisionTick: number = 0;
   @Prop showBackButton: boolean = true;
   @StorageProp('lexiTopInset') titleTopInset: number = 0;
   @StorageProp('lexiBottomInset') bottomInset: number = 0;
@@ -905,9 +1353,101 @@ export struct LogsMonitorPage {
   @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
   onBack: () => void = (): void => {};
 
-  @State searchKeyword: string = '';
-  @State selectedLogLevel: string = 'ALL';
+  @State @Watch('refreshLogsSource') searchKeyword: string = '';
+  @State @Watch('refreshLogsSource') selectedLogLevel: string = 'ALL';
+  @State showExportPanel: boolean = false;
+  @State isExportingDiag: boolean = false;
+  @State diagFeedback: string = '';
+  @State logsCount: number = 0;
+  private logsSource: LexiLazyDataSource<CoreLogRecordItem> = new LexiLazyDataSource<CoreLogRecordItem>();
   private store: AppStateStore = AppStateStore.getInstance();
+
+  aboutToAppear(): void {
+    this.refreshLogsSource();
+  }
+
+  private refreshLogsSource(): void {
+    const items: CoreLogRecordItem[] = this.getLogsList();
+    this.logsCount = items.length;
+    const sig: string = `${this.revisionTick}|${this.searchKeyword}|${this.selectedLogLevel}|${items.length}|${items.length > 0 ? items[0].id : ''}`;
+    this.logsSource.replaceAll(items, sig);
+  }
+
+  private async resolveAppVersionLabel(): Promise<string> {
+    try {
+      const info: bundleManager.BundleInfo = await bundleManager.getBundleInfoForSelf(
+        bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT
+      );
+      return `${info.versionName} (${info.versionCode})`;
+    } catch (_err) {
+      return '1.3.0';
+    }
+  }
+
+  private async copyDiagnosticBundle(): Promise<void> {
+    if (this.isExportingDiag) {
+      return;
+    }
+    this.isExportingDiag = true;
+    this.diagFeedback = '';
+    try {
+      const ver: string = await this.resolveAppVersionLabel();
+      const report: string = this.store.buildDiagnosticReportText(ver);
+      await pasteboard.getSystemPasteboard().setData(
+        pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, report)
+      );
+      const msg: string = this.store.localeLang === 'en_US'
+        ? `Copied sanitized diagnostics (${report.length} chars)`
+        : `已复制脱敏诊断报告（${report.length} 字符）`;
+      this.diagFeedback = msg;
+      try {
+        this.getUIContext().getPromptAction().showToast({ message: msg, duration: 2000 });
+      } catch (_toastErr) {}
+    } catch (err) {
+      this.diagFeedback = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.isExportingDiag = false;
+    }
+  }
+
+  private async saveDiagnosticFile(): Promise<void> {
+    if (this.isExportingDiag) {
+      return;
+    }
+    this.isExportingDiag = true;
+    this.diagFeedback = '';
+    try {
+      const ver: string = await this.resolveAppVersionLabel();
+      const report: string = this.store.buildDiagnosticReportText(ver);
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const docPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(ctx);
+      const stamp: string = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const uris: string[] = await docPicker.save({
+        newFileNames: [`yueying-diagnostics-${stamp}.txt`],
+        fileSuffixChoices: ['文本文件|.txt']
+      });
+      if (uris.length === 0) {
+        return;
+      }
+      const outFile: fs.File = await fs.open(uris[0], fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+      try {
+        await fs.write(outFile.fd, report);
+      } finally {
+        await fs.close(outFile);
+      }
+      const msg: string = this.store.localeLang === 'en_US'
+        ? 'Sanitized diagnostic report saved'
+        : '脱敏诊断报告已保存';
+      this.diagFeedback = msg;
+      try {
+        this.getUIContext().getPromptAction().showToast({ message: msg, duration: 2000 });
+      } catch (_toastErr) {}
+    } catch (err) {
+      this.diagFeedback = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.isExportingDiag = false;
+    }
+  }
 
   private getLogsList(): CoreLogRecordItem[] {
     const _tick: number = this.revisionTick;
@@ -935,14 +1475,32 @@ export struct LogsMonitorPage {
         .fontColor(this.palette.onSurface)
         .layoutWeight(1)
 
+      Row({ space: 5 }) {
+        SymbolGlyph($r('sys.symbol.doc_plaintext'))
+          .fontSize(13)
+          .fontColor([this.palette.primary])
+        Text(this.store.localeLang === 'en_US' ? 'Diagnostics' : '导出诊断')
+          .fontSize(12)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette.primary)
+      }
+      .height(34)
+      .padding({ left: 11, right: 11 })
+      .borderRadius(17)
+      .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.store.liquidGlass, this.showExportPanel))
+      .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.store.liquidGlass, this.showExportPanel))
+      .onClick((): void => {
+        this.showExportPanel = !this.showExportPanel;
+      })
+
       Text(`${this.getLogsList().length}`)
         .fontSize(12)
         .fontWeight(FontWeight.Bold)
         .fontColor(this.palette.primary)
         .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+        .borderRadius(14)
         .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.store.liquidGlass, true))
         .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.store.liquidGlass, true))
-        .borderRadius(14)
     }
     .width('100%')
     .padding({ left: 18, right: 18 })
@@ -966,6 +1524,46 @@ export struct LogsMonitorPage {
   @Builder
   pageBody() {
     Column({ space: 10 }) {
+      if (this.showExportPanel) {
+        Column({ space: 10 }) {
+          Text(this.store.localeLang === 'en_US'
+            ? 'Export Sanitized Diagnostic Bundle'
+            : '一键导出脱敏诊断包')
+            .fontSize(14)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette.onSurface)
+          Text(this.store.localeLang === 'en_US'
+            ? 'Includes UI/VPN runtime journals, TUN/DNS/KeepAlive summary, and recent logs. URLs, passwords, tokens, and proxy URIs are automatically redacted.'
+            : '汇总 UI/VPN 进程日志、保活状态及 TUN/DNS 策略摘要；订阅地址、密码、Token、分享链接及 Bearer 凭据已自动脱敏。')
+            .fontSize(12)
+            .fontColor(this.palette.onSurfaceVariant)
+          Row({ space: 8 }) {
+            Button(this.store.localeLang === 'en_US' ? 'Copy Report' : '复制诊断报告')
+              .layoutWeight(1).height(38).fontSize(12).fontWeight(FontWeight.Bold)
+              .fontColor(this.palette.onPrimary).backgroundColor(this.palette.primary)
+              .enabled(!this.isExportingDiag)
+              .onClick((): void => { this.copyDiagnosticBundle(); })
+            Button(this.store.localeLang === 'en_US' ? 'Save .txt' : '保存 .txt 文件')
+              .layoutWeight(1).height(38).fontSize(12).fontWeight(FontWeight.Bold)
+              .fontColor(this.palette.onSurface).backgroundColor(this.palette.block)
+              .enabled(!this.isExportingDiag)
+              .onClick((): void => { this.saveDiagnosticFile(); })
+          }
+          .width('100%')
+          if (this.diagFeedback.length > 0) {
+            Text(this.diagFeedback)
+              .fontSize(12)
+              .fontColor(this.palette.primary)
+          }
+        }
+        .alignItems(HorizontalAlign.Start)
+        .width('92%')
+        .constraintSize({ maxWidth: ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
+        .padding(14)
+        .backgroundColor(this.palette.card)
+        .borderRadius(20)
+      }
+
       MonitorSearchRow({
         palette: this.palette,
         keyword: this.searchKeyword,
@@ -989,17 +1587,17 @@ export struct LogsMonitorPage {
       .scrollBar(BarState.Off)
       .width('100%')
 
-      if (this.getLogsList().length === 0) {
+      if (this.logsCount === 0) {
         MonitorEmptyView({
           palette: this.palette,
           labelText: this.store.localeLang === 'en_US' ? 'No logs' : '暂无日志'
         })
       } else {
-        Scroll() {
-          Column({ space: 8 }) {
-            ForEach(
-              this.getLogsList(),
-              (logItem: CoreLogRecordItem) => {
+        List({ space: 8 }) {
+          LazyForEach(
+            this.logsSource,
+            (logItem: CoreLogRecordItem) => {
+              ListItem() {
                 Column({ space: 6 }) {
                   Row({ space: 8 }) {
                     Text(logItem.timeText)
@@ -1029,21 +1627,354 @@ export struct LogsMonitorPage {
                 .backgroundColor(this.palette.card)
                 .borderRadius(20)
                 .alignItems(HorizontalAlign.Start)
-              },
-              (logItem: CoreLogRecordItem): string => `log_${logItem.id}`
-            )
-          }
-          .width('100%')
-          .constraintSize({ maxWidth: ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
-          .padding({
-            left: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-            right: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-            bottom: ResponsiveLayout.secondaryBottomPadding(this.bottomInset)
-          })
+              }
+            },
+            (logItem: CoreLogRecordItem): string => `log_${logItem.id}`
+          )
         }
+        .cachedCount(8)
         .layoutWeight(1)
         .width('100%')
-        .align(Alignment.Top)
+        .constraintSize({ maxWidth: ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
+        .padding({
+          left: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+          right: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+          bottom: ResponsiveLayout.secondaryBottomPadding(this.bottomInset)
+        })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ top: 6 })
+  }
+
+  @Builder
+  materialTitle() {
+    ImmersiveTitleHeader({
+      palette: this.palette,
+      immersiveEnabled: this.store.liquidGlass,
+      header: (): void => { this.pageHeader(); }
+    })
+  }
+
+  build() {
+    NavDestination() {
+      WithTheme({ theme: ImmersiveTitleStyle.titleTheme(this.palette) }) {
+        Column() {
+          this.pageBody()
+        }
+        .width('100%')
+        .height('100%')
+        .padding({ top: 64 + this.titleTopInset })
+      }
+    }
+    .mode(NavDestinationMode.STANDARD)
+    .hideBackButton(true)
+    .hideToolBar(true)
+    .systemTransition(this.reduceMotion ? NavigationSystemTransitionType.NONE : NavigationSystemTransitionType.DEFAULT)
+    .title(
+      { builder: (): void => { this.materialTitle(); }, height: 64 + this.titleTopInset },
+      ImmersiveTitleStyle.titleBarOptions(this.store.liquidGlass, false)
+    )
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.palette.page)
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+    .onBackPressed((): boolean => {
+      this.onBack();
+      return true;
+    })
+  }
+}
+
+@Component
+export struct RulesMonitorPage {
+  @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
+  @Prop @Watch('refreshRulesSource') revisionTick: number = 0;
+  @Prop showBackButton: boolean = true;
+  @StorageProp('lexiTopInset') titleTopInset: number = 0;
+  @StorageProp('lexiBottomInset') bottomInset: number = 0;
+  @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
+  @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
+  onBack: () => void = (): void => {};
+
+  @State @Watch('refreshRulesSource') searchKeyword: string = '';
+  @State testDomainInput: string = 'google.com';
+  @State matchResult: LexiRuleMatchResult | null = null;
+  @State isRefreshingRules: boolean = false;
+  @State rulesCount: number = 0;
+  private rulesSource: LexiLazyDataSource<LexiRuleEntry> = new LexiLazyDataSource<LexiRuleEntry>();
+  private store: AppStateStore = AppStateStore.getInstance();
+
+  aboutToAppear(): void {
+    this.refreshRulesSource();
+    this.refreshRules();
+  }
+
+  private refreshRulesSource(): void {
+    const items: LexiRuleEntry[] = this.getFilteredRules();
+    this.rulesCount = items.length;
+    const sig: string = `${this.revisionTick}|${this.searchKeyword}|${items.length}`;
+    this.rulesSource.replaceAll(items, sig);
+  }
+
+  private async refreshRules(): Promise<void> {
+    if (this.isRefreshingRules) {
+      return;
+    }
+    this.isRefreshingRules = true;
+    try {
+      await this.store.refreshRulesAsync();
+      this.refreshRulesSource();
+    } finally {
+      this.isRefreshingRules = false;
+    }
+  }
+
+  private getFilteredRules(): LexiRuleEntry[] {
+    const _tick: number = this.revisionTick;
+    const all: LexiRuleEntry[] = _tick >= 0 ? this.store.getEffectiveRules() : [];
+    const kw: string = this.searchKeyword.trim().toLowerCase();
+    if (kw.length === 0) {
+      return all.slice(0, 2000);
+    }
+    const out: LexiRuleEntry[] = [];
+    for (let i: number = 0; i < all.length && out.length < 2000; i++) {
+      const r: LexiRuleEntry = all[i];
+      if (r.ruleType.toLowerCase().includes(kw) ||
+        r.payload.toLowerCase().includes(kw) ||
+        r.targetProxy.toLowerCase().includes(kw)) {
+        out.push(r);
+      }
+    }
+    return out;
+  }
+
+  private runMatchTest(): void {
+    this.matchResult = this.store.testRuleMatch(this.testDomainInput);
+  }
+
+  private sourceLabel(source: 'override' | 'profile' | 'live'): string {
+    const isEn: boolean = this.store.localeLang === 'en_US';
+    if (source === 'override') { return isEn ? 'Override' : '覆写'; }
+    if (source === 'live') { return isEn ? 'Live' : '实时'; }
+    return isEn ? 'Profile' : '配置';
+  }
+
+  @Builder
+  pageHeader() {
+    Row({ space: 10 }) {
+      if (this.showBackButton) {
+        ImmersiveBackButton({
+          palette: this.palette,
+          immersiveEnabled: this.store.liquidGlass,
+          onBack: (): void => {
+            this.onBack();
+          }
+        })
+      }
+
+      Text(this.store.localeLang === 'en_US' ? 'Rules' : '规则总览')
+        .fontSize(24)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.palette.onSurface)
+        .layoutWeight(1)
+
+      Row({ space: 5 }) {
+        SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+          .fontSize(13)
+          .fontColor([this.palette.primary])
+        Text(`${this.store.getEffectiveRules().length}`)
+          .fontSize(12)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette.primary)
+      }
+      .height(34)
+      .padding({ left: 11, right: 11 })
+      .borderRadius(17)
+      .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.store.liquidGlass, true))
+      .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.store.liquidGlass, true))
+      .onClick((): void => {
+        this.refreshRules();
+      })
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18 })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  sampleTestChip(sample: string) {
+    Text(sample)
+      .fontSize(11)
+      .fontColor(this.palette.onSurfaceVariant)
+      .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+      .backgroundColor(this.palette.block)
+      .borderRadius(10)
+      .onClick((): void => {
+        this.testDomainInput = sample;
+        this.runMatchTest();
+      })
+  }
+
+  @Builder
+  pageBody() {
+    Column({ space: 10 }) {
+      Column({ space: 10 }) {
+        Text(this.store.localeLang === 'en_US' ? 'Rule Match Simulator' : '域名 / IP 规则匹配测试')
+          .fontSize(14)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette.onSurface)
+          .width('100%')
+
+        Row({ space: 8 }) {
+          TextInput({
+            placeholder: this.store.localeLang === 'en_US' ? 'Domain or IP, e.g. google.com' : '输入域名或 IP，如 google.com',
+            text: this.testDomainInput
+          })
+            .layoutWeight(1)
+            .height(40)
+            .fontSize(13)
+            .fontColor(this.palette.onSurface)
+            .placeholderColor(this.palette.onSurfaceVariant)
+            .backgroundColor(this.palette.block)
+            .borderRadius(14)
+            .onChange((val: string): void => {
+              this.testDomainInput = val;
+            })
+            .onSubmit((): void => {
+              this.runMatchTest();
+            })
+
+          Button(this.store.localeLang === 'en_US' ? 'Test' : '匹配')
+            .height(40)
+            .fontSize(13)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette.onPrimary)
+            .backgroundColor(this.palette.primary)
+            .borderRadius(14)
+            .enabled(this.testDomainInput.trim().length > 0)
+            .onClick((): void => {
+              this.runMatchTest();
+            })
+        }
+        .width('100%')
+
+        Row({ space: 6 }) {
+          this.sampleTestChip('google.com')
+          this.sampleTestChip('baidu.com')
+          this.sampleTestChip('github.com')
+          this.sampleTestChip('192.168.1.1')
+        }
+        .width('100%')
+
+        if (this.matchResult !== null) {
+          Column({ space: 4 }) {
+            if (this.matchResult.matched && this.matchResult.rule !== null) {
+              Text(`#${this.matchResult.rule.index + 1} · ${this.matchResult.rule.ruleType}${this.matchResult.rule.payload.length > 0 ? ',' + this.matchResult.rule.payload : ''} → ${this.matchResult.rule.targetProxy}`)
+                .fontSize(13)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.palette.primary)
+            }
+            if (this.matchResult.note.length > 0) {
+              Text(this.matchResult.note)
+                .fontSize(11)
+                .fontColor(this.palette.onSurfaceVariant)
+            }
+          }
+          .alignItems(HorizontalAlign.Start)
+          .width('100%')
+          .padding(10)
+          .backgroundColor(this.palette.block)
+          .borderRadius(12)
+        }
+      }
+      .width('92%')
+      .constraintSize({ maxWidth: ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
+      .padding(14)
+      .backgroundColor(this.palette.card)
+      .borderRadius(20)
+
+      MonitorSearchRow({
+        palette: this.palette,
+        keyword: this.searchKeyword,
+        placeholderText: this.store.localeLang === 'en_US' ? 'Search rule type, payload, target...' : '搜索规则类型、内容或出站策略...',
+        onKeywordChange: (val: string): void => {
+          this.searchKeyword = val;
+        }
+      })
+
+      if (this.rulesCount === 0) {
+        MonitorEmptyView({
+          palette: this.palette,
+          labelText: this.store.localeLang === 'en_US' ? 'No rules in active profile' : '当前配置暂无分流规则'
+        })
+      } else {
+        List({ space: 8 }) {
+          LazyForEach(
+            this.rulesSource,
+            (rule: LexiRuleEntry) => {
+              ListItem() {
+                Column({ space: 6 }) {
+                  Row({ space: 6 }) {
+                    Text(`#${rule.index + 1}`)
+                      .fontSize(11)
+                      .fontColor(this.palette.onSurfaceVariant)
+                    Text(rule.ruleType)
+                      .fontSize(11)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(this.palette.primary)
+                      .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                      .backgroundColor(this.palette.primarySoft)
+                      .borderRadius(6)
+                    Text(this.sourceLabel(rule.source))
+                      .fontSize(10)
+                      .fontColor(this.palette.onSurfaceVariant)
+                      .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                      .backgroundColor(this.palette.block)
+                      .borderRadius(6)
+                    Blank()
+                    if (rule.hitCount > 0) {
+                      Text(`${rule.hitCount} hits`)
+                        .fontSize(10)
+                        .fontColor(this.palette.onSurfaceVariant)
+                    }
+                    Text(`→ ${rule.targetProxy}`)
+                      .fontSize(12)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(rule.targetProxy === 'DIRECT'
+                        ? this.palette.ok
+                        : (rule.targetProxy === 'REJECT' ? this.palette.error : this.palette.primary))
+                  }
+                  .width('100%')
+
+                  if (rule.payload.length > 0) {
+                    Text(rule.payload)
+                      .fontSize(13)
+                      .fontColor(this.palette.onSurface)
+                      .width('100%')
+                      .copyOption(CopyOptions.LocalDevice)
+                  }
+                }
+                .width('100%')
+                .padding(14)
+                .backgroundColor(this.palette.card)
+                .borderRadius(18)
+                .opacity(rule.disabled ? 0.5 : 1)
+              }
+            },
+            (rule: LexiRuleEntry): string => `rule_${rule.source}_${rule.index}_${rule.ruleType}_${rule.payload}_${rule.targetProxy}_${rule.hitCount}`
+          )
+        }
+        .cachedCount(10)
+        .layoutWeight(1)
+        .width('100%')
+        .constraintSize({ maxWidth: ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
+        .padding({
+          left: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+          right: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+          bottom: ResponsiveLayout.secondaryBottomPadding(this.bottomInset)
+        })
       }
     }
     .width('100%')

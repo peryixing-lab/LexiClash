@@ -1,6 +1,32 @@
 import { hiAppEvent, hilog } from '@kit.PerformanceAnalysisKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 
+export interface LexiDiagnosticSummary {
+  generatedAt: string;
+  appVersion: string;
+  running: boolean;
+  vpnEnabled: boolean;
+  outboundMode: string;
+  activeProfileLabel: string;
+  profilesCount: number;
+  activeNodeName: string;
+  proxyChainActive: boolean;
+  tunStack: string;
+  tunMtu: number;
+  ipv6Enabled: boolean;
+  blockStun: boolean;
+  dnsEnhancedMode: string;
+  appAccessSummary: string;
+  keepAliveStatus: string;
+  keepAliveError: string;
+  vpnRuntimeStatus: string;
+  vpnRuntimeStage: string;
+  vpnRuntimeError: string;
+  vpnHeartbeatAgeMs: number;
+  overrideRulesCount: number;
+  recentLogs: string[];
+}
+
 interface LexiExitDetailInfo {
   pid?: string | number;
   process_name?: string;
@@ -31,9 +57,16 @@ export class RuntimeDiagnostics {
     RuntimeDiagnostics.vpnProcessDiedHandler = handler;
   }
 
+  static sanitizeText(raw: string): string {
+    return raw
+      .replace(/https?:\/\/[^\s"'<>]+/gi, '[URL]')
+      .replace(/\b(ss|ssr|vmess|vless|trojan|hy2|hysteria2|tuic|wireguard|anytls):\/\/[^\s"'<>]+/gi, '$1://[redacted]')
+      .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [redacted]')
+      .replace(/(secret|password|token|uuid|authorization)\s*[:=]\s*[^\s,}"']+/gi, '$1=[redacted]');
+  }
+
   static record(message: string): void {
-    const safe: string = message.replace(/https?:\/\/[^\s"']+/g, '[URL]')
-      .replace(/(secret|password|token|uuid)\s*[:=]\s*[^\s,}]+/gi, '$1=[redacted]');
+    const safe: string = RuntimeDiagnostics.sanitizeText(message);
     const entry: string = safe.substring(0, 3500);
     hilog.info(0xF1C1, 'YueyingDiag', '%{public}s', entry);
     if (RuntimeDiagnostics.journalPath.length === 0) { return; }
@@ -46,6 +79,56 @@ export class RuntimeDiagnostics {
     } catch (_writeErr) {
       // Diagnostics must never interrupt the VPN's lifecycle.
     }
+  }
+
+  static readRecentJournal(kind: 'ui' | 'vpn', maxLines: number = 80, filesDirOverride: string = ''): string[] {
+    const baseDir: string = filesDirOverride.length > 0 ? filesDirOverride : RuntimeDiagnostics.filesDir;
+    if (baseDir.length === 0) {
+      return [];
+    }
+    try {
+      const raw: string = fs.readTextSync(`${baseDir}/runtime-${kind}.log`);
+      const lines: string[] = raw.split('\n').filter((line: string): boolean => line.trim().length > 0);
+      const limit: number = Math.max(1, maxLines);
+      return lines.slice(-limit).map((line: string): string => RuntimeDiagnostics.sanitizeText(line));
+    } catch (_readErr) {
+      return [];
+    }
+  }
+
+  static buildDiagnosticBundle(summary: LexiDiagnosticSummary, filesDirOverride: string = ''): string {
+    const uiJournal: string[] = RuntimeDiagnostics.readRecentJournal('ui', 60, filesDirOverride);
+    const vpnJournal: string[] = RuntimeDiagnostics.readRecentJournal('vpn', 60, filesDirOverride);
+    const sections: string[] = [
+      '# Yueying Sanitized Diagnostic Report',
+      `Generated: ${summary.generatedAt}`,
+      `Version: ${summary.appVersion || 'unknown'}`,
+      '',
+      '## Runtime Summary',
+      `- Connected: ${summary.running} (vpnEnabled=${summary.vpnEnabled})`,
+      `- Outbound Mode: ${summary.outboundMode}`,
+      `- Profiles: ${summary.profilesCount} (active=${RuntimeDiagnostics.sanitizeText(summary.activeProfileLabel || 'none')})`,
+      `- Active Exit Node: ${RuntimeDiagnostics.sanitizeText(summary.activeNodeName || 'none')}`,
+      `- Proxy Chain Active: ${summary.proxyChainActive}`,
+      `- TUN: stack=${summary.tunStack}, mtu=${summary.tunMtu}`,
+      `- Privacy: ipv6=${summary.ipv6Enabled}, blockStun=${summary.blockStun}, dnsMode=${summary.dnsEnhancedMode}`,
+      `- App Routing: ${summary.appAccessSummary}`,
+      `- Override Rules: ${summary.overrideRulesCount}`,
+      `- KeepAlive: status=${summary.keepAliveStatus || 'idle'}${summary.keepAliveError ? `, error=${RuntimeDiagnostics.sanitizeText(summary.keepAliveError)}` : ''}`,
+      `- VPN Extension: status=${summary.vpnRuntimeStatus}, stage=${summary.vpnRuntimeStage || 'none'}, heartbeatAgeMs=${summary.vpnHeartbeatAgeMs}${summary.vpnRuntimeError ? `, error=${RuntimeDiagnostics.sanitizeText(summary.vpnRuntimeError)}` : ''}`,
+      '',
+      `## Recent App Logs (${summary.recentLogs.length})`,
+      summary.recentLogs.length > 0
+        ? summary.recentLogs.map((line: string): string => RuntimeDiagnostics.sanitizeText(line)).join('\n')
+        : '(none)',
+      '',
+      `## UI Process Journal (${uiJournal.length} lines)`,
+      uiJournal.length > 0 ? uiJournal.join('\n') : '(empty)',
+      '',
+      `## VPN Extension Journal (${vpnJournal.length} lines)`,
+      vpnJournal.length > 0 ? vpnJournal.join('\n') : '(empty)'
+    ];
+    return sections.join('\n');
   }
 
   static replayRecent(): void {

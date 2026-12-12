@@ -1,0 +1,46 @@
+{
+  "forms": [
+    {
+      "name": "yueying_compact",
+      "displayName": "$string:widget_compact_name",
+      "description": "$string:widget_compact_desc",
+      "src": "./ets/widget/pages/YueyingCompactCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "colorMode": "auto",
+      "isDynamic": true,
+      "isDefault": true,
+      "updateEnabled": true,
+      "scheduledUpdateTime": "10:30",
+      "updateDuration": 1,
+      "defaultDimension": "2*2",
+      "supportDimensions": [
+        "2*2"
+      ]
+    },
+    {
+      "name": "yueying_wide",
+      "displayName": "$string:widget_wide_name",
+      "description": "$string:widget_wide_desc",
+      "src": "./ets/widget/pages/YueyingWideCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "colorMode": "auto",
+      "isDynamic": true,
+      "isDefault": false,
+      "updateEnabled": true,
+      "scheduledUpdateTime": "10:30",
+      "updateDuration": 1,
+      "defaultDimension": "2*4",
+      "supportDimensions": [
+        "2*4"
+      ]
+    }
+  ]
+}

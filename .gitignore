@@ -1,6 +1,7 @@
 # Dependencies, local tools and IDE caches
 node_modules/
 oh_modules/
+.cache/
 .idea/
 .vscode/
 .hvigor/
@@ -12,6 +13,7 @@ oh_modules/
 .codex/
 .aws/
 /local.properties
+/macOS/
 
 # Build products and generated native interfaces
 build/
@@ -30,6 +32,7 @@ coverage/
 /releases/
 
 # Personal signing material and secrets
+.sign/
 /build-profile.local.json5
 /build-profile.*.local.json5
 *.p12

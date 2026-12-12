@@ -1,4 +1,8 @@
+import { bundleManager, common } from '@kit.AbilityKit';
+import { util } from '@kit.ArkTS';
+import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { ImmersiveTitleStyle } from '../common/ImmersiveTitleStyle';
+import { BackupSyncService } from '../core/BackupSyncService';
 // ToolsComponents.ets — Mobile FlClash Tools & Settings View with ImmersivePage
 
 import { ImmersiveNavDestination, ImmersiveTitlePage } from './ImmersiveTitlePage';
@@ -11,7 +15,8 @@ import {
   DnsQueriesMonitorPage,
   ExternalResourcesPage,
   LogsMonitorPage,
-  RequestsMonitorPage
+  RequestsMonitorPage,
+  RulesMonitorPage
 } from './MonitorComponents';
 import { FlClashColorPalette, I18n, SeedPresetItem, ThemeManager } from '../common/ThemeManager';
 import { CoreController } from '../core/CoreController';
@@ -27,6 +32,7 @@ export type ToolsSubPageKind =
   'main'
     | 'requests'
     | 'dns'
+    | 'rules'
     | 'resources'
     | 'logs'
     | 'video'
@@ -160,10 +166,186 @@ export struct ToolsMainView {
   @State webdavUrlInput: string = '';
   @State webdavUserInput: string = '';
   @State webdavPassInput: string = '';
+  @State webdavDirInput: string = 'Yueying';
+  @State webdavUseProxyToggle: boolean = false;
+  @State backupPassphraseInput: string = '';
+  @State backupBusy: boolean = false;
+  @State backupStatusMsg: string = '';
+  @State selectedWebdavFile: string = '';
+  @State appVersionLabel: string = 'v1.3.0';
 
   private toolsNavStack: NavPathStack = new NavPathStack();
   private store: AppStateStore = AppStateStore.getInstance();
   private core: CoreController = CoreController.getInstance();
+
+  private showBackupFeedback(message: string): void {
+    this.backupStatusMsg = message;
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: message, duration: 2400 });
+    } catch (_err) {}
+  }
+
+  private commitWebdavInputs(): void {
+    this.store.saveWebdavSettings(
+      this.webdavUrlInput,
+      this.webdavUserInput,
+      this.webdavPassInput,
+      this.webdavDirInput,
+      this.webdavUseProxyToggle
+    );
+  }
+
+  private async exportLocalBackupAsync(): Promise<void> {
+    if (this.backupBusy) { return; }
+    const isEn: boolean = this.selectedLocaleLang === 'en_US';
+    this.backupBusy = true;
+    try {
+      const hostCtx: common.Context | undefined = this.getUIContext().getHostContext();
+      if (hostCtx === undefined) {
+        this.showBackupFeedback(isEn ? 'Unable to access file picker' : '无法获取文件选择器上下文');
+        return;
+      }
+      const pass: string = this.backupPassphraseInput.trim();
+      const content: string = await this.store.exportBackupContentAsync(pass, this.appVersionLabel.replace(/^v/, ''));
+      const docPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(hostCtx);
+      const saveOpts: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
+      saveOpts.newFileNames = [BackupSyncService.buildBackupFileName(pass.length > 0)];
+      saveOpts.fileSuffixChoices = pass.length > 0
+        ? ['Yueying Encrypted Backup|.yybackup', 'JSON|.json']
+        : ['Yueying Backup JSON|.json', 'Yueying Backup|.yybackup'];
+      const uris: Array<string> = await docPicker.save(saveOpts);
+      if (!uris || uris.length === 0) {
+        return;
+      }
+      const outFile: fs.File = await fs.open(uris[0], fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      try {
+        fs.writeSync(outFile.fd, content);
+      } finally {
+        await fs.close(outFile);
+      }
+      this.showBackupFeedback(isEn
+        ? `Exported ${pass.length > 0 ? 'encrypted ' : ''}backup (${content.length} chars)`
+        : `已导出${pass.length > 0 ? '加密' : '明文'}本地备份（${content.length} 字符）`);
+    } catch (err) {
+      const code: number = Number((err as Record<string, Object>)?.['code'] ?? 0);
+      if (code === 13900001) { return; }
+      this.showBackupFeedback(err instanceof Error ? err.message : String(err));
+    } finally {
+      this.backupBusy = false;
+    }
+  }
+
+  private async importLocalBackupAsync(): Promise<void> {
+    if (this.backupBusy) { return; }
+    const isEn: boolean = this.selectedLocaleLang === 'en_US';
+    this.backupBusy = true;
+    try {
+      const hostCtx: common.Context | undefined = this.getUIContext().getHostContext();
+      if (hostCtx === undefined) {
+        this.showBackupFeedback(isEn ? 'Unable to access file picker' : '无法获取文件选择器上下文');
+        return;
+      }
+      const docPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(hostCtx);
+      const selectOpts: picker.DocumentSelectOptions = new picker.DocumentSelectOptions();
+      selectOpts.maxSelectNumber = 1;
+      selectOpts.fileSuffixFilters = ['Yueying Backup (.yybackup, .json)|.yybackup,.json'];
+      const uris: Array<string> = await docPicker.select(selectOpts);
+      if (!uris || uris.length === 0) {
+        return;
+      }
+      const file: fs.File = await fs.open(uris[0], fs.OpenMode.READ_ONLY);
+      let rawText: string = '';
+      try {
+        const st: fs.Stat = fs.statSync(file.fd);
+        const len: number = Math.min(Number(st.size ?? 0), 8 * 1024 * 1024);
+        if (len > 0) {
+          const buf: ArrayBuffer = new ArrayBuffer(len);
+          const readBytes: number = fs.readSync(file.fd, buf);
+          rawText = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf, 0, readBytes));
+        }
+      } finally {
+        await fs.close(file);
+      }
+      const err: string = await this.store.restoreBackupContentAsync(rawText, this.backupPassphraseInput);
+      if (err.length === 0) {
+        this.showBackupFeedback(isEn ? 'Restored backup successfully' : '已成功从本地备份恢复全部配置');
+      } else {
+        this.showBackupFeedback(err);
+      }
+    } catch (err) {
+      const code: number = Number((err as Record<string, Object>)?.['code'] ?? 0);
+      if (code === 13900001) { return; }
+      this.showBackupFeedback(err instanceof Error ? err.message : String(err));
+    } finally {
+      this.backupBusy = false;
+    }
+  }
+
+  private async testWebdavAsync(): Promise<void> {
+    if (this.backupBusy) { return; }
+    const isEn: boolean = this.selectedLocaleLang === 'en_US';
+    this.commitWebdavInputs();
+    this.backupBusy = true;
+    try {
+      const err: string = await this.store.testWebdavConnectionAsync();
+      this.showBackupFeedback(err.length === 0
+        ? (isEn ? `WebDAV connected (${this.store.webdavBackups.length} backups found)` : `WebDAV 连接成功（发现 ${this.store.webdavBackups.length} 份云端备份）`)
+        : err);
+    } finally {
+      this.backupBusy = false;
+    }
+  }
+
+  private async uploadWebdavAsync(): Promise<void> {
+    if (this.backupBusy) { return; }
+    const isEn: boolean = this.selectedLocaleLang === 'en_US';
+    this.commitWebdavInputs();
+    this.backupBusy = true;
+    try {
+      const err: string = await this.store.uploadBackupToWebdavAsync(
+        this.backupPassphraseInput,
+        this.appVersionLabel.replace(/^v/, '')
+      );
+      this.showBackupFeedback(err.length === 0
+        ? (isEn ? 'Uploaded backup to WebDAV' : '已上传最新配置备份至 WebDAV')
+        : err);
+    } finally {
+      this.backupBusy = false;
+    }
+  }
+
+  private async refreshWebdavListAsync(): Promise<void> {
+    if (this.backupBusy) { return; }
+    const isEn: boolean = this.selectedLocaleLang === 'en_US';
+    this.commitWebdavInputs();
+    this.backupBusy = true;
+    try {
+      const list: string[] = await this.store.listWebdavBackupsAsync();
+      this.showBackupFeedback(isEn
+        ? `Found ${list.length} cloud backup(s)`
+        : `已刷新云端列表：共 ${list.length} 份备份`);
+    } catch (err) {
+      this.showBackupFeedback(err instanceof Error ? err.message : String(err));
+    } finally {
+      this.backupBusy = false;
+    }
+  }
+
+  private async restoreWebdavFileAsync(fileName: string): Promise<void> {
+    if (this.backupBusy) { return; }
+    const isEn: boolean = this.selectedLocaleLang === 'en_US';
+    this.commitWebdavInputs();
+    this.backupBusy = true;
+    this.selectedWebdavFile = fileName;
+    try {
+      const err: string = await this.store.restoreBackupFromWebdavAsync(fileName, this.backupPassphraseInput);
+      this.showBackupFeedback(err.length === 0
+        ? (isEn ? `Restored ${fileName}` : `已从云端备份 ${fileName} 恢复配置`)
+        : err);
+    } finally {
+      this.backupBusy = false;
+    }
+  }
 
   onRevisionChange(): void {
     this.selectedLocaleLang = this.store.localeLang;
@@ -205,6 +387,13 @@ export struct ToolsMainView {
     BackNavigationCoordinator.register('tools', (): boolean => {
       return this.navigateBackSubPage();
     });
+    bundleManager.getBundleInfoForSelf(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT)
+      .then((info: bundleManager.BundleInfo): void => {
+        if (info.versionName && info.versionName.length > 0) {
+          this.appVersionLabel = `v${info.versionName} (${info.versionCode})`;
+        }
+      })
+      .catch((): void => {});
   }
 
   aboutToDisappear(): void {
@@ -248,6 +437,7 @@ export struct ToolsMainView {
       target !== 'main' &&
         target !== 'requests' &&
         target !== 'dns' &&
+        target !== 'rules' &&
         target !== 'resources' &&
         target !== 'logs' &&
         target !== 'video'
@@ -262,6 +452,7 @@ export struct ToolsMainView {
       pageKey === 'main' ||
         pageKey === 'requests' ||
         pageKey === 'dns' ||
+        pageKey === 'rules' ||
         pageKey === 'resources' ||
         pageKey === 'logs' ||
         pageKey === 'video'
@@ -347,6 +538,16 @@ export struct ToolsMainView {
               palette: this.palette,
               onTapAction: (): void => {
                 this.subPage = 'dns';
+              }
+            })
+            Divider().color(this.palette.divider).strokeWidth(0.5).margin({ left: 68, right: 16 })
+            ToolsGroupedRowItem({
+              iconRes: $r('sys.symbol.doc_text'),
+              titleText: this.selectedLocaleLang === 'en_US' ? 'Rules & Matcher' : '规则与匹配测试',
+              subtitleText: this.selectedLocaleLang === 'en_US' ? 'Inspect active rules & test domains' : '查看生效分流规则并测试域名命中',
+              palette: this.palette,
+              onTapAction: (): void => {
+                this.subPage = 'rules';
               }
             })
             Divider().color(this.palette.divider).strokeWidth(0.5).margin({ left: 68, right: 16 })
@@ -439,6 +640,10 @@ export struct ToolsMainView {
                       onTapAction: (): void => {
                         this.webdavUrlInput = this.store.webdavUrl;
                         this.webdavUserInput = this.store.webdavUser;
+                        this.webdavPassInput = this.store.webdavPassword;
+                        this.webdavDirInput = this.store.webdavRemoteDir;
+                        this.webdavUseProxyToggle = this.store.webdavUseProxy;
+                        this.backupStatusMsg = '';
                         this.openSubPage('backup');
                       }
                     })
@@ -796,51 +1001,34 @@ export struct ToolsMainView {
           } else if (this.resolveSettingsKey(pageKey) === 'backup') {
             Scroll() {
               Column({ space: 14 }) {
-                Text('备份与恢复尚未接入。本地配置会自动保存在应用沙箱中。')
-                  .fontSize(13).fontColor(this.palette.onSurfaceVariant)
-                Column({ space: 12 }) {
+                Column({ space: 10 }) {
                   Row({ space: 8 }) {
-                    Text('WebDAV 配置')
-                      .fontSize(16)
+                    Text(this.selectedLocaleLang === 'en_US' ? 'Encryption Passphrase (Optional)' : '备份加密口令（可选）')
+                      .fontSize(15)
                       .fontWeight(FontWeight.Bold)
                       .fontColor(this.palette.onSurface)
                       .layoutWeight(1)
-                    Text('尚未实现')
-                      .fontSize(11)
+                    Text(this.backupPassphraseInput.trim().length > 0 ? 'AES-256-GCM' : (this.selectedLocaleLang === 'en_US' ? 'Plain JSON' : '明文 JSON'))
+                      .fontSize(10)
                       .fontWeight(FontWeight.Bold)
-                      .fontColor(this.store.webdavConnected ? this.palette.onOkContainer : this.palette.onSurfaceVariant)
+                      .fontColor(this.backupPassphraseInput.trim().length > 0 ? this.palette.primary : this.palette.onSurfaceVariant)
                       .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                      .backgroundColor(this.store.webdavConnected ? this.palette.okContainer : this.palette.block)
+                      .backgroundColor(this.backupPassphraseInput.trim().length > 0 ? this.palette.primarySoft : this.palette.block)
                       .borderRadius(10)
                   }
                   .width('100%')
 
-                  TextInput({ text: this.webdavUrlInput, placeholder: '请输入有效的 WebDAV 地址' })
-                    .height(42)
-                    .fontSize(13)
-                    .fontColor(this.palette.onSurface)
-                    .placeholderColor(this.palette.onSurfaceVariant)
-                    .backgroundColor(this.palette.block)
-                    .borderRadius(12)
-                    .onChange((val: string): void => {
-                      this.webdavUrlInput = val;
-                      this.store.webdavUrl = val;
-                      this.store.webdavConnected = false;
-                    })
+                  Text(this.selectedLocaleLang === 'en_US'
+                    ? 'Leave empty for readable JSON; enter a passphrase to encrypt/decrypt backups with PBKDF2-SHA256 + AES-256-GCM. WebDAV passwords are never included in exports.'
+                    : '留空导出明文 JSON；填写口令则使用 PBKDF2-SHA256 + AES-256-GCM 加密导出与解密恢复。导出的快照不包含 WebDAV 登录密码。')
+                    .fontSize(12)
+                    .fontColor(this.palette.onSurfaceVariant)
+                    .lineHeight(18)
 
-                  TextInput({ text: this.webdavUserInput, placeholder: '账号' })
-                    .height(42)
-                    .fontSize(13)
-                    .fontColor(this.palette.onSurface)
-                    .placeholderColor(this.palette.onSurfaceVariant)
-                    .backgroundColor(this.palette.block)
-                    .borderRadius(12)
-                    .onChange((val: string): void => {
-                      this.webdavUserInput = val;
-                      this.store.webdavUser = val;
-                    })
-
-                  TextInput({ text: this.webdavPassInput, placeholder: '密码' })
+                  TextInput({
+                    text: this.backupPassphraseInput,
+                    placeholder: this.selectedLocaleLang === 'en_US' ? 'Optional encryption/decryption passphrase' : '可选：输入加密/解密口令'
+                  })
                     .type(InputType.Password)
                     .height(42)
                     .fontSize(13)
@@ -849,13 +1037,40 @@ export struct ToolsMainView {
                     .backgroundColor(this.palette.block)
                     .borderRadius(12)
                     .onChange((val: string): void => {
-                      this.webdavPassInput = val;
-                      this.store.webdavPassword = val;
+                      this.backupPassphraseInput = val;
                     })
+                }
+                .width('100%')
+                .padding(18)
+                .backgroundColor(this.palette.card)
+                .borderRadius(26)
+                .alignItems(HorizontalAlign.Start)
+
+                if (this.backupStatusMsg.length > 0) {
+                  Text(this.backupStatusMsg)
+                    .fontSize(12)
+                    .fontColor(this.palette.primary)
+                    .width('100%')
+                    .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+                    .backgroundColor(this.palette.primarySoft)
+                    .borderRadius(14)
+                }
+
+                Column({ space: 10 }) {
+                  Text(this.selectedLocaleLang === 'en_US' ? 'Local File Backup' : '本地文件备份与恢复')
+                    .fontSize(16)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.palette.onSurface)
+
+                  Text(this.selectedLocaleLang === 'en_US'
+                    ? 'Includes profiles, override rules, favorites, app routing list, TUN/DNS settings, and theme preferences.'
+                    : '包含订阅配置、覆写规则、收藏节点、分应用名单、TUN/DNS 隐私策略与外观设置。')
+                    .fontSize(12)
+                    .fontColor(this.palette.onSurfaceVariant)
 
                   Row({ space: 10 }) {
                     Button() {
-                      Text('备份')
+                      Text(this.backupBusy ? '…' : (this.selectedLocaleLang === 'en_US' ? 'Export Backup' : '导出到本地'))
                         .fontSize(13)
                         .fontWeight(FontWeight.Bold)
                         .fontColor(this.palette.onPrimary)
@@ -864,16 +1079,13 @@ export struct ToolsMainView {
                     .height(42)
                     .backgroundColor(this.palette.primary)
                     .borderRadius(16)
-                    .enabled(false)
+                    .enabled(!this.backupBusy)
                     .onClick((): void => {
-                      if (!this.store.webdavConnected) {
-                        return;
-                      }
-                      this.getUIContext().getPromptAction().showToast({ message: 'WebDAV 备份尚未实现', duration: 2000 });
+                      this.exportLocalBackupAsync();
                     })
 
                     Button() {
-                      Text('恢复')
+                      Text(this.backupBusy ? '…' : (this.selectedLocaleLang === 'en_US' ? 'Import Backup' : '从本地恢复'))
                         .fontSize(13)
                         .fontWeight(FontWeight.Bold)
                         .fontColor(this.palette.onSurface)
@@ -882,7 +1094,10 @@ export struct ToolsMainView {
                     .height(42)
                     .backgroundColor(this.palette.block)
                     .borderRadius(16)
-                    .enabled(false)
+                    .enabled(!this.backupBusy)
+                    .onClick((): void => {
+                      this.importLocalBackupAsync();
+                    })
                   }
                   .width('100%')
                 }
@@ -892,38 +1107,183 @@ export struct ToolsMainView {
                 .borderRadius(26)
                 .alignItems(HorizontalAlign.Start)
 
-                Column({ space: 10 }) {
-                  Text('本地')
-                    .fontSize(16)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(this.palette.onSurface)
+                Column({ space: 12 }) {
+                  Row({ space: 8 }) {
+                    Text(this.selectedLocaleLang === 'en_US' ? 'WebDAV Cloud Sync' : 'WebDAV 云同步')
+                      .fontSize(16)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(this.palette.onSurface)
+                      .layoutWeight(1)
+                    Text(this.store.webdavConnected
+                      ? (this.selectedLocaleLang === 'en_US' ? 'Connected' : '已连接')
+                      : (this.selectedLocaleLang === 'en_US' ? 'Not Tested' : '未验证'))
+                      .fontSize(11)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(this.store.webdavConnected ? this.palette.onOkContainer : this.palette.onSurfaceVariant)
+                      .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                      .backgroundColor(this.store.webdavConnected ? this.palette.okContainer : this.palette.block)
+                      .borderRadius(10)
+                  }
+                  .width('100%')
 
-                  Row({ space: 10 }) {
-                    Button() {
-                      Text('备份')
-                        .fontSize(13)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor(this.palette.primary)
-                    }
-                    .layoutWeight(1)
+                  TextInput({ text: this.webdavUrlInput, placeholder: 'https://dav.jianguoyun.com/dav/' })
                     .height(42)
-                    .backgroundColor(this.palette.primarySoft)
-                    .borderRadius(16)
-                    .enabled(false)
+                    .fontSize(13)
+                    .fontColor(this.palette.onSurface)
+                    .placeholderColor(this.palette.onSurfaceVariant)
+                    .backgroundColor(this.palette.block)
+                    .borderRadius(12)
+                    .onChange((val: string): void => {
+                      this.webdavUrlInput = val;
+                      this.store.webdavConnected = false;
+                    })
 
+                  Row({ space: 8 }) {
+                    TextInput({ text: this.webdavUserInput, placeholder: this.selectedLocaleLang === 'en_US' ? 'Username' : '账号' })
+                      .layoutWeight(1)
+                      .height(42)
+                      .fontSize(13)
+                      .fontColor(this.palette.onSurface)
+                      .placeholderColor(this.palette.onSurfaceVariant)
+                      .backgroundColor(this.palette.block)
+                      .borderRadius(12)
+                      .onChange((val: string): void => {
+                        this.webdavUserInput = val;
+                      })
+
+                    TextInput({ text: this.webdavDirInput, placeholder: this.selectedLocaleLang === 'en_US' ? 'Remote folder' : '远端目录' })
+                      .width(120)
+                      .height(42)
+                      .fontSize(13)
+                      .fontColor(this.palette.onSurface)
+                      .placeholderColor(this.palette.onSurfaceVariant)
+                      .backgroundColor(this.palette.block)
+                      .borderRadius(12)
+                      .onChange((val: string): void => {
+                        this.webdavDirInput = val;
+                      })
+                  }
+                  .width('100%')
+
+                  TextInput({ text: this.webdavPassInput, placeholder: this.selectedLocaleLang === 'en_US' ? 'App Password' : '应用密码' })
+                    .type(InputType.Password)
+                    .height(42)
+                    .fontSize(13)
+                    .fontColor(this.palette.onSurface)
+                    .placeholderColor(this.palette.onSurfaceVariant)
+                    .backgroundColor(this.palette.block)
+                    .borderRadius(12)
+                    .onChange((val: string): void => {
+                      this.webdavPassInput = val;
+                    })
+
+                  Row() {
+                    Text(this.selectedLocaleLang === 'en_US' ? 'Route WebDAV via active proxy' : '通过当前代理同步 WebDAV')
+                      .fontSize(13)
+                      .fontColor(this.palette.onSurfaceVariant)
+                      .layoutWeight(1)
+                    Toggle({ type: ToggleType.Switch, isOn: this.webdavUseProxyToggle })
+                      .selectedColor(this.palette.primary)
+                      .onChange((v: boolean): void => {
+                        this.webdavUseProxyToggle = v;
+                      })
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+
+                  Row({ space: 8 }) {
                     Button() {
-                      Text('恢复')
-                        .fontSize(13)
+                      Text(this.selectedLocaleLang === 'en_US' ? 'Test' : '测试连接')
+                        .fontSize(12)
                         .fontWeight(FontWeight.Bold)
                         .fontColor(this.palette.onSurface)
                     }
                     .layoutWeight(1)
-                    .height(42)
+                    .height(40)
                     .backgroundColor(this.palette.block)
-                    .borderRadius(16)
-                    .enabled(false)
+                    .borderRadius(14)
+                    .enabled(!this.backupBusy)
+                    .onClick((): void => {
+                      this.testWebdavAsync();
+                    })
+
+                    Button() {
+                      Text(this.selectedLocaleLang === 'en_US' ? 'Upload' : '上传备份')
+                        .fontSize(12)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor(this.palette.onPrimary)
+                    }
+                    .layoutWeight(1)
+                    .height(40)
+                    .backgroundColor(this.palette.primary)
+                    .borderRadius(14)
+                    .enabled(!this.backupBusy)
+                    .onClick((): void => {
+                      this.uploadWebdavAsync();
+                    })
+
+                    Button() {
+                      Text(this.selectedLocaleLang === 'en_US' ? 'List' : '云端列表')
+                        .fontSize(12)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor(this.palette.primary)
+                    }
+                    .layoutWeight(1)
+                    .height(40)
+                    .backgroundColor(this.palette.primarySoft)
+                    .borderRadius(14)
+                    .enabled(!this.backupBusy)
+                    .onClick((): void => {
+                      this.refreshWebdavListAsync();
+                    })
                   }
                   .width('100%')
+
+                  if (this.revisionTick >= 0 && this.store.webdavBackups.length > 0) {
+                    Column({ space: 6 }) {
+                      Text(this.selectedLocaleLang === 'en_US'
+                        ? `Cloud Backups (${this.store.webdavBackups.length})`
+                        : `云端备份文件（${this.store.webdavBackups.length}）`)
+                        .fontSize(12)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor(this.palette.onSurfaceVariant)
+
+                      ForEach(
+                        this.store.webdavBackups.slice(0, 10),
+                        (fileName: string) => {
+                          Row({ space: 8 }) {
+                            SymbolGlyph($r('sys.symbol.icloud'))
+                              .fontSize(14)
+                              .fontColor([this.palette.primary])
+                            Text(fileName)
+                              .fontSize(12)
+                              .fontColor(this.palette.onSurface)
+                              .maxLines(1)
+                              .textOverflow({ overflow: TextOverflow.Ellipsis })
+                              .layoutWeight(1)
+                            Text(this.selectedLocaleLang === 'en_US' ? 'Restore' : '恢复')
+                              .fontSize(11)
+                              .fontWeight(FontWeight.Bold)
+                              .fontColor(this.palette.primary)
+                              .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                              .backgroundColor(this.palette.primarySoft)
+                              .borderRadius(10)
+                              .onClick((): void => {
+                                this.restoreWebdavFileAsync(fileName);
+                              })
+                          }
+                          .width('100%')
+                          .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                          .backgroundColor(this.palette.block)
+                          .borderRadius(12)
+                          .alignItems(VerticalAlign.Center)
+                        },
+                        (fileName: string): string => fileName
+                      )
+                    }
+                    .width('100%')
+                    .alignItems(HorizontalAlign.Start)
+                  }
                 }
                 .width('100%')
                 .padding(18)
@@ -1186,7 +1546,7 @@ export struct ToolsMainView {
                     .fontWeight(FontWeight.Bold)
                     .fontColor(this.palette.onSurface)
 
-                  Text('v1.0.1')
+                  Text(this.appVersionLabel)
                     .fontSize(13)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.primary)
@@ -1264,6 +1624,15 @@ export struct ToolsMainView {
       })
     } else if (name === 'dns') {
       DnsQueriesMonitorPage({
+        palette: this.palette,
+        revisionTick: this.revisionTick,
+        showBackButton: true,
+        onBack: (): void => {
+          this.navigateBackSubPage();
+        }
+      })
+    } else if (name === 'rules') {
+      RulesMonitorPage({
         palette: this.palette,
         revisionTick: this.revisionTick,
         showBackButton: true,

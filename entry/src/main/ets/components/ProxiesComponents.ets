@@ -3,6 +3,7 @@ import { ImmersiveTitleStyle } from '../common/ImmersiveTitleStyle';
 
 import { ImmersiveNavDestination, ImmersiveTitlePage } from './ImmersiveTitlePage';
 import { BackNavigationCoordinator, ImmersiveBackButton, ImmersivePageTransition } from './ImmersiveBackButton';
+import { LexiLazyDataSource } from '../common/LazyDataSource';
 import { ResponsiveLayout } from '../common/ResponsiveLayout';
 import { FlClashColorPalette, I18n, ThemeManager } from '../common/ThemeManager';
 import {
@@ -13,7 +14,7 @@ import {
 } from '../core/CoreProtocol';
 import { YamlProfileParser } from '../core/YamlProfileParser';
 import { ClashProxyEntry } from '../core/ClashUriParser';
-import { AppStateStore } from '../store/AppStateStore';
+import { AppStateStore, LexiFastestNodeResult } from '../store/AppStateStore';
 import { NodeImportPanel } from './NodeImportPanel';
 import { ProxyChainPanel } from './ProxyChainPanel';
 
@@ -25,10 +26,13 @@ export struct ProxyNodeCardItem {
   @Prop nodeDelayMs: number = 0;
   @Prop nodeIsTesting: boolean = false;
   @Prop isSelected: boolean = false;
+  @Prop isFavorite: boolean = false;
   @Prop isCompactCard: boolean = false;
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   onSelectNode: (nodeName: string) => void = (_nodeName: string): void => {};
   onTestNodeDelay: (nodeName: string) => void = (_nodeName: string): void => {};
+  onToggleFavorite: (nodeName: string) => void = (_nodeName: string): void => {};
+  onInspectNode: (nodeName: string) => void = (_nodeName: string): void => {};
 
   private getRegionFlag(code: string): string {
     if (code === 'US') return '🇺🇸';
@@ -107,6 +111,22 @@ export struct ProxyNodeCardItem {
           .padding({ left: 7, right: 7, top: 2, bottom: 2 })
           .backgroundColor(this.palette.block)
           .borderRadius(8)
+
+        Text(this.isFavorite ? '★' : '☆')
+          .fontSize(13)
+          .fontColor(this.isFavorite ? this.palette.warn : this.palette.onSurfaceVariant)
+          .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+          .onClick((): void => {
+            this.onToggleFavorite(this.nodeName);
+          })
+
+        Text('ⓘ')
+          .fontSize(12)
+          .fontColor(this.palette.onSurfaceVariant)
+          .padding({ left: 4, right: 4, top: 2, bottom: 2 })
+          .onClick((): void => {
+            this.onInspectNode(this.nodeName);
+          })
 
         Blank()
 
@@ -191,6 +211,8 @@ export struct ProxyGroupListCard {
   onToggleExpand: (groupId: string) => void = (_groupId: string): void => {};
   onSelectNode: (groupId: string, nodeName: string) => void = (_groupId: string, _nodeName: string): void => {};
   onTestNodeDelay: (nodeName: string) => void = (_nodeName: string): void => {};
+  onToggleFavorite: (nodeName: string) => void = (_nodeName: string): void => {};
+  onInspectNode: (nodeName: string) => void = (_nodeName: string): void => {};
 
   private store: AppStateStore = AppStateStore.getInstance();
 
@@ -229,12 +251,26 @@ export struct ProxyGroupListCard {
     }
     if (this.proxiesSortKind === 'delay') {
       result.sort((a: ProxyNodeItem, b: ProxyNodeItem): number => {
+        const fa: number = this.store.isNodeFavorite(a.name) ? 0 : 1;
+        const fb: number = this.store.isNodeFavorite(b.name) ? 0 : 1;
+        if (fa !== fb) { return fa - fb; }
         const da: number = a.delayMs <= 0 ? 999999 : a.delayMs;
         const db: number = b.delayMs <= 0 ? 999999 : b.delayMs;
         return da - db;
       });
     } else if (this.proxiesSortKind === 'name') {
-      result.sort((a: ProxyNodeItem, b: ProxyNodeItem): number => a.name.localeCompare(b.name));
+      result.sort((a: ProxyNodeItem, b: ProxyNodeItem): number => {
+        const fa: number = this.store.isNodeFavorite(a.name) ? 0 : 1;
+        const fb: number = this.store.isNodeFavorite(b.name) ? 0 : 1;
+        if (fa !== fb) { return fa - fb; }
+        return a.name.localeCompare(b.name);
+      });
+    } else {
+      result.sort((a: ProxyNodeItem, b: ProxyNodeItem): number => {
+        const fa: number = this.store.isNodeFavorite(a.name) ? 0 : 1;
+        const fb: number = this.store.isNodeFavorite(b.name) ? 0 : 1;
+        return fa - fb;
+      });
     }
     return result;
   }
@@ -328,6 +364,7 @@ export struct ProxyGroupListCard {
                     nodeDelayMs: this.getNodeDelay(node),
                     nodeIsTesting: this.getNodeIsTesting(node),
                     isSelected: this.getActiveSelectedName() === node.name,
+                    isFavorite: this.store.isNodeFavorite(node.name),
                     isCompactCard: this.isCompactCard,
                     palette: this.palette,
                     onSelectNode: (targetName: string): void => {
@@ -335,6 +372,12 @@ export struct ProxyGroupListCard {
                     },
                     onTestNodeDelay: (targetName: string): void => {
                       this.onTestNodeDelay(targetName);
+                    },
+                    onToggleFavorite: (targetName: string): void => {
+                      this.onToggleFavorite(targetName);
+                    },
+                    onInspectNode: (targetName: string): void => {
+                      this.onInspectNode(targetName);
                     }
                   })
                 }
@@ -359,18 +402,25 @@ export struct ProxiesMainView {
   @Prop @Watch('onExternalRevision') revisionTick: number = 0;
   @StorageProp('lexiBottomInset') bottomInset: number = 0;
   @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
+  @StorageProp('lexiProxySearchTrigger') @Watch('onSearchHotkeyTriggered') proxySearchTrigger: number = 0;
   onGoAddProfile: () => void = (): void => {};
 
-  @State localTick: number = 0;
-  @State selectedGroupIdState: string = '';
-  @State selectedNodeNameState: string = '';
-  @State searchKeyword: string = '';
+  @State @Watch('refreshTabNodesSource') localTick: number = 0;
+  @State @Watch('refreshTabNodesSource') selectedGroupIdState: string = '';
+  @State @Watch('refreshTabNodesSource') selectedNodeNameState: string = '';
+  @State @Watch('refreshTabNodesSource') searchKeyword: string = '';
   @State showSearchBar: boolean = false;
   @State showStylePanel: boolean = false;
   @State showAddNodePanel: boolean = false;
+  @State @Watch('refreshTabNodesSource') onlyFavorites: boolean = false;
+  @State @Watch('refreshTabNodesSource') protocolFilter: string = 'ALL';
+  @State @Watch('refreshTabNodesSource') regionFilter: string = 'ALL';
+  @State inspectedNodeName: string = '';
   @State expandedGroupIds: string[] = [];
   @State @Watch('onChainPanelStateChange') showChainPanel: boolean = false;
+  @State tabNodesCount: number = 0;
 
+  private tabNodesSource: LexiLazyDataSource<ProxyNodeItem> = new LexiLazyDataSource<ProxyNodeItem>();
   private proxiesNavStack: NavPathStack = new NavPathStack();
   private lastStoreGroupId: string = '';
   private store: AppStateStore = AppStateStore.getInstance();
@@ -415,12 +465,69 @@ export struct ProxiesMainView {
     this.syncStateFromStore();
   }
 
+  onSearchHotkeyTriggered(): void {
+    if (this.proxySearchTrigger > 0) {
+      this.showSearchBar = true;
+    }
+  }
+
+  private pickFastestInCurrentGroup(): void {
+    const grp: ProxyGroupItem | null = this.getCurrentGroup();
+    if (grp === null) {
+      return;
+    }
+    const res: LexiFastestNodeResult = this.store.selectFastestNodeInGroup(grp.id);
+    if (res.ok) {
+      this.selectedGroupIdState = grp.id;
+      this.selectedNodeNameState = res.nodeName;
+      this.localTick += 1;
+    }
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: res.message, duration: 1800 });
+    } catch (_err) {}
+  }
+
+  private availableProtocols(group: ProxyGroupItem): string[] {
+    const set: Set<string> = new Set<string>();
+    for (let i: number = 0; i < group.nodeNames.length; i++) {
+      const node: ProxyNodeItem | null = this.store.getNodeByName(group.nodeNames[i]);
+      if (node !== null && node.protocol.length > 0) {
+        set.add(node.protocol);
+      }
+    }
+    return ['ALL'].concat(Array.from(set).sort());
+  }
+
+  private availableRegions(group: ProxyGroupItem): string[] {
+    const set: Set<string> = new Set<string>();
+    for (let i: number = 0; i < group.nodeNames.length; i++) {
+      const node: ProxyNodeItem | null = this.store.getNodeByName(group.nodeNames[i]);
+      if (node !== null && node.regionCode.length > 0 && node.regionCode !== 'GL') {
+        set.add(node.regionCode);
+      }
+    }
+    return ['ALL'].concat(Array.from(set).sort());
+  }
+
   onChainPanelStateChange(): void {
     if (this.showChainPanel) {
       ImmersivePageTransition.push(this.proxiesNavStack, 'chain');
     } else {
       ImmersivePageTransition.clear(this.proxiesNavStack);
     }
+  }
+
+  private refreshTabNodesSource(): void {
+    const grp: ProxyGroupItem | null = this.getCurrentGroup();
+    if (grp === null) {
+      this.tabNodesCount = 0;
+      this.tabNodesSource.replaceAll([], 'empty');
+      return;
+    }
+    const items: ProxyNodeItem[] = this.getFilteredNodesForGroup(grp);
+    this.tabNodesCount = items.length;
+    const sig: string = `${grp.id}|${this.selectedNodeNameState}|${items.length}|${this.localTick}|${this.revisionTick}|${this.searchKeyword}|${this.onlyFavorites}|${this.protocolFilter}|${this.regionFilter}|${this.store.proxiesSortKind}|${this.store.hideTimeoutProxies}|${this.store.proxyCardSize}`;
+    this.tabNodesSource.replaceAll(items, sig);
   }
 
   private syncStateFromStore(): void {
@@ -461,6 +568,7 @@ export struct ProxiesMainView {
       this.expandedGroupIds = [];
     }
     this.localTick += 1;
+    this.refreshTabNodesSource();
   }
 
   private hasActiveGroups(): boolean {
@@ -635,6 +743,15 @@ export struct ProxiesMainView {
       if (this.store.hideTimeoutProxies && node.delayMs < 0) {
         continue;
       }
+      if (this.onlyFavorites && !this.store.isNodeFavorite(node.name)) {
+        continue;
+      }
+      if (this.protocolFilter !== 'ALL' && node.protocol !== this.protocolFilter) {
+        continue;
+      }
+      if (this.regionFilter !== 'ALL' && node.regionCode !== this.regionFilter) {
+        continue;
+      }
       if (kw.length > 0 && !node.name.toLowerCase().includes(kw) && !node.protocol.toLowerCase().includes(kw)) {
         continue;
       }
@@ -643,12 +760,26 @@ export struct ProxiesMainView {
 
     if (this.store.proxiesSortKind === 'delay') {
       result.sort((a: ProxyNodeItem, b: ProxyNodeItem): number => {
+        const fa: number = this.store.isNodeFavorite(a.name) ? 0 : 1;
+        const fb: number = this.store.isNodeFavorite(b.name) ? 0 : 1;
+        if (fa !== fb) { return fa - fb; }
         const da: number = a.delayMs <= 0 ? 999999 : a.delayMs;
         const db: number = b.delayMs <= 0 ? 999999 : b.delayMs;
         return da - db;
       });
     } else if (this.store.proxiesSortKind === 'name') {
-      result.sort((a: ProxyNodeItem, b: ProxyNodeItem): number => a.name.localeCompare(b.name));
+      result.sort((a: ProxyNodeItem, b: ProxyNodeItem): number => {
+        const fa: number = this.store.isNodeFavorite(a.name) ? 0 : 1;
+        const fb: number = this.store.isNodeFavorite(b.name) ? 0 : 1;
+        if (fa !== fb) { return fa - fb; }
+        return a.name.localeCompare(b.name);
+      });
+    } else {
+      result.sort((a: ProxyNodeItem, b: ProxyNodeItem): number => {
+        const fa: number = this.store.isNodeFavorite(a.name) ? 0 : 1;
+        const fb: number = this.store.isNodeFavorite(b.name) ? 0 : 1;
+        return fa - fb;
+      });
     }
 
     return result;
@@ -705,9 +836,9 @@ export struct ProxiesMainView {
           }
           .height(34)
           .padding({ left: 12, right: 12 })
+          .borderRadius(17)
           .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.store.liquidGlass, true))
           .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.store.liquidGlass, true))
-          .borderRadius(17)
           .onClick((): void => {
             const grp: ProxyGroupItem | null = this.getCurrentGroup();
             if (grp !== null) {
@@ -977,6 +1108,93 @@ export struct ProxiesMainView {
             }
             .width('100%')
             .alignItems(VerticalAlign.Center)
+
+            if (this.getCurrentGroup() !== null) {
+              Row({ space: 8 }) {
+                Text(this.store.localeLang === 'en_US' ? 'Filter' : '筛选')
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.onSurfaceVariant)
+                  .width(64)
+
+                Text(this.store.localeLang === 'en_US' ? '★ Favorites' : '★ 仅收藏')
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.onlyFavorites ? this.palette.onPrimary : this.palette.onSurface)
+                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .backgroundColor(this.onlyFavorites ? this.palette.primary : this.palette.block)
+                  .borderRadius(12)
+                  .onClick((): void => {
+                    this.onlyFavorites = !this.onlyFavorites;
+                  })
+
+                if (this.protocolFilter !== 'ALL' || this.regionFilter !== 'ALL' || this.onlyFavorites) {
+                  Text(this.store.localeLang === 'en_US' ? 'Reset' : '重置')
+                    .fontSize(11)
+                    .fontColor(this.palette.primary)
+                    .padding({ left: 8, right: 8, top: 5, bottom: 5 })
+                    .onClick((): void => {
+                      this.onlyFavorites = false;
+                      this.protocolFilter = 'ALL';
+                      this.regionFilter = 'ALL';
+                    })
+                }
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+
+              if (this.availableProtocols(this.getCurrentGroup()!).length > 2) {
+                Scroll() {
+                  Row({ space: 6 }) {
+                    ForEach(
+                      this.availableProtocols(this.getCurrentGroup()!),
+                      (proto: string) => {
+                        Text(proto === 'ALL' ? (this.store.localeLang === 'en_US' ? 'All Protocols' : '全部协议') : proto)
+                          .fontSize(11)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(this.protocolFilter === proto ? this.palette.onPrimary : this.palette.onSurface)
+                          .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                          .backgroundColor(this.protocolFilter === proto ? this.palette.primary : this.palette.block)
+                          .borderRadius(12)
+                          .onClick((): void => {
+                            this.protocolFilter = proto;
+                          })
+                      },
+                      (proto: string): string => `proto_${proto}_${this.protocolFilter === proto}`
+                    )
+                  }
+                }
+                .scrollable(ScrollDirection.Horizontal)
+                .scrollBar(BarState.Off)
+                .width('100%')
+              }
+
+              if (this.availableRegions(this.getCurrentGroup()!).length > 2) {
+                Scroll() {
+                  Row({ space: 6 }) {
+                    ForEach(
+                      this.availableRegions(this.getCurrentGroup()!),
+                      (region: string) => {
+                        Text(region === 'ALL' ? (this.store.localeLang === 'en_US' ? 'All Regions' : '全部地区') : region)
+                          .fontSize(11)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(this.regionFilter === region ? this.palette.onPrimary : this.palette.onSurface)
+                          .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                          .backgroundColor(this.regionFilter === region ? this.palette.primary : this.palette.block)
+                          .borderRadius(12)
+                          .onClick((): void => {
+                            this.regionFilter = region;
+                          })
+                      },
+                      (region: string): string => `reg_${region}_${this.regionFilter === region}`
+                    )
+                  }
+                }
+                .scrollable(ScrollDirection.Horizontal)
+                .scrollBar(BarState.Off)
+                .width('100%')
+              }
+            }
           }
           .width('92%')
           .padding(16)
@@ -1018,7 +1236,7 @@ export struct ProxiesMainView {
           .scrollBar(BarState.Off)
           .width('100%')
 
-          // Active Group Selected Node Indicator Bar
+          // Active Group Selected Node Indicator Bar + Fastest Pick Action
           Row({ space: 6 }) {
             Text(`${this.getCurrentGroup()!.name} (${this.getCurrentGroup()!.groupType})`)
               .fontSize(12)
@@ -1034,12 +1252,23 @@ export struct ProxiesMainView {
               .layoutWeight(1)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(this.store.localeLang === 'en_US' ? 'Fastest' : '选最快')
+              .fontSize(11)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.palette.primary)
+              .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+              .backgroundColor(this.palette.primarySoft)
+              .borderRadius(11)
+              .onClick((): void => {
+                this.pickFastestInCurrentGroup();
+              })
           }
           .width('100%')
           .padding({ left: 20, right: 20 })
+          .alignItems(VerticalAlign.Center)
 
-          // Nodes Grid
-          if (this.getFilteredNodesForGroup(this.getCurrentGroup()!).length === 0) {
+          // Virtualized Nodes Grid (LazyForEach + cachedCount)
+          if (this.tabNodesCount === 0) {
             Column({ space: 8 }) {
               Text(this.store.localeLang === 'en_US' ? 'No matching nodes' : '没有匹配的节点')
                 .fontSize(14)
@@ -1050,49 +1279,55 @@ export struct ProxiesMainView {
             .justifyContent(FlexAlign.Center)
             .padding({ bottom: 108 + this.bottomInset })
           } else {
-            Scroll() {
-              Grid() {
-                ForEach(
-                  this.getFilteredNodesForGroup(this.getCurrentGroup()!),
-                  (node: ProxyNodeItem) => {
-                    GridItem() {
-                      ProxyNodeCardItem({
-                        nodeName: node.name,
-                        nodeProtocol: node.protocol,
-                        nodeRegion: node.regionCode,
-                        nodeDelayMs: this.getNodeDelay(node),
-                        nodeIsTesting: this.getNodeIsTesting(node),
-                        isSelected: this.isNodeSelectedInGroup(this.getCurrentGroup()!, node.name),
-                        isCompactCard: this.store.proxyCardSize === 'min',
-                        palette: this.palette,
-                        onSelectNode: (targetName: string): void => {
-                          const grp: ProxyGroupItem | null = this.getCurrentGroup();
-                          if (grp !== null) {
-                            this.handleSelectNode(grp, targetName);
-                          }
-                        },
-                        onTestNodeDelay: (targetName: string): void => {
-                          this.store.testSingleNodeDelay(targetName);
+            Grid() {
+              LazyForEach(
+                this.tabNodesSource,
+                (node: ProxyNodeItem) => {
+                  GridItem() {
+                    ProxyNodeCardItem({
+                      nodeName: node.name,
+                      nodeProtocol: node.protocol,
+                      nodeRegion: node.regionCode,
+                      nodeDelayMs: this.getNodeDelay(node),
+                      nodeIsTesting: this.getNodeIsTesting(node),
+                      isSelected: this.isNodeSelectedInGroup(this.getCurrentGroup()!, node.name),
+                      isFavorite: this.store.isNodeFavorite(node.name),
+                      isCompactCard: this.store.proxyCardSize === 'min',
+                      palette: this.palette,
+                      onSelectNode: (targetName: string): void => {
+                        const grp: ProxyGroupItem | null = this.getCurrentGroup();
+                        if (grp !== null) {
+                          this.handleSelectNode(grp, targetName);
                         }
-                      })
-                    }
-                  },
-                  (node: ProxyNodeItem): string => `${this.selectedGroupIdState}_${node.id}`
-                )
-              }
-              .columnsTemplate(ResponsiveLayout.proxyColumnsTemplate(this.windowWidthVp))
-              .columnsGap(10)
-              .rowsGap(10)
-              .width('100%')
-              .padding({
-                left: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-                right: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-                bottom: ResponsiveLayout.bottomContentPadding(this.windowWidthVp, this.bottomInset)
-              })
+                      },
+                      onTestNodeDelay: (targetName: string): void => {
+                        this.store.testSingleNodeDelay(targetName);
+                      },
+                      onToggleFavorite: (targetName: string): void => {
+                        this.store.toggleFavoriteNode(targetName);
+                        this.localTick += 1;
+                      },
+                      onInspectNode: (targetName: string): void => {
+                        this.inspectedNodeName = targetName;
+                      }
+                    })
+                  }
+                },
+                (node: ProxyNodeItem): string =>
+                  `${this.selectedGroupIdState}_${node.id}_${node.delayMs}_${node.isTesting}_${this.selectedNodeNameState === node.name}_${this.store.isNodeFavorite(node.name)}_${this.store.proxyCardSize}`
+              )
             }
+            .cachedCount(6)
+            .columnsTemplate(ResponsiveLayout.proxyColumnsTemplate(this.windowWidthVp))
+            .columnsGap(10)
+            .rowsGap(10)
             .layoutWeight(1)
             .width('100%')
-            .align(Alignment.Top)
+            .padding({
+              left: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+              right: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+              bottom: ResponsiveLayout.bottomContentPadding(this.windowWidthVp, this.bottomInset)
+            })
           }
         } else {
           // Grouped List View
@@ -1125,6 +1360,13 @@ export struct ProxiesMainView {
                     },
                     onTestNodeDelay: (targetName: string): void => {
                       this.store.testSingleNodeDelay(targetName);
+                    },
+                    onToggleFavorite: (targetName: string): void => {
+                      this.store.toggleFavoriteNode(targetName);
+                      this.localTick += 1;
+                    },
+                    onInspectNode: (targetName: string): void => {
+                      this.inspectedNodeName = targetName;
                     }
                   })
                 },
@@ -1168,22 +1410,136 @@ export struct ProxiesMainView {
     }
   }
 
-  build() {
-    ImmersiveTitlePage({
-      palette: this.palette,
-      immersiveEnabled: this.store.liquidGlass,
-      revisionTick: this.localTick,
-      navPathStack: this.proxiesNavStack,
-      header: (): void => { this.mainHeader(); },
-      bodyContent: (): void => { this.pageBody(); },
-      navDestinationBuilder: (name: string): void => {
-        this.proxiesNavDestination(name);
-      },
-      onNavBarVisibilityChange: (isVisible: boolean): void => {
-        if (isVisible && this.proxiesNavStack.size() === 0 && this.showChainPanel) {
-          this.exitChainMode();
+  @Builder
+  nodeDetailOverlay() {
+    if (this.inspectedNodeName.length > 0 && this.store.getNodeByName(this.inspectedNodeName) !== null) {
+      Stack({ alignContent: Alignment.Bottom }) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor('#70000000')
+          .onClick((): void => { this.inspectedNodeName = ''; })
+
+        Column({ space: 12 }) {
+          Row({ space: 10 }) {
+            Text(this.inspectedNodeName)
+              .fontSize(17)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.palette.onSurface)
+              .layoutWeight(1)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.xmark'))
+                .fontSize(14)
+                .fontColor([this.palette.onSurfaceVariant])
+            }
+            .width(30).height(30).borderRadius(15).backgroundColor(this.palette.block)
+            .onClick((): void => { this.inspectedNodeName = ''; })
+          }
+          .width('100%')
+
+          Column({ space: 8 }) {
+            Row() {
+              Text(this.store.localeLang === 'en_US' ? 'Protocol' : '协议')
+                .fontSize(13).fontColor(this.palette.onSurfaceVariant)
+              Blank()
+              Text(this.store.getNodeByName(this.inspectedNodeName)!.protocol)
+                .fontSize(13).fontWeight(FontWeight.Bold).fontColor(this.palette.onSurface)
+            }.width('100%')
+            Row() {
+              Text(this.store.localeLang === 'en_US' ? 'Server' : '服务器地址')
+                .fontSize(13).fontColor(this.palette.onSurfaceVariant)
+              Blank()
+              Text(this.store.getNodeByName(this.inspectedNodeName)!.server.length > 0
+                ? `${this.store.getNodeByName(this.inspectedNodeName)!.server}:${this.store.getNodeByName(this.inspectedNodeName)!.port}`
+                : '—')
+                .fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.palette.onSurface)
+                .copyOption(CopyOptions.LocalDevice)
+            }.width('100%')
+            Row() {
+              Text(this.store.localeLang === 'en_US' ? 'Region / UDP' : '地区 / UDP')
+                .fontSize(13).fontColor(this.palette.onSurfaceVariant)
+              Blank()
+              Text(`${this.store.getNodeByName(this.inspectedNodeName)!.regionCode} · ${this.store.getNodeByName(this.inspectedNodeName)!.udp ? 'UDP' : 'TCP-only'}`)
+                .fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.palette.onSurface)
+            }.width('100%')
+            Row() {
+              Text(this.store.localeLang === 'en_US' ? 'Delay' : '最近延迟')
+                .fontSize(13).fontColor(this.palette.onSurfaceVariant)
+              Blank()
+              Text(this.store.getNodeByName(this.inspectedNodeName)!.delayMs > 0
+                ? `${this.store.getNodeByName(this.inspectedNodeName)!.delayMs} ms`
+                : (this.store.getNodeByName(this.inspectedNodeName)!.delayMs < 0 ? 'Timeout' : '未测速'))
+                .fontSize(13).fontWeight(FontWeight.Bold)
+                .fontColor(ThemeManager.delayColor(this.store.getNodeByName(this.inspectedNodeName)!.delayMs, this.palette))
+            }.width('100%')
+          }
+          .width('100%').padding(14).backgroundColor(this.palette.block).borderRadius(18)
+
+          Row({ space: 8 }) {
+            Button(this.store.isNodeFavorite(this.inspectedNodeName)
+              ? (this.store.localeLang === 'en_US' ? 'Unstar' : '取消收藏')
+              : (this.store.localeLang === 'en_US' ? '★ Favorite' : '★ 收藏'))
+              .layoutWeight(1).height(40).fontSize(13).fontWeight(FontWeight.Bold)
+              .fontColor(this.palette.onSurface).backgroundColor(this.palette.block)
+              .onClick((): void => {
+                this.store.toggleFavoriteNode(this.inspectedNodeName);
+                this.localTick += 1;
+              })
+            Button(this.store.localeLang === 'en_US' ? 'Test Delay' : '立即测速')
+              .layoutWeight(1).height(40).fontSize(13).fontWeight(FontWeight.Bold)
+              .fontColor(this.palette.primary).backgroundColor(this.palette.primarySoft)
+              .onClick((): void => {
+                this.store.testSingleNodeDelay(this.inspectedNodeName);
+              })
+            Button(this.store.localeLang === 'en_US' ? 'Select' : '选用节点')
+              .layoutWeight(1).height(40).fontSize(13).fontWeight(FontWeight.Bold)
+              .fontColor(this.palette.onPrimary).backgroundColor(this.palette.primary)
+              .onClick((): void => {
+                const grp: ProxyGroupItem | null = this.getCurrentGroup();
+                if (grp !== null) {
+                  this.handleSelectNode(grp, this.inspectedNodeName);
+                }
+                this.inspectedNodeName = '';
+              })
+          }
+          .width('100%')
         }
+        .width('100%')
+        .constraintSize({ maxWidth: ResponsiveLayout.sheetMaxWidth(this.windowWidthVp) })
+        .padding({ left: 20, right: 20, top: 18, bottom: 26 + this.bottomInset })
+        .backgroundColor(this.palette.card)
+        .borderRadius({ topLeft: 28, topRight: 28 })
       }
-    })
+      .width('100%')
+      .height('100%')
+      .zIndex(30)
+    }
+  }
+
+  build() {
+    Stack() {
+      ImmersiveTitlePage({
+        palette: this.palette,
+        immersiveEnabled: this.store.liquidGlass,
+        revisionTick: this.localTick,
+        navPathStack: this.proxiesNavStack,
+        header: (): void => { this.mainHeader(); },
+        bodyContent: (): void => { this.pageBody(); },
+        navDestinationBuilder: (name: string): void => {
+          this.proxiesNavDestination(name);
+        },
+        onNavBarVisibilityChange: (isVisible: boolean): void => {
+          if (isVisible && this.proxiesNavStack.size() === 0 && this.showChainPanel) {
+            this.exitChainMode();
+          }
+        }
+      })
+      this.nodeDetailOverlay()
+    }
+    .width('100%')
+    .height('100%')
   }
 }

@@ -1,0 +1,52 @@
+{
+  "string": [
+    {
+      "name": "EntryAbility_desc",
+      "value": "Yueying · HarmonyOS NEXT"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Yueying"
+    },
+    {
+      "name": "module_desc",
+      "value": "Native HarmonyOS proxy client powered by Clash.Meta (mihomo)"
+    },
+    {
+      "name": "video_background_export_reason",
+      "value": "Continues encoding and exporting video clips after you leave the app, and stops the background task immediately upon completion or cancellation."
+    },
+    {
+      "name": "special_scenario_background_reason",
+      "value": "Keeps the VPN proxy connection and background task active after switching away from the app."
+    },
+    {
+      "name": "widget_compact_name",
+      "value": "Yueying Quick Switch"
+    },
+    {
+      "name": "widget_compact_desc",
+      "value": "Check VPN status, active node, and toggle connection in one tap"
+    },
+    {
+      "name": "widget_wide_name",
+      "value": "Yueying Control Center"
+    },
+    {
+      "name": "widget_wide_desc",
+      "value": "View status and traffic with one-tap VPN toggle and Rule/Global/Direct switch"
+    },
+    {
+      "name": "shortcut_toggle_vpn",
+      "value": "Toggle VPN"
+    },
+    {
+      "name": "shortcut_test_delay",
+      "value": "Test Node Delays"
+    },
+    {
+      "name": "shortcut_open_dns",
+      "value": "DNS Diagnostics"
+    }
+  ]
+}

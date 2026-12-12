@@ -7,6 +7,13 @@ import { RuntimeDiagnostics } from './RuntimeDiagnostics';
 
 export type LexiKeepAliveMode = 'none' | 'specialScenario' | 'taskKeeping' | 'dataTransfer';
 
+interface LexiTransferProgress {
+  title: string;
+  fileName: string;
+  progressValue: number;
+  isMute: boolean;
+}
+
 export class BackgroundKeepAlive {
   private static readonly AUTH_TIMEOUT_MS: number = 45000;
   private static readonly RUNNING_LOCK_WINDOW_MS: number = 5 * 60 * 1000;
@@ -69,7 +76,8 @@ export class BackgroundKeepAlive {
       if (ctx !== null && suspendedTaskId >= 0) {
         BackgroundKeepAlive.pending = BackgroundKeepAlive.pending.then(async (): Promise<void> => {
           try {
-            await backgroundTaskManager.stopBackgroundRunning(ctx, suspendedTaskId);
+            const stopTask: Promise<void> = backgroundTaskManager.stopBackgroundRunning(ctx, suspendedTaskId);
+            await stopTask;
           } catch (_stopErr) {
             // Ignore if the system already reclaimed the suspended task.
           }
@@ -284,6 +292,16 @@ export class BackgroundKeepAlive {
     }
   }
 
+  private static buildTransferProgress(bytes: number): LexiTransferProgress {
+    const locale: string = BackgroundKeepAlive.readLocale?.() ?? 'zh_CN';
+    const isEn: boolean = locale === 'en_US';
+    const title: string = `${I18n.t('appName', locale)} VPN`;
+    const transferred: string = `${isEn ? 'Transferred' : '已传输'} ${(bytes / 1048576).toFixed(2)} MiB`;
+    BackgroundKeepAlive.progressTick = (BackgroundKeepAlive.progressTick + 1) % 99;
+    const rollingProgress: number = ((Math.floor(bytes / 65536) + BackgroundKeepAlive.progressTick) % 99) + 1;
+    return { title: title, fileName: transferred, progressValue: rollingProgress, isMute: true };
+  }
+
   private static async publishProgress(notificationId: number, readBytes: () => Promise<number>,
     generation: number, initial: boolean = true): Promise<void> {
     let bytes: number = BackgroundKeepAlive.lastPublishedBytes;
@@ -307,12 +325,7 @@ export class BackgroundKeepAlive {
     }
     const publishedNotification: boolean = BackgroundKeepAlive.activeMode === 'dataTransfer';
     if (publishedNotification) {
-      const locale: string = BackgroundKeepAlive.readLocale?.() ?? 'zh_CN';
-      const isEn: boolean = locale === 'en_US';
-      const title: string = `${I18n.t('appName', locale)} VPN`;
-      const transferred: string = `${isEn ? 'Transferred' : '已传输'} ${(bytes / 1048576).toFixed(2)} MiB`;
-      BackgroundKeepAlive.progressTick = (BackgroundKeepAlive.progressTick + 1) % 99;
-      const rollingProgress: number = ((Math.floor(bytes / 65536) + BackgroundKeepAlive.progressTick) % 99) + 1;
+      const progress: LexiTransferProgress = BackgroundKeepAlive.buildTransferProgress(bytes);
       await notificationManager.publish({
         id: notificationId,
         notificationSlotType: notificationManager.SlotType.LIVE_VIEW,
@@ -320,7 +333,7 @@ export class BackgroundKeepAlive {
         content: {
           notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_SYSTEM_LIVE_VIEW,
           systemLiveView: {
-            typeCode: 8, title, text: transferred,
+            typeCode: 8, title: progress.title, text: progress.fileName,
             progress: { currentValue: Math.floor(bytes / 1024), isPercentage: false }
           }
         },
@@ -328,7 +341,9 @@ export class BackgroundKeepAlive {
         // TASK_DETECTION observes active DATA_TRANSFER updates past the 10-minute mark.
         template: {
           name: 'downloadTemplate',
-          data: { title, fileName: transferred, progressValue: rollingProgress }
+          data: {
+            title: progress.title, fileName: progress.fileName, progressValue: progress.progressValue
+          }
         }
       });
     }
@@ -694,7 +709,10 @@ export class BackgroundKeepAlive {
       }
       BackgroundKeepAlive.releaseRunningLock();
       if (taskId >= 0) {
-        try { await backgroundTaskManager.stopBackgroundRunning(ctx, taskId); } catch (_stopErr) {}
+        try {
+          const stopTask: Promise<void> = backgroundTaskManager.stopBackgroundRunning(ctx, taskId);
+          await stopTask;
+        } catch (_stopErr) {}
       }
       const detail: string = BackgroundKeepAlive.describeError(err as BusinessError);
       if (generation === BackgroundKeepAlive.generation) {
@@ -731,7 +749,8 @@ export class BackgroundKeepAlive {
     BackgroundKeepAlive.releaseRelaySuspendDelay();
     if (ctx === null || taskId < 0) { return; }
     try {
-      await backgroundTaskManager.stopBackgroundRunning(ctx, taskId);
+      const stopTask: Promise<void> = backgroundTaskManager.stopBackgroundRunning(ctx, taskId);
+      await stopTask;
       RuntimeDiagnostics.record(`KeepAlive stopped id=${taskId}`);
     } catch (err) {
       RuntimeDiagnostics.record(`Stop continuous task warning: ${BackgroundKeepAlive.describeError(err as BusinessError)}`);

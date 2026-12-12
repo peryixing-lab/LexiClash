@@ -65,11 +65,68 @@
             "actions": [
               "ohos.want.action.home"
             ]
+          },
+          {
+            "entities": [
+              "entity.system.browsable"
+            ],
+            "actions": [
+              "ohos.want.action.viewData"
+            ],
+            "uris": [
+              {
+                "scheme": "clash"
+              },
+              {
+                "scheme": "flclash"
+              },
+              {
+                "scheme": "clashmeta"
+              },
+              {
+                "scheme": "yueying"
+              }
+            ]
+          },
+          {
+            "actions": [
+              "ohos.want.action.viewData"
+            ],
+            "uris": [
+              {
+                "scheme": "file",
+                "type": "general.plain-text"
+              },
+              {
+                "scheme": "file",
+                "type": "general.text"
+              }
+            ]
+          }
+        ],
+        "metadata": [
+          {
+            "name": "ohos.ability.shortcuts",
+            "resource": "$profile:shortcuts_config"
           }
         ]
       }
     ],
     "extensionAbilities": [
+      {
+        "name": "EntryFormAbility",
+        "srcEntry": "./ets/formextensionability/EntryFormAbility.ets",
+        "label": "$string:EntryAbility_label",
+        "description": "$string:widget_wide_desc",
+        "type": "form",
+        "exported": false,
+        "metadata": [
+          {
+            "name": "ohos.extension.form",
+            "resource": "$profile:form_config"
+          }
+        ]
+      },
       {
         "name": "LexiVpnExtension",
         "srcEntry": "./ets/vpnextension/LexiVpnExtension.ets",

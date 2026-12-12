@@ -1,23 +1,335 @@
-# Define project specific obfuscation rules here.
-# You can include the obfuscation configuration files in the current module's build-profile.json5.
+# ArkGuard obfuscation rules for Yueying (entry HAP, release buildMode).
 #
-# For more details, see
-#   https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/source-obfuscation
-
-# Obfuscation options:
-# -disable-obfuscation: disable all obfuscations
-# -enable-property-obfuscation: obfuscate the property names
-# -enable-toplevel-obfuscation: obfuscate the names in the global scope
-# -compact: remove unnecessary blank spaces and all line feeds
-# -remove-log: remove all console.* statements
-# -print-namecache: print the name cache that contains the mapping from the old names to new names
-# -apply-namecache: reuse the given cache file
-
-# Keep options:
-# -keep-property-name: specifies property names that you want to keep
-# -keep-global-name: specifies names that you want to keep in the global scope
+# Notes:
+# - `-compact` is intentionally omitted so release crash stack traces retain line numbers.
+# - `-enable-string-property-obfuscation` is intentionally omitted so string-keyed
+#   Record/JSON/YAML lookups (`obj['key']`) remain intact.
+# - Always archive build/default/cache/.../obfuscation/nameCache.json alongside each release.
 
 -enable-property-obfuscation
 -enable-toplevel-obfuscation
 -enable-filename-obfuscation
 -enable-export-obfuscation
+
+# ---------------------------------------------------------------------------
+# 1. System-loaded entry files, widget pages, and native .so bridges
+# ---------------------------------------------------------------------------
+-keep-file-name
+entryability
+entrybackupability
+vpnextension
+formextensionability
+pages
+widget
+EntryAbility
+EntryBackupAbility
+LexiVpnExtension
+EntryFormAbility
+Index
+YueyingCompactCard
+YueyingWideCard
+libclash_bridge.so
+libvideo_editor.so
+
+# ---------------------------------------------------------------------------
+# 2. Ability / Extension classes and N-API native bridge symbols
+# ---------------------------------------------------------------------------
+-keep-global-name
+EntryAbility
+EntryBackupAbility
+LexiVpnExtension
+EntryFormAbility
+nativeInitCore
+nativeInvokeMethod
+nativeIsGoCoreLoaded
+nativeGetCoreVersion
+launch
+startTun
+getTunError
+launchAsync
+launchProxyAsync
+startTunAsync
+stop
+stopAsync
+invoke
+inspectProfile
+testProfileDelay
+beginDelayJob
+pollDelayJob
+cancelDelayJob
+probeVideo
+clipVideo
+cancelVideoClip
+getVideoClipProgress
+
+# ---------------------------------------------------------------------------
+# 3. Persisted state JSON (yueying-state.json & nested models)
+# ---------------------------------------------------------------------------
+-keep-property-name
+version
+profiles
+currentProfileId
+chains
+selections
+localeLang
+themeMode
+seedColorId
+colorStyle
+pureBlack
+liquidGlass
+navBarStyle
+dashboardWidgets
+outboundMode
+proxiesViewStyle
+proxiesSortKind
+hideTimeoutProxies
+testUrl
+overrideRules
+favoriteNodeNames
+webdavUrl
+webdavUser
+webdavRemoteDir
+webdavUseProxy
+password
+autoRun
+chainWarningAcknowledged
+tunSettings
+accessControlEnabled
+accessControlMode
+appAccessList
+networkSettings
+
+# ProfileSubscriptionModel
+id
+label
+sourceType
+url
+usedUploadBytes
+usedDownloadBytes
+totalBytes
+expireTimestamp
+lastUpdatedText
+lastUpdatedTimestamp
+updateChannel
+autoUpdate
+autoUpdateIntervalMinutes
+isUpdating
+groupsCount
+proxiesCount
+rulesCount
+yamlContent
+
+# LexiProxyChainDraft / LexiSavedProxySelection / DashboardWidgetConfigItem
+profileId
+targetGroup
+nodeNames
+groupName
+nodeName
+titleKey
+descKey
+enabled
+removable
+desktopOnly
+
+# OverrideRuleItem / AppAccessItem / LexiTunSettings
+ruleType
+payload
+noResolve
+bundleName
+appName
+iconLetter
+iconBgColor
+isSystemApp
+isSelected
+stack
+mtu
+
+# LexiRuntimePolicy (networkSettings & runtime config.yaml `lexiclash:` JSON)
+mixedPort
+mode
+dnsProxy
+ipv6
+blockStun
+sniffer
+forceDnsMapping
+parsePureIp
+enhancedMode
+nameservers
+fallback
+rules
+
+# ---------------------------------------------------------------------------
+# 4. Cross-process VPN IPC (vpn-command.json / vpn-status.json / vpn-session.json)
+# ---------------------------------------------------------------------------
+sessionId
+action
+requestedAt
+secret
+accessControl
+tun
+bundleNames
+status
+stage
+error
+updatedAt
+cleanupComplete
+startedAt
+
+# ---------------------------------------------------------------------------
+# 5. Desktop Widget IPC (widget-state.json / formBindingData / postCardAction / Want)
+# ---------------------------------------------------------------------------
+running
+transitioning
+modeLabel
+statusLabel
+profileName
+trafficText
+abilityName
+params
+lexiAction
+
+# ---------------------------------------------------------------------------
+# 6. N-API JSON-RPC, C++ native return structs, mihomo REST & external IP APIs
+# ---------------------------------------------------------------------------
+method
+arguments
+result
+code
+message
+yaml
+selectedMap
+base
+path
+options
+value
+body
+urls
+timeout
+ok
+initialized
+entries
+groups
+results
+done
+delays
+now
+delay
+name
+uploadTotal
+downloadTotal
+connections
+metadata
+host
+port
+exclusionList
+destinationIP
+network
+chains
+rule
+rulePayload
+upload
+download
+start
+sourceIP
+process
+Status
+Answer
+TTL
+type
+data
+index
+proxy
+extra
+hitCount
+disabled
+providers
+vehicleType
+behavior
+ruleCount
+proxies
+success
+ip
+query
+country_code
+countryCode
+country
+region
+connection
+timezone
+location
+asn
+as
+company
+isp
+organization
+org
+hosting
+mobile
+is_datacenter
+is_mobile
+is_proxy
+is_vpn
+is_tor
+is_abuser
+is_bogon
+apps
+
+# N-API native function & LexiVideoMetadata fields
+nativeInitCore
+nativeInvokeMethod
+nativeIsGoCoreLoaded
+nativeGetCoreVersion
+launch
+startTun
+getTunError
+launchAsync
+launchProxyAsync
+startTunAsync
+stop
+stopAsync
+invoke
+inspectProfile
+testProfileDelay
+beginDelayJob
+pollDelayJob
+cancelDelayJob
+probeVideo
+clipVideo
+cancelVideoClip
+getVideoClipProgress
+durationMs
+width
+height
+rotation
+actualStartMs
+actualEndMs
+
+# System hiAppEvent fault payload fields (RuntimeDiagnostics.ets)
+time
+pid
+process_name
+foreground
+reason
+external_log
+last_exit_detail_info
+kill_reason
+pss
+rss
+
+# BackupSyncService envelope & ImportCoordinator intent JSON fields
+format
+schemaVersion
+exportedAt
+appVersion
+encrypted
+kdf
+iterations
+saltB64
+ivB64
+tagB64
+ciphertextB64
+kind
+content
+fileUri
+ts
+usedChannel

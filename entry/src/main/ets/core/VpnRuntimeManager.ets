@@ -1,7 +1,10 @@
 import type { Want } from '@kit.AbilityKit';
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { connection, http, vpnExtension } from '@kit.NetworkKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { BackgroundKeepAlive } from './BackgroundKeepAlive';
+import { ExternalResourceItem } from './CoreProtocol';
+import { LexiRuleEntry } from './RuleMatcher';
 import { RuntimeDiagnostics } from './RuntimeDiagnostics';
 import { VpnAuthorization } from './VpnAuthorization';
 import { AppAccessControl, LexiAppAccessPolicy } from './AppAccessControl';
@@ -31,6 +34,19 @@ export interface LexiControllerTraffic {
   uploadTotal: number;
   downloadTotal: number;
   connections: Array<Record<string, Object>>;
+}
+
+export interface LexiDnsAnswerEntry {
+  name: string;
+  type: number;
+  ttl: number;
+  data: string;
+}
+
+export interface LexiDnsQueryResponse {
+  status: number;
+  answers: LexiDnsAnswerEntry[];
+  durationMs: number;
 }
 
 export class VpnRuntimeManager {
@@ -106,6 +122,22 @@ export class VpnRuntimeManager {
 
   private generateRandomToken(): string {
     const chars: string = '0123456789abcdef';
+    try {
+      if (typeof cryptoFramework?.createRandom === 'function') {
+        const rand: cryptoFramework.Random = cryptoFramework.createRandom();
+        const blob: cryptoFramework.DataBlob = rand.generateRandomSync(16);
+        if (blob && blob.data && blob.data.length >= 16) {
+          let hex: string = '';
+          for (let i: number = 0; i < blob.data.length; i++) {
+            const byteVal: number = blob.data[i];
+            hex += chars.charAt((byteVal >> 4) & 0x0f) + chars.charAt(byteVal & 0x0f);
+          }
+          return `${Date.now().toString(16)}_${hex}`;
+        }
+      }
+    } catch (_cryptoErr) {
+      // Fall back on mocked host runtimes without CryptoArchitectureKit.
+    }
     let token: string = `${Date.now().toString(16)}_`;
     for (let i: number = 0; i < 32; i++) {
       token += chars.charAt(Math.floor(Math.random() * chars.length));
@@ -292,7 +324,8 @@ export class VpnRuntimeManager {
     this.lastRecoveryAttemptAt = 0;
     try {
       if (this.recoveringPromise !== null) {
-        try { await this.recoveringPromise; } catch (_err) {}
+        const recovering: Promise<boolean> = this.recoveringPromise;
+        try { await recovering; } catch (_err) {}
       }
       await this.releaseVpn();
       await BackgroundKeepAlive.stop();
@@ -590,12 +623,11 @@ export class VpnRuntimeManager {
     this.transitioning = true;
     this.consecutiveRecoveryFailures = 0;
     this.lastRecoveryAttemptAt = 0;
-    this.consecutiveRecoveryFailures = 0;
-    this.lastRecoveryAttemptAt = 0;
     try {
       this.requestVpnStop();
       if (this.recoveringPromise !== null) {
-        try { await this.recoveringPromise; } catch (_err) {}
+        const recovering: Promise<boolean> = this.recoveringPromise;
+        try { await recovering; } catch (_err) {}
       }
       await this.releaseVpn();
     } finally {
@@ -609,7 +641,8 @@ export class VpnRuntimeManager {
 
   async isSessionHealthy(): Promise<boolean> {
     if (this.recoveringPromise !== null) {
-      try { await this.recoveringPromise; } catch (_err) {}
+      const recovering: Promise<boolean> = this.recoveringPromise;
+      try { await recovering; } catch (_err) {}
     }
     const status: LexiVpnRuntimeStatus = this.getRuntimeStatus();
     if (status.status !== 'running' || status.cleanupComplete) {
@@ -966,6 +999,127 @@ export class VpnRuntimeManager {
     // Preserve fake-IP mappings held by running applications during a network
     // change; only upstream resolver answers need to be refreshed.
     await this.request('/cache/dns/flush', http.RequestMethod.POST);
+  }
+
+  async queryDns(domain: string, qtype: string = 'A'): Promise<LexiDnsQueryResponse> {
+    const cleanDomain: string = domain.trim();
+    const cleanType: string = qtype.trim().toUpperCase() || 'A';
+    const startedAt: number = Date.now();
+    const raw: string = await this.request(
+      `/dns/query?name=${encodeURIComponent(cleanDomain)}&type=${encodeURIComponent(cleanType)}`,
+      http.RequestMethod.GET,
+      '',
+      6000
+    );
+    const elapsed: number = Math.max(1, Date.now() - startedAt);
+    const parsed: Record<string, Object> = JSON.parse(raw) as Record<string, Object>;
+    const answers: LexiDnsAnswerEntry[] = [];
+    const rawAnswers: Object | undefined = parsed['Answer'];
+    if (Array.isArray(rawAnswers)) {
+      const list: Object[] = rawAnswers as Object[];
+      for (let i: number = 0; i < list.length; i++) {
+        const entry: Record<string, Object> = list[i] as Record<string, Object>;
+        const dataText: string = String(entry?.['data'] ?? '').trim();
+        if (dataText.length === 0) {
+          continue;
+        }
+        answers.push({
+          name: String(entry?.['name'] ?? cleanDomain),
+          type: Number(entry?.['type'] ?? 0),
+          ttl: Number(entry?.['TTL'] ?? 0),
+          data: dataText
+        });
+      }
+    }
+    return {
+      status: Number(parsed['Status'] ?? 0),
+      answers: answers,
+      durationMs: elapsed
+    };
+  }
+
+  async getRules(): Promise<LexiRuleEntry[]> {
+    const raw: string = await this.request('/rules', http.RequestMethod.GET, '', 6000);
+    const parsed: Record<string, Object> = JSON.parse(raw) as Record<string, Object>;
+    const rawRules: Object | undefined = parsed['rules'];
+    if (!Array.isArray(rawRules)) {
+      return [];
+    }
+    const list: Object[] = rawRules as Object[];
+    const entries: LexiRuleEntry[] = [];
+    for (let i: number = 0; i < list.length; i++) {
+      const obj: Record<string, Object> = list[i] as Record<string, Object>;
+      const extraRaw: Object | undefined = obj['extra'];
+      const extra: Record<string, Object> | null = (extraRaw !== undefined && extraRaw !== null && typeof extraRaw === 'object')
+        ? (extraRaw as Record<string, Object>) : null;
+      entries.push({
+        index: Number(obj['index'] ?? i),
+        ruleType: String(obj['type'] ?? 'MATCH').toUpperCase(),
+        payload: String(obj['payload'] ?? ''),
+        targetProxy: String(obj['proxy'] ?? 'DIRECT'),
+        hitCount: extra !== null ? Number(extra['hitCount'] ?? 0) : 0,
+        disabled: extra !== null && extra['disabled'] === true,
+        source: 'live'
+      });
+    }
+    return entries;
+  }
+
+  async getExternalProviders(): Promise<ExternalResourceItem[]> {
+    const items: ExternalResourceItem[] = [];
+    const fetchCategory = async (endpoint: string, category: 'ProxyProvider' | 'RuleProvider'): Promise<void> => {
+      try {
+        const raw: string = await this.request(endpoint, http.RequestMethod.GET, '', 5000);
+        const parsed: Record<string, Object> = JSON.parse(raw) as Record<string, Object>;
+        const mapObj: Object | undefined = parsed['providers'];
+        if (mapObj === undefined || mapObj === null || typeof mapObj !== 'object') {
+          return;
+        }
+        const record: Record<string, Object> = mapObj as Record<string, Object>;
+        const keys: string[] = Object.keys(record);
+        for (let i: number = 0; i < keys.length; i++) {
+          const providerName: string = keys[i];
+          const entry: Record<string, Object> = record[providerName] as Record<string, Object>;
+          const vehicleRaw: string = String(entry?.['vehicleType'] ?? 'HTTP');
+          if (vehicleRaw === 'Compatible') {
+            continue;
+          }
+          const vehicleType: 'HTTP' | 'File' | 'Inline' = vehicleRaw === 'File'
+            ? 'File' : (vehicleRaw === 'Inline' ? 'Inline' : 'HTTP');
+          const count: number = category === 'ProxyProvider'
+            ? (Array.isArray(entry?.['proxies']) ? (entry['proxies'] as Object[]).length : 0)
+            : Number(entry?.['ruleCount'] ?? 0);
+          const updatedAt: string = String(entry?.['updatedAt'] ?? '').trim();
+          const formattedDate: string = updatedAt.length >= 16
+            ? updatedAt.substring(0, 16).replace('T', ' ') : (updatedAt || '已加载');
+          items.push({
+            id: `${category}_${providerName}`,
+            name: providerName,
+            category: category,
+            vehicleType: vehicleType,
+            behaviorText: String(entry?.['behavior'] ?? (category === 'ProxyProvider' ? 'Proxy' : 'Rule')),
+            entriesCount: count,
+            sizeText: vehicleType,
+            updatedAtText: formattedDate,
+            url: '',
+            isUpdating: false
+          });
+        }
+      } catch (_err) {
+        // Ignore when endpoint is unavailable.
+      }
+    };
+    await fetchCategory('/providers/proxies', 'ProxyProvider');
+    await fetchCategory('/providers/rules', 'RuleProvider');
+    return items;
+  }
+
+  async updateProxyProvider(name: string): Promise<void> {
+    await this.request(`/providers/proxies/${encodeURIComponent(name)}`, http.RequestMethod.PUT, '', 30000);
+  }
+
+  async updateRuleProvider(name: string): Promise<void> {
+    await this.request(`/providers/rules/${encodeURIComponent(name)}`, http.RequestMethod.PUT, '', 30000);
   }
 
   async getLocalIntranetIp(): Promise<string> {

@@ -15,9 +15,12 @@
 
 ## 实现与验证
 
-后台运行仅使用普通权限 `ohos.permission.KEEP_BACKGROUND_RUNNING` 和 `dataTransfer` 模式，不依赖受限 ACL 权限。连接完成前会确认长时任务申请与首次通知进度更新成功；失败时释放隧道并显示原因。
+后台保活按设备和权限能力自动分级回落：
+1. 若已获得 `ohos.permission.KEEP_BACKGROUND_RUNNING_SPECIAL_SCENARIO` 且经用户授权，优先申请 `specialScenarioProcessing` 长时任务。
+2. 在鸿蒙 PC / 2in1 设备上回落至 `taskKeeping` 长时任务，并配合 `RunningLock` 保活。
+3. 在未授予特殊场景权限的手机/平板设备上，回落至普通权限 `ohos.permission.KEEP_BACKGROUND_RUNNING` 的 `dataTransfer` 实况窗模式。
 
-数据传输通知每分钟更新一次，包含系统要求的 `downloadTemplate`。模板的 `progressValue` 表示完成百分比，持续 VPN 会话保持未完成状态，真实累计流量显示在通知文字中，不将字节数误作百分比。用户关闭后台通知后，不会在返回应用时自动重建任务，需要主动重新连接。系统撤销任务和通知更新失败会记录诊断日志，并在应用中提示。
+连接完成前会确认长时任务申请与首次进度更新成功；失败时释放隧道并显示原因。`dataTransfer` 通知定期更新包含系统要求的 `downloadTemplate`，`progressValue` 在 `1..99` 区间动态推进（保持未完成状态），真实累计流量显示在通知文字中。用户关闭后台通知后，不会在返回应用时自动重建任务，需要主动重新连接；系统挂起/撤销任务与异常退出事件均记录诊断日志，并在满足条件时尝试恢复。
 
 返回前台和前台运行期间会核对系统中是否存在本应用的 VPN 网卡，避免只凭旧的 `running` 文件或仍可访问的本地控制端口显示“已连接”。诊断记录分别保存在应用沙箱内的 `runtime-ui.log`、`runtime-vpn.log`，包含系统任务取消、进程退出详细原因及资源超限事件，每个文件最多约 64 KiB。
 

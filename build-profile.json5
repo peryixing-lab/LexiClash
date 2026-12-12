@@ -13,7 +13,8 @@
         "buildOption": {
           "strictMode": {
             "caseSensitiveCheck": true,
-            "useNormalizedOHMUrl": true
+            "useNormalizedOHMUrl": true,
+            "apiCompatibilityCheck": "error"
           }
         }
       }

@@ -1,0 +1,49 @@
+{
+  "shortcuts": [
+    {
+      "shortcutId": "lexi_toggle_vpn",
+      "label": "$string:shortcut_toggle_vpn",
+      "icon": "$media:layered_image",
+      "wants": [
+        {
+          "bundleName": "com.lovexjy.lexiclash",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "lexiAction": "toggle_vpn"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "lexi_test_delay",
+      "label": "$string:shortcut_test_delay",
+      "icon": "$media:layered_image",
+      "wants": [
+        {
+          "bundleName": "com.lovexjy.lexiclash",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "lexiAction": "test_delay"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "lexi_open_dns",
+      "label": "$string:shortcut_open_dns",
+      "icon": "$media:layered_image",
+      "wants": [
+        {
+          "bundleName": "com.lovexjy.lexiclash",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "lexiAction": "open_dns"
+          }
+        }
+      ]
+    }
+  ]
+}
