@@ -38,7 +38,7 @@
 
 **`跃萤（LexiClash）`** 基于前序项目 [OHClash](https://github.com/peryixing-lab/OHClash) 持续演进而来，参考并适配了 [FlClash](https://github.com/chen08209/FlClash) 的 Go 内核封装与 [ClashMeta（mihomo）](https://github.com/MetaCubeX/mihomo) 分支源码，为鸿蒙设备提供原生界面与系统级 TUN 接管体验。
 
-> **测试与免责说明**：鸿蒙版已通过「跃萤」马甲开启应用市场邀请测试（[在华为应用市场打开测试邀请](https://appgallery.huawei.com/link/invite-test-wap?taskId=5c5ebbec01fb416dd46f188d5ba1aac5&invitationCode=1A8x50GW2nI)），支持 `ohos.permission.KEEP_BACKGROUND_RUNNING_SPECIAL_SCENARIO` 权限保活。**本软件仅供参考与学习**，采用 [GNU GPL v3.0](LICENSE) 开源协议，不提供任何形式的担保；项目**不提供任何代理节点或订阅服务**，使用者需自行准备配置。
+> **测试与免责说明**：鸿蒙版已通过「跃萤」马甲开启应用市场邀请测试（[在华为应用市场打开测试邀请](https://appgallery.huawei.com/apptest/eWk8pOcovd)），支持 `ohos.permission.KEEP_BACKGROUND_RUNNING_SPECIAL_SCENARIO` 权限保活。**本软件仅供参考与学习**，采用 [GNU GPL v3.0](LICENSE) 开源协议，不提供任何形式的担保；项目**不提供任何代理节点或订阅服务**，使用者需自行准备配置。
 
 ---
 
