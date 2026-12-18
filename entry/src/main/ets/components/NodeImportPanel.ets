@@ -83,7 +83,7 @@ export struct NodeImportPanel {
       const trimmed: string = this.uriBatchText.trim();
       if (trimmed.length === 0) {
         this.feedbackIsError = true;
-        this.feedbackText = '请粘贴至少一条节点分享链接（支持 socks5://、http://、ss://、vmess://、vless://、trojan://、hy2://、tuic://、anytls:// 或 Base64）';
+        this.feedbackText = '请先输入节点 URI 或 Base64 编码的配置内容';
         return;
       }
       const batch: ClashUriBatchResult = ClashUriParser.parseBatchUris(trimmed);
@@ -178,7 +178,7 @@ export struct NodeImportPanel {
             this.feedbackText = '';
           })
 
-        Text('手动填写 (SOCKS5 等)')
+        Text('手动填写')
           .fontSize(12)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.inputMode === 'manual' ? this.palette.onPrimary : this.palette.onSurface)
@@ -196,7 +196,7 @@ export struct NodeImportPanel {
 
       if (this.inputMode === 'uri') {
         Row({ space: 8 }) {
-          Text('支持多条 URI 换行分隔或 Base64 订阅内容')
+          Text('支持批量导入，每行一条 URI')
             .fontSize(11)
             .fontColor(this.palette.onSurfaceVariant)
             .layoutWeight(1)
@@ -224,7 +224,7 @@ export struct NodeImportPanel {
         .alignItems(VerticalAlign.Center)
 
         TextArea({
-          placeholder: '多条 URI 请使用换行分隔（支持 Base64 编码）\n示例: socks5://user:pass@1.2.3.4:1080#落地节点',
+          placeholder: '粘贴节点 URI 或 Base64 编码的配置内容',
           text: this.uriBatchText
         })
           .height(104)

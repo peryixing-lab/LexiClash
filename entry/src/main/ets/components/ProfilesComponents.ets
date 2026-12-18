@@ -1032,7 +1032,7 @@ export struct ProfilesMainView {
             } else if (this.addProfileTab === 'file') {
               Column({ space: 6 }) {
                 Row() {
-                  Text(this.store.localeLang === 'en_US' ? 'YAML / Base64 / Node URIs' : 'YAML 配置、Base64 或节点分享链接')
+                  Text(this.store.localeLang === 'en_US' ? 'YAML / Base64 / Node URIs' : 'YAML 配置、Base64 或节点 URI')
                     .fontSize(13)
                     .fontColor(this.palette.onSurfaceVariant)
                     .layoutWeight(1)
@@ -1055,7 +1055,7 @@ export struct ProfilesMainView {
                 .width('100%')
                 .alignItems(VerticalAlign.Center)
                 TextArea({
-                  placeholder: '粘贴 Clash YAML、Base64 或多条 socks5:// / ss:// / trojan:// / vmess:// / vless:// / hy2:// 链接',
+                  placeholder: this.store.localeLang === 'en_US' ? 'Paste your configuration or enter one node URI per line' : '粘贴配置内容，或每行输入一条节点 URI',
                   text: this.newProfileFileYaml
                 })
                   .height(160)

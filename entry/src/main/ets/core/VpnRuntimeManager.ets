@@ -404,6 +404,8 @@ export class VpnRuntimeManager {
         // connection that can survive backgrounding.
         await this.startKeepAlive(true);
       } catch (error) {
+        // Authorization can fail before the extension writes any status. Cancel its pending start too.
+        this.requestVpnStop();
         try {
           await this.releaseVpn();
         } catch (_releaseErr) {

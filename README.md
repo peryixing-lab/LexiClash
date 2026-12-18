@@ -81,7 +81,7 @@
 
 前往 [GitHub Releases](https://github.com/peryixing-lab/LexiClash/releases) 获取发布包：
 
-- `v1.3.0` 提供 **ARM64 未签名 HAP** 与 `SHA256SUMS.txt`；
+- `v1.3.1` 提供 **ARM64 未签名 HAP** 与 `SHA256SUMS.txt`。
 - 未签名 HAP 需使用你自己的华为开发者证书与设备调试 Profile 签名后方可安装，或直接按下方步骤从源码构建运行。仓库与 Release 均不随包提供个人签名证书、密钥或调试配置。
 
 ### 2. 分应用代理快速取包名技巧
@@ -94,6 +94,13 @@
 4. 填入「应用包名」列表并勾选保存即可（更多限制与用法见 [分应用代理说明](docs/app-routing.md)）。
 
 <details open>
+<summary><code>v1.3.1</code> 版本更新记录</summary>
+
+- 修复了一些已知问题。
+
+</details>
+
+<details>
 <summary>展开查看：<code>v1.3.0</code> 版本更新记录</summary>
 
 - **导入闭环与云同步**：支持 `clash://` DeepLink、Scan Kit 扫码/相册识图、`DocumentViewPicker` 本地文件选取与窗口拖拽导入；新增明文 / AES-256-GCM 加密本地备份恢复与真实 WebDAV 云同步；

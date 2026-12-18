@@ -1,6 +1,6 @@
 // MonitorComponents.ets — Standalone Mobile Views for Live Connections, Requests, DNS Queries, External Resources & Logs
 
-import { bundleManager, common } from '@kit.AbilityKit';
+import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { ImmersiveTitleStyle } from '../common/ImmersiveTitleStyle';
@@ -1373,17 +1373,6 @@ export struct LogsMonitorPage {
     this.logsSource.replaceAll(items, sig);
   }
 
-  private async resolveAppVersionLabel(): Promise<string> {
-    try {
-      const info: bundleManager.BundleInfo = await bundleManager.getBundleInfoForSelf(
-        bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT
-      );
-      return `${info.versionName} (${info.versionCode})`;
-    } catch (_err) {
-      return '1.3.0';
-    }
-  }
-
   private async copyDiagnosticBundle(): Promise<void> {
     if (this.isExportingDiag) {
       return;
@@ -1391,8 +1380,7 @@ export struct LogsMonitorPage {
     this.isExportingDiag = true;
     this.diagFeedback = '';
     try {
-      const ver: string = await this.resolveAppVersionLabel();
-      const report: string = this.store.buildDiagnosticReportText(ver);
+      const report: string = this.store.buildDiagnosticReportText();
       await pasteboard.getSystemPasteboard().setData(
         pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, report)
       );
@@ -1417,8 +1405,7 @@ export struct LogsMonitorPage {
     this.isExportingDiag = true;
     this.diagFeedback = '';
     try {
-      const ver: string = await this.resolveAppVersionLabel();
-      const report: string = this.store.buildDiagnosticReportText(ver);
+      const report: string = this.store.buildDiagnosticReportText();
       const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const docPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(ctx);
       const stamp: string = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);

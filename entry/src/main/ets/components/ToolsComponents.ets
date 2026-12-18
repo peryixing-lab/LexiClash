@@ -1,6 +1,7 @@
-import { bundleManager, common } from '@kit.AbilityKit';
+import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
+import { VERSION_NAME } from 'BuildProfile';
 import { ImmersiveTitleStyle } from '../common/ImmersiveTitleStyle';
 import { BackupSyncService } from '../core/BackupSyncService';
 // ToolsComponents.ets — Mobile FlClash Tools & Settings View with ImmersivePage
@@ -172,7 +173,6 @@ export struct ToolsMainView {
   @State backupBusy: boolean = false;
   @State backupStatusMsg: string = '';
   @State selectedWebdavFile: string = '';
-  @State appVersionLabel: string = 'v1.3.0';
 
   private toolsNavStack: NavPathStack = new NavPathStack();
   private store: AppStateStore = AppStateStore.getInstance();
@@ -206,7 +206,7 @@ export struct ToolsMainView {
         return;
       }
       const pass: string = this.backupPassphraseInput.trim();
-      const content: string = await this.store.exportBackupContentAsync(pass, this.appVersionLabel.replace(/^v/, ''));
+      const content: string = await this.store.exportBackupContentAsync(pass);
       const docPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(hostCtx);
       const saveOpts: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
       saveOpts.newFileNames = [BackupSyncService.buildBackupFileName(pass.length > 0)];
@@ -302,10 +302,7 @@ export struct ToolsMainView {
     this.commitWebdavInputs();
     this.backupBusy = true;
     try {
-      const err: string = await this.store.uploadBackupToWebdavAsync(
-        this.backupPassphraseInput,
-        this.appVersionLabel.replace(/^v/, '')
-      );
+      const err: string = await this.store.uploadBackupToWebdavAsync(this.backupPassphraseInput);
       this.showBackupFeedback(err.length === 0
         ? (isEn ? 'Uploaded backup to WebDAV' : '已上传最新配置备份至 WebDAV')
         : err);
@@ -387,13 +384,6 @@ export struct ToolsMainView {
     BackNavigationCoordinator.register('tools', (): boolean => {
       return this.navigateBackSubPage();
     });
-    bundleManager.getBundleInfoForSelf(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT)
-      .then((info: bundleManager.BundleInfo): void => {
-        if (info.versionName && info.versionName.length > 0) {
-          this.appVersionLabel = `v${info.versionName} (${info.versionCode})`;
-        }
-      })
-      .catch((): void => {});
   }
 
   aboutToDisappear(): void {
@@ -699,7 +689,7 @@ export struct ToolsMainView {
                     ToolsGroupedRowItem({
                       iconRes: $r('sys.symbol.info_circle'),
                       titleText: I18n.t('about', this.selectedLocaleLang),
-                      subtitleText: '',
+                      subtitleText: VERSION_NAME,
                       palette: this.palette,
                       onTapAction: (): void => {
                         this.openSubPage('about');
@@ -1476,7 +1466,7 @@ export struct ToolsMainView {
                     .fontSize(16)
                     .fontWeight(FontWeight.Bold)
                     .fontColor(this.palette.onSurface)
-                  Text('本软件是基于 Clash.Meta（mihomo）内核的开源网络代理客户端，仅提供配置管理、规则分流与流量转发等本地工具功能。\n本软件自身不提供任何代理服务器、节点、订阅、机场或网络接入服务，也不与任何此类服务的提供者存在合作、代理或担保关系。')
+                  Text('本软件是基于 Clash.Meta（mihomo）内核的开源网络代理客户端，仅提供配置管理、规则分流与流量转发等本地工具功能。\n本软件不提供代理服务器、节点、订阅或网络接入服务，也不与此类服务的提供者存在合作、代理或担保关系。')
                     .fontSize(13)
                     .lineHeight(20)
                     .fontColor(this.palette.onSurfaceVariant)
@@ -1546,7 +1536,7 @@ export struct ToolsMainView {
                     .fontWeight(FontWeight.Bold)
                     .fontColor(this.palette.onSurface)
 
-                  Text(this.appVersionLabel)
+                  Text(VERSION_NAME)
                     .fontSize(13)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.primary)

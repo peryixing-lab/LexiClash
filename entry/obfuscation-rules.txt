@@ -118,6 +118,9 @@ groupsCount
 proxiesCount
 rulesCount
 yamlContent
+localProxyNames
+prepend
+append
 
 # LexiProxyChainDraft / LexiSavedProxySelection / DashboardWidgetConfigItem
 profileId

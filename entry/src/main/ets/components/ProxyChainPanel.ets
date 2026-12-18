@@ -737,7 +737,7 @@ export struct ProxyChainPanel {
           .width('100%')
         } else {
           Column({ space: 8 }) {
-            Text('点击下方导入的配置节点依次添加，至少需要 2 个节点（例如：机场节点 → SOCKS5 落地）')
+            Text('请按转发顺序从下方选择至少 2 个节点。')
               .fontSize(12)
               .fontColor(this.palette.onSurfaceVariant)
               .textAlign(TextAlign.Center)

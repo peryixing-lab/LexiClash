@@ -1,6 +1,7 @@
 // AppStateStore.ets — Application state and runtime persistence.
 
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { VERSION_NAME } from 'BuildProfile';
 import {
   AppAccessItem,
   ColorStyleKind,
@@ -15,6 +16,7 @@ import {
   LogLevelKind,
   LexiProxyChainDraft,
   LexiSavedProxySelection,
+  LocalProxyNames,
   NavBarStyleKind,
   OutboundIpModel,
   OutboundModeType,
@@ -658,7 +660,7 @@ export class AppStateStore {
     };
   }
 
-  async exportBackupContentAsync(passphrase: string = '', appVersion: string = '1.3.0'): Promise<string> {
+  async exportBackupContentAsync(passphrase: string = '', appVersion: string = VERSION_NAME): Promise<string> {
     return await BackupSyncService.encodeBackup(this.buildPortablePersistedStateJson(), passphrase, appVersion);
   }
 
@@ -773,7 +775,7 @@ export class AppStateStore {
     return list;
   }
 
-  async uploadBackupToWebdavAsync(passphrase: string = '', appVersion: string = '1.3.0'): Promise<string> {
+  async uploadBackupToWebdavAsync(passphrase: string = '', appVersion: string = VERSION_NAME): Promise<string> {
     try {
       const content: string = await this.exportBackupContentAsync(passphrase, appVersion);
       const fileName: string = BackupSyncService.buildBackupFileName(passphrase.trim().length > 0);
@@ -2925,41 +2927,46 @@ export class AppStateStore {
   }
 
   async syncProfileById(profileId: string): Promise<string> {
-    let target: ProfileSubscriptionModel | null = null;
-    for (let i = 0; i < this.profiles.length; i++) {
-      if (this.profiles[i].id === profileId) {
-        target = this.profiles[i];
-        break;
-      }
-    }
+    const target: ProfileSubscriptionModel | undefined = this.profiles.find(
+      (profile: ProfileSubscriptionModel): boolean => profile.id === profileId);
     if (!target || target.isUpdating) {
       return '';
     }
     target.isUpdating = true;
-    this.notify();
-
-    const channel: SubscriptionUpdateChannel = target.updateChannel ?? 'auto';
-    const proxyPort: number = this.isRunning ? this.mixedPort : 0;
-    const fetchRes: SubscriptionFetchResult = await this.core.fetchSubscriptionFromUrl(target.url, channel, proxyPort);
-    target.isUpdating = false;
-    if (!fetchRes.ok) {
+    this.notify(false);
+    try {
+      const channel: SubscriptionUpdateChannel = target.updateChannel ?? 'auto';
+      const proxyPort: number = this.isRunning ? this.mixedPort : 0;
+      const fetchRes: SubscriptionFetchResult = await this.core.fetchSubscriptionFromUrl(target.url, channel, proxyPort);
+      if (!fetchRes.ok) { return fetchRes.errorMessage; }
+      const converted: LexiProfileParseOutcome = await this.normalizeAndConvertProfileContent(fetchRes.yamlContent);
+      if (!this.profiles.includes(target)) { return '配置已删除，已取消更新'; }
+      if (!converted.ok) { return converted.errorMessage; }
+      return this.applySubscriptionUpdate(target, fetchRes, converted);
+    } catch (error) {
+      return (error as Error).message;
+    } finally {
+      target.isUpdating = false;
       this.notify();
-      return fetchRes.errorMessage;
     }
+  }
 
-    const converted: LexiProfileParseOutcome = await this.normalizeAndConvertProfileContent(fetchRes.yamlContent);
-    if (!converted.ok) {
-      this.notify();
-      return converted.errorMessage;
-    }
-    const finalYaml: string = converted.yamlContent;
-    const parsed: ParsedYamlSummary = converted.summary;
-
-    if (!this.profiles.some((profile: ProfileSubscriptionModel): boolean => profile.id === profileId)) { return '配置已删除，已取消更新'; }
+  private applySubscriptionUpdate(
+    target: ProfileSubscriptionModel, fetchRes: SubscriptionFetchResult, converted: LexiProfileParseOutcome
+  ): string {
+    // Read the latest edits after the download, including changes made while it was in flight.
+    const local: LocalProxyNames = target.localProxyNames ??
+      YamlProfileParser.inferLegacyLocalProxyNames(target.yamlContent, converted.summary.parsedNodes);
+    const finalYaml: string = ClashUriParser.mergeLocalProxies(converted.yamlContent, converted.summary.proxiesCount,
+      target.yamlContent, local);
+    const parsed: ParsedYamlSummary = finalYaml === converted.yamlContent
+      ? converted.summary : YamlProfileParser.parseYaml(finalYaml);
+    if (!parsed.valid) { return parsed.errorMessage; }
     if (this.currentProfileId === target.id && !this.hasManagedRuntime()) {
       const error: string = this.prepareProfileChange(finalYaml);
-      if (error.length > 0) { this.notify(); return error; }
+      if (error.length > 0) { return error; }
     }
+    target.localProxyNames = local;
     target.yamlContent = finalYaml;
     target.usedUploadBytes = fetchRes.uploadBytes;
     target.usedDownloadBytes = fetchRes.downloadBytes;
@@ -2977,7 +2984,6 @@ export class AppStateStore {
         this.restartVpnAfterConfigChangeAsync();
       }
     }
-    this.notify();
     return '';
   }
 
@@ -3048,6 +3054,9 @@ export class AppStateStore {
       yamlContent: yamlContent
     };
 
+    if (sourceType === 'url') {
+      newProf.localProxyNames = { prepend: [], append: [] };
+    }
     this.profiles.push(newProf);
     this.currentProfileId = id;
     this.applyParsedProfileToRuntime(summary);
@@ -3058,30 +3067,66 @@ export class AppStateStore {
     return '';
   }
 
-  saveProfileYaml(profileId: string, newYaml: string): ParsedYamlSummary {
+  private localProxyNamesAfterEdit(
+    profile: ProfileSubscriptionModel, nodes: ProxyNodeItem[], added?: LocalProxyNames
+  ): LocalProxyNames {
+    const local: LocalProxyNames = profile.localProxyNames ?? YamlProfileParser.inferLegacyLocalProxyNames(profile.yamlContent);
+    const prepend: Set<string> = new Set<string>(local.prepend.concat(added?.prepend ?? []));
+    const append: Set<string> = new Set<string>(local.append.concat(added?.append ?? []));
+    // Direct YAML edits have no sequence operation. Only names added by this edit are new local nodes.
+    const previous: Set<string> = new Set<string>();
+    if (added === undefined) {
+      for (const node of YamlProfileParser.parseYaml(profile.yamlContent).parsedNodes) {
+        previous.add(node.name);
+      }
+    }
+    const next: LocalProxyNames = { prepend: [], append: [] };
+    let beforeSubscription: boolean = true;
+    for (const node of nodes) {
+      if (prepend.has(node.name)) {
+        next.prepend.push(node.name);
+      } else if (append.has(node.name)) {
+        next.append.push(node.name);
+      } else if (added === undefined && !previous.has(node.name)) {
+        (beforeSubscription ? next.prepend : next.append).push(node.name);
+      } else {
+        beforeSubscription = false;
+      }
+    }
+    return next;
+  }
+
+  saveProfileYaml(profileId: string, newYaml: string, added?: LocalProxyNames): ParsedYamlSummary {
     newYaml = YamlProfileParser.normalizeInput(newYaml);
     const summary: ParsedYamlSummary = YamlProfileParser.parseYaml(newYaml);
     if (!summary.valid) {
       return summary;
     }
-    if (!this.profiles.some((profile: ProfileSubscriptionModel): boolean => profile.id === profileId)) {
+    const prof: ProfileSubscriptionModel | undefined = this.profiles.find(
+      (profile: ProfileSubscriptionModel): boolean => profile.id === profileId);
+    if (!prof) {
       summary.valid = false; summary.errorMessage = '配置不存在'; return summary;
+    }
+    let local: LocalProxyNames | undefined = undefined;
+    if (prof.sourceType === 'url') {
+      try {
+        local = this.localProxyNamesAfterEdit(prof, summary.parsedNodes, added);
+      } catch (error) {
+        summary.valid = false;
+        summary.errorMessage = (error as Error).message;
+        return summary;
+      }
     }
     if (this.currentProfileId === profileId && !this.hasManagedRuntime()) {
       const error: string = this.prepareProfileChange(newYaml);
       if (error.length > 0) { summary.valid = false; summary.errorMessage = error; return summary; }
     }
-    for (let i = 0; i < this.profiles.length; i++) {
-      if (this.profiles[i].id === profileId) {
-        const prof: ProfileSubscriptionModel = this.profiles[i];
-        prof.yamlContent = newYaml;
-        prof.lastUpdatedText = '刚刚';
-        prof.proxiesCount = summary.proxiesCount;
-        prof.groupsCount = summary.groupsCount;
-        prof.rulesCount = summary.rulesCount;
-        break;
-      }
-    }
+    prof.localProxyNames = local;
+    prof.yamlContent = newYaml;
+    prof.lastUpdatedText = '刚刚';
+    prof.proxiesCount = summary.proxiesCount;
+    prof.groupsCount = summary.groupsCount;
+    prof.rulesCount = summary.rulesCount;
     if (this.currentProfileId === profileId) {
       this.applyParsedProfileToRuntime(summary);
       if (this.hasManagedRuntime()) {
@@ -3110,7 +3155,7 @@ export class AppStateStore {
     if (seqResult.errorMessage.length > 0) {
       return seqResult.errorMessage;
     }
-    const saved: ParsedYamlSummary = this.saveProfileYaml(profileId, seqResult.yamlContent);
+    const saved: ParsedYamlSummary = this.saveProfileYaml(profileId, seqResult.yamlContent, seqResult.addedNames);
     if (!saved.valid) {
       return saved.errorMessage.length > 0 ? saved.errorMessage : '更新节点序列后 YAML 无效';
     }
@@ -3395,7 +3440,7 @@ export class AppStateStore {
     };
   }
 
-  buildDiagnosticReportText(appVersion: string = ''): string {
+  buildDiagnosticReportText(): string {
     const vpnStatus: LexiVpnRuntimeStatus = this.vpnManager.getRuntimeStatus();
     const prof: ProfileSubscriptionModel | null = this.getCurrentProfile();
     const activeNode: ProxyNodeItem | null = this.getActiveSelectedProxyNode();
@@ -3409,7 +3454,7 @@ export class AppStateStore {
     const heartbeatAge: number = vpnStatus.updatedAt > 0 ? Math.max(0, Date.now() - vpnStatus.updatedAt) : -1;
     const summary: LexiDiagnosticSummary = {
       generatedAt: new Date().toISOString(),
-      appVersion: appVersion || '1.3.0',
+      appVersion: VERSION_NAME,
       running: this.isRunning,
       vpnEnabled: this.vpnEnabled,
       outboundMode: this.outboundMode,

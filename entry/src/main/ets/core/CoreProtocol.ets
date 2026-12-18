@@ -138,6 +138,12 @@ export interface ProxyGroupItem {
   hidden: boolean;
 }
 
+// Keep credentials and transport options in yamlContent only.
+export interface LocalProxyNames {
+  prepend: string[];
+  append: string[];
+}
+
 export interface ProfileSubscriptionModel {
   id: string;
   label: string;
@@ -157,6 +163,7 @@ export interface ProfileSubscriptionModel {
   proxiesCount: number;
   rulesCount: number;
   yamlContent: string;
+  localProxyNames?: LocalProxyNames;
 }
 
 export interface TrackerRecordItem {

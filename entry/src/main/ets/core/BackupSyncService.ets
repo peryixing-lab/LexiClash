@@ -2,6 +2,7 @@
 import { util } from '@kit.ArkTS';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { rcp } from '@kit.RemoteCommunicationKit';
+import { VERSION_NAME } from 'BuildProfile';
 
 export interface LexiBackupEnvelope {
   format: string;
@@ -102,7 +103,7 @@ export class BackupSyncService {
         format: BackupSyncService.BACKUP_FORMAT,
         schemaVersion: BackupSyncService.SCHEMA_VERSION,
         exportedAt: exportedAt,
-        appVersion: appVersion || '1.3.0',
+        appVersion: appVersion || VERSION_NAME,
         encrypted: false,
         payload: stateJson
       };
@@ -139,7 +140,7 @@ export class BackupSyncService {
       format: BackupSyncService.BACKUP_FORMAT,
       schemaVersion: BackupSyncService.SCHEMA_VERSION,
       exportedAt: exportedAt,
-      appVersion: appVersion || '1.3.0',
+      appVersion: appVersion || VERSION_NAME,
       encrypted: true,
       kdf: 'PBKDF2-SHA256',
       iterations: BackupSyncService.KDF_ITERATIONS,

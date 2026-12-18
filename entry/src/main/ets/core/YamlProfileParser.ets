@@ -1,8 +1,8 @@
 // Profile outline parser for display. Complete configuration validation belongs to the proxy core.
 
 import { buffer } from '@kit.ArkTS';
-import { ClashProxyEntry, ClashUriBatchResult, ClashUriParser } from './ClashUriParser';
-import { ProxyGroupItem, ProxyGroupKind, ProxyNodeItem } from './CoreProtocol';
+import { ClashProfileProxyItem, ClashProxyEntry, ClashUriBatchResult, ClashUriParser } from './ClashUriParser';
+import { LocalProxyNames, ProxyGroupItem, ProxyGroupKind, ProxyNodeItem } from './CoreProtocol';
 import { LexiYamlField, ProxyChainConfig } from './ProxyChainConfig';
 
 export interface ParsedYamlSummary {
@@ -98,6 +98,47 @@ rules:
     if (/^(mixed-port|port|proxies|proxy-groups|proxy-providers|rules|dns|mode)\s*:/m.test(clean)) { return clean; }
     const decoded: string = YamlProfileParser.tryDecodeBase64(clean);
     return decoded.length > 0 ? decoded : clean;
+  }
+
+  // Older profiles only have the merged YAML. The editor wrote blocks at the edges of the list
+  // and inserted their quoted names at the start of the first selector, leaving Auto untouched.
+  static inferLegacyLocalProxyNames(yaml: string, downloaded: ProxyNodeItem[] = []): LocalProxyNames {
+    const local: LocalProxyNames = { prepend: [], append: [] };
+    if (!/^\s*-\s+name: "/m.test(yaml)) { return local; }
+    const summary: ParsedYamlSummary = YamlProfileParser.parseYaml(yaml);
+    const selector: ProxyGroupItem | undefined = summary.parsedGroups.find(
+      (group: ProxyGroupItem): boolean => group.groupType === 'Selector');
+    if (!summary.valid || !selector || selector.nodeNames.length === 0) { return local; }
+    const first: string = JSON.stringify(selector.nodeNames[0]);
+    if (!yaml.includes('- ' + first) && !yaml.includes('proxies: [' + first)) { return local; }
+    const auto: ProxyGroupItem | undefined = summary.parsedGroups.find(
+      (group: ProxyGroupItem): boolean => group.name === 'Auto' && group.groupType === 'URLTest');
+    const upstream: Set<string> = new Set<string>(auto?.nodeNames ?? []);
+    const current: Set<string> = new Set<string>(downloaded.map((node: ProxyNodeItem): string => node.name));
+    const blocks: ClashProfileProxyItem[] = ClashUriParser.listProfileProxyBlocks(yaml);
+    const generated: Set<string> = new Set<string>();
+    for (const block of blocks) {
+      const lines: string[] = block.rawBlockLines;
+      if (!upstream.has(block.name) && lines.length >= 4 &&
+        lines[0].trim() === '- name: ' + JSON.stringify(block.name) &&
+        lines[1].trim() === 'type: ' + block.protocol && /^server: ".*"$/.test(lines[2].trim()) &&
+        /^port: \d+$/.test(lines[3].trim())) {
+        generated.add(block.name);
+      }
+    }
+    if (generated.size === blocks.length) { return local; }
+    const injected: Set<string> = new Set<string>();
+    for (const name of selector.nodeNames) {
+      if (!generated.has(name) || current.has(name)) { break; }
+      injected.add(name);
+    }
+    let start: number = 0;
+    let end: number = blocks.length;
+    while (start < end && injected.has(blocks[start].name)) { start++; }
+    while (end > start && injected.has(blocks[end - 1].name)) { end--; }
+    local.prepend = blocks.slice(0, start).map((item: ClashProfileProxyItem): string => item.name);
+    local.append = blocks.slice(end).map((item: ClashProfileProxyItem): string => item.name);
+    return local;
   }
 
   static parseYaml(rawInput: string): ParsedYamlSummary {

@@ -9,6 +9,7 @@ const { spawnSync } = require('node:child_process');
 const tsPath = process.env.LEXI_TYPESCRIPT_PATH || '/Applications/DevEco-Studio.app/Contents/tools/hvigor/hvigor/node_modules/typescript';
 const ts = require(tsPath);
 const root = path.resolve(__dirname, '..');
+const appJson = JSON.parse(fs.readFileSync(path.join(root, 'AppScope/app.json5'), 'utf8'));
 const cases = [];
 function test(name, fn) { cases.push({ name, fn }); }
 
@@ -44,6 +45,10 @@ function runtime({
     launchAsync: async (filesDir, secret) => {
       vpnState.nativeLaunchCalls.push({ filesDir, secret });
       return vpnHooks.launchAsync ? vpnHooks.launchAsync(filesDir, secret) : '';
+    },
+    launchProxyAsync: async (filesDir, secret) => {
+      vpnState.proxyLaunchCalls.push({ filesDir, secret });
+      return vpnHooks.launchProxyAsync ? vpnHooks.launchProxyAsync(filesDir, secret) : '';
     },
     startTunAsync: async fd => {
       vpnState.nativeStartTunCalls.push(fd);
@@ -189,6 +194,7 @@ function runtime({
     const source = fs.readFileSync(file, 'utf8');
     const output = ts.transpileModule(source, { fileName: file.replace(/\.ets$/, '.ts'), compilerOptions: { target: ts.ScriptTarget.ES2021, module: ts.ModuleKind.CommonJS } });
     const requireLocal = specifier => {
+      if (specifier === 'BuildProfile') return { VERSION_NAME: appJson.app.versionName };
       if (specifier === '@kit.ArkTS') return {
         buffer: { Buffer, from: Buffer.from },
         util: {
@@ -744,6 +750,139 @@ test('Profiles: subscription update invalidates removed chain nodes', async () =
   const saved = r.store.saveProfileYaml(r.store.currentProfileId, fixture.replaceAll('出口 B', 'New Exit'));
   assert.equal(saved.valid, true); assert.notEqual(r.store.getProxyChainValidationError(), '');
 });
+test('Profiles: manual and automatic refresh preserve local nodes, credentials, selection and order after restart', async () => {
+  const r = runtime();
+  try {
+    r.httpState.response.result = fixture;
+    assert.equal(await r.store.addNewProfile('订阅', 'https://sub.example/config', 'url', ''), '');
+    const id = r.store.currentProfileId;
+    const local = r.uriParser.buildEntryFromManualForm({
+      protocol: 'socks5', name: '本地入口', server: 'local.example', port: 1080,
+      username: 'alice', password: 'p:#,word', clientFingerprint: '', udp: true, network: 'tcp'
+    });
+    assert.equal(r.store.importNodesToProfile(id, 'prepend', [local]), '');
+    assert.equal(r.store.importUriTextToProfile(id, 'append', 'https://bob:pass@exit.local:8443#本地出口'), '');
+    r.store.selectProxyInGroup(r.store.proxyGroups[0].id, '本地出口');
+    r.store.persistState();
+    r.AppStateStore.instance = null;
+    const store = r.AppStateStore.getInstance();
+    store.initialize('/sandbox');
+    const profile = store.getCurrentProfile();
+    r.httpState.response.result = fixture.replaceAll('出口 B', '新出口').replace('third.example', 'updated.example');
+    assert.equal(await store.syncProfileById(id), '');
+    const expected = ['本地入口', '入口, A', '新出口', 'C', '本地出口'];
+    assert.deepEqual(Array.from(store.getImportedProfileNodes(), n => n.name), expected);
+    assert.equal(store.getNodeByName('C').server, 'updated.example');
+    assert.equal(store.proxyGroups[0].selectedName, '本地出口');
+    assert.equal(profile.proxiesCount, expected.length);
+    const merged = profile.yamlContent;
+    assert.ok(merged.includes('password: "p:#,word"'));
+    assert.ok(merged.includes('tls: true'));
+    assert.equal(await store.checkAndRunAutoUpdateProfilesAsync(Date.now() + 25 * 3600000), 1);
+    assert.equal(profile.yamlContent, merged, 'repeated refresh must be idempotent');
+    assert.deepEqual(Array.from(store.proxyGroups[0].nodeNames).filter(n => n.startsWith('本地')), ['本地入口', '本地出口']);
+    assert.equal(store.applyProfileProxiesEdit(id, [], [], ['本地入口']), '');
+    assert.equal(await store.syncProfileById(id), '');
+    assert.deepEqual(Array.from(store.getImportedProfileNodes(), n => n.name), expected.slice(1));
+  } finally { r.dispose(); }
+});
+test('Profiles: preserve only the edited subscription’s additions across refreshes and name collisions', async () => {
+  const r = runtime();
+  try {
+    r.httpState.response.result = fixture;
+    assert.equal(await r.store.addNewProfile('订阅 A', 'https://sub.example/a', 'url', ''), '');
+    const first = r.store.getCurrentProfile();
+    const local = r.uriParser.parseUri('http://me:pw@my.example:8080#C');
+    assert.equal(r.store.applyProfileProxiesEdit(first.id, [], [local], []), '');
+    assert.equal(r.store.getNodeByName('C (2)').server, 'my.example');
+    assert.equal(await r.store.addNewProfile('订阅 B', 'https://sub.example/b', 'url', ''), '');
+    const second = r.store.getCurrentProfile();
+    r.httpState.response.result = 'socks5://upstream.example:1080#C%20(2)\nss://YWVzLTI1Ni1nY206cGFzcw@other.example:443#Other';
+    assert.equal(await r.store.syncProfileById(first.id), '');
+    assert.equal(second.yamlContent, fixture);
+    assert.equal(r.store.getNodeByName('C (2)'), null);
+    r.store.selectProfile(first.id);
+    assert.equal(r.store.getNodeByName('C (2)').server, 'my.example');
+    assert.equal(r.store.getImportedProfileNodes().filter(n => n.name === 'C (2)').length, 1);
+    assert.equal(r.store.getNodeByName('C'), null);
+    assert.equal(await r.store.syncProfileById(second.id), '');
+    assert.ok(!second.yamlContent.includes('my.example'));
+    assert.ok(second.yamlContent.includes('upstream.example'));
+  } finally { r.dispose(); }
+});
+test('Profiles: upgrade older mixed YAML and URI subscriptions without pinning obsolete upstream nodes', async () => {
+  const r = runtime();
+  try {
+    for (const source of [fixture, 'http://old.example:80#Old\nsocks5://old.example:1080#Old2']) {
+      r.httpState.response.result = source;
+      assert.equal(await r.store.addNewProfile('旧版订阅', 'https://sub.example/legacy', 'url', ''), '');
+      const profile = r.store.getCurrentProfile();
+      const pre = r.uriParser.parseUri('socks5://u:p@pre.example:1080#Pre');
+      const post = r.uriParser.parseUri('http://u:p@post.example:8080#Post');
+      profile.yamlContent = r.uriParser.applyProxiesSequenceEdit(profile.yamlContent, [pre], [post], []).yamlContent;
+      delete profile.localProxyNames; // 1.3.0 only persisted the merged YAML.
+      r.httpState.response.result = 'http://new.example:80#New';
+      assert.equal(await r.store.syncProfileById(profile.id), '');
+      assert.deepEqual(Array.from(r.store.getImportedProfileNodes(), n => n.name), ['Pre', 'New', 'Post']);
+    }
+  } finally { r.dispose(); }
+});
+test('Profiles: edits while refreshing and raw YAML changes survive backup, failed fetch and indentation changes', async () => {
+  const r = runtime();
+  try {
+    r.httpState.response.result = fixture;
+    assert.equal(await r.store.addNewProfile('订阅', 'https://sub.example/yaml', 'url', ''), '');
+    const id = r.store.currentProfileId;
+    const refresh = r.store.syncProfileById(id);
+    assert.equal(r.store.importUriTextToProfile(id, 'append', 'socks5://u:pw@exit.local:1080#Local'), '');
+    assert.equal(await refresh, '');
+    const edited = r.store.getCurrentProfile().yamlContent.replace('password: "pw"', 'password: "new: #pw"')
+      .replace('proxy-groups:', '  - {name: Extra, type: http, server: another.local, port: 8800}\nproxy-groups:');
+    assert.equal(r.store.saveProfileYaml(id, edited).valid, true);
+    const backup = await r.store.exportBackupContentAsync();
+    r.store.deleteProfile(id);
+    assert.equal(await r.store.restoreBackupContentAsync(backup), '');
+    r.httpState.response.result = 'not a subscription';
+    assert.notEqual(await r.store.syncProfileById(id), '');
+    assert.equal(r.store.getCurrentProfile().yamlContent, edited);
+    r.httpState.response.result = 'proxies:\n    - {name: Remote, type: http, server: new.example, port: 8080}\n' +
+      'proxy-groups:\n    - {name: Pick, type: select, proxies: [Remote, DIRECT]}\nrules:\n    - MATCH,Pick\n';
+    assert.equal(await r.store.syncProfileById(id), '');
+    const yaml = r.store.getCurrentProfile().yamlContent;
+    const check = spawnSync('python3', ['-c', 'import sys,json,yaml; print(json.dumps(yaml.safe_load(sys.stdin)))'],
+      { input: yaml, encoding: 'utf8' });
+    assert.equal(check.status, 0, check.stderr);
+    const merged = JSON.parse(check.stdout);
+    assert.deepEqual(merged.proxies.map(n => n.name), ['Remote', 'Local', 'Extra']);
+    assert.equal(merged.proxies[1].password, 'new: #pw');
+    assert.deepEqual(merged['proxy-groups'][0].proxies, ['Local', 'Extra', 'Remote', 'DIRECT']);
+    assert.deepEqual(merged.rules, ['MATCH,Pick']);
+  } finally { r.dispose(); }
+});
+test('Profiles: changed selectors still expose local nodes and unsupported lists do not replace working data', async () => {
+  const r = runtime();
+  try {
+    r.httpState.response.result = fixture;
+    assert.equal(await r.store.addNewProfile('订阅', 'https://sub.example/groups', 'url', ''), '');
+    const profile = r.store.getCurrentProfile();
+    assert.equal(r.store.importUriTextToProfile(profile.id, 'prepend', 'http://local.example:80#Local'), '');
+    r.httpState.response.result = 'proxies: [\n  {name: Remote, type: http, server: remote.example, port: 80}\n]\n' +
+      'proxy-groups:\n  - name: Pick\n    type: select\n    proxies: [\n      Remote, DIRECT\n    ]\n';
+    assert.equal(await r.store.syncProfileById(profile.id), '');
+    assert.deepEqual(Array.from(r.store.proxyGroups[0].nodeNames), ['Local', 'Remote', 'DIRECT']);
+    r.httpState.response.result = 'proxy-providers:\n  Plan: {type: file, path: plan.yaml}\n' +
+      'proxy-groups:\n  - name: Pick\n    type: select\n    use: [Plan]\n';
+    assert.equal(await r.store.syncProfileById(profile.id), '');
+    assert.ok(profile.yamlContent.includes('use: [Plan]'));
+    assert.ok(profile.yamlContent.includes('proxies: ["Local"]'));
+    assert.equal(profile.proxiesCount, 1);
+    const saved = profile.yamlContent;
+    r.httpState.response.result = 'members: &members [DIRECT]\nproxy-groups:\n  - name: Pick\n    type: select\n    proxies: *members\n';
+    assert.notEqual(await r.store.syncProfileById(profile.id), '');
+    assert.equal(profile.isUpdating, false);
+    assert.equal(profile.yamlContent, saved);
+  } finally { r.dispose(); }
+});
 test('Profiles: base64 YAML and share-link URIs convert to complete YAML while invalid inputs are rejected', async () => {
   const r = runtime();
   assert.equal(await r.store.addNewProfile('base64', '', 'file', Buffer.from(fixture).toString('base64')), '');
@@ -891,6 +1030,8 @@ test('VPN: authorization denial and TUN failure leave VPN disconnected with erro
     assert.equal(denied.store.isRunning, false);
     assert.equal(denied.store.vpnEnabled, false);
     assert.match(denied.store.lastOperationError, /未授权/);
+    assert.equal(denied.store.vpnManager.shouldKeepVpnRunning(), false);
+    assert.equal(denied.vpnState.proxyLaunchCalls.length, 0);
   } finally {
     denied.dispose();
   }
@@ -916,6 +1057,7 @@ test('VPN: authorization denial and TUN failure leave VPN disconnected with erro
     assert.equal(tunFail.store.isRunning, false);
     assert.equal(tunFail.store.vpnEnabled, false);
     assert.match(tunFail.store.lastOperationError, /bad tun fd 77/);
+    assert.equal(tunFail.vpnState.proxyLaunchCalls.length, 0);
     assert.equal(tunFail.vpnState.tunDestroyed, 1);
     assert.equal(tunFail.vpnState.nativeStopCalls, 1);
   } finally {
@@ -2003,12 +2145,18 @@ test('TUN: all connections use the system VPN and settings reconnect preserves a
     assert.equal(r.store.isRunning, false);
     assert.equal(r.store.vpnEnabled, false);
     await r.store.addNewProfile('主配置', '', 'file', fixture);
+    const backup = JSON.parse(await r.store.exportBackupContentAsync());
+    const legacy = JSON.parse(backup.payload);
+    legacy.tunModeEnabled = false;
+    backup.payload = JSON.stringify(legacy);
+    assert.equal(await r.store.restoreBackupContentAsync(JSON.stringify(backup)), '');
+    assert.equal(JSON.parse(r.disk.get('/sandbox/yueying-state.json')).tunModeEnabled, undefined);
     r.store.addAppAccessEntry('com.example.browser', 'Browser');
     r.store.setAppAccessEnabled(true); r.store.setAppAccessMode('whitelist');
     pair(r); r.store.chainConnected = true; r.store.connectedChainNames = ['入口, A', '出口 B'];
     assert.equal(await r.store.toggleRunningAsync(), true);
     assert.equal(r.vpnState.tunCreates.length, 1);
-    assert.equal(r.vpnState.tunCreates.length, 1);
+    assert.equal(r.vpnState.proxyLaunchCalls.length, 0);
     assert.equal(r.store.setTunSettings('gvisor', 1500), '');
     assert.equal(r.store.hasPendingTunChanges(), true);
     assert.equal(r.vpnState.tunCreates.length, 1);
@@ -2090,7 +2238,8 @@ for (const staleDisabledSetting of [false, true]) {
       if (staleDisabledSetting) {
         r.store.persistState();
         const saved = JSON.parse(r.disk.get('/sandbox/yueying-state.json'));
-        saved.tunEnabled = false; // Ignore the obsolete local-proxy preference during migration.
+        saved.tunEnabled = false;
+        saved.tunModeEnabled = false;
         r.disk.set('/sandbox/yueying-state.json', JSON.stringify(saved));
         r.store.initialize('/sandbox');
       }
@@ -2098,6 +2247,7 @@ for (const staleDisabledSetting of [false, true]) {
       assert.equal(await r.store.connectProxyChainAsync(), '');
       assert.equal(r.store.vpnEnabled, true);
       assert.equal(r.vpnState.tunCreates.length, 1);
+      assert.equal(r.vpnState.proxyLaunchCalls.length, 0);
       const starts = r.vpnState.startCalls.length;
       // Change a running chain's exit and make the confirmation fail once.
       r.store.removeProxyChainNode('出口 B'); r.store.addProxyChainNode('C');
@@ -2954,9 +3104,9 @@ test('P1 Diagnostics: real /dns/query diagnostic probe, quick override rules, an
     r.RuntimeDiagnostics.watch('/sandbox', 'ui');
     r.RuntimeDiagnostics.record('Sub https://sub.secret.example/api?token=abc password=my-pass vless://uuid@host:443#n Bearer super.jwt.token');
     r.store.appendLog('info', 'Test', 'Sub', 'Imported ss://YWVzLTI1Ni1nY206cGFzcw@1.2.3.4:8388#node secret=topsecret');
-    const report = r.store.buildDiagnosticReportText('1.3.0 (1000003)');
+    const report = r.store.buildDiagnosticReportText();
     assert.ok(report.includes('# Yueying Sanitized Diagnostic Report'));
-    assert.ok(report.includes('Version: 1.3.0 (1000003)'));
+    assert.equal(report.split('\n').find(line => line.startsWith('Version:')), `Version: ${appJson.app.versionName}`);
     assert.ok(!report.includes('sub.secret.example'));
     assert.ok(!report.includes('my-pass'));
     assert.ok(!report.includes('super.jwt.token'));
@@ -3114,11 +3264,11 @@ test('P2 External Resources & CSPRNG: validates downloaded GeoData before replac
 });
 
 test('P3 Release Hygiene: version metadata, en/base string parity, and ArkGuard keep-rules stay aligned', () => {
-  const appJson = JSON.parse(fs.readFileSync(path.join(root, 'AppScope/app.json5'), 'utf8'));
   const entryPkg = JSON.parse(fs.readFileSync(path.join(root, 'entry/oh-package.json5'), 'utf8'));
   const entryBuild = JSON.parse(fs.readFileSync(path.join(root, 'entry/build-profile.json5'), 'utf8'));
-  assert.equal(appJson.app.versionName, '1.3.0');
-  assert.equal(appJson.app.versionCode, 1000003);
+  assert.equal(appJson.app.versionName, '1.3.1');
+  assert.equal(appJson.app.versionCode, 200612084);
+  assert.equal(appJson.app.buildVersion, '4');
   assert.equal(entryPkg.version, appJson.app.versionName);
 
   const checkParity = (baseRel, enRel) => {
@@ -3141,6 +3291,7 @@ test('P3 Release Hygiene: version metadata, en/base string parity, and ArkGuard 
   assert.ok(!/^\s*-enable-string-property-obfuscation\b/m.test(rulesText), 'Do not obfuscate string-literal JSON keys');
   const ruleLines = new Set(rulesText.split(/\r?\n/).map(line => line.trim()));
   for (const criticalProp of [
+    'localProxyNames', 'prepend', 'append',
     'favoriteNodeNames', 'tunSettings', 'networkSettings', 'overrideRules',
     'sessionId', 'cleanupComplete', 'accessControl', 'bundleNames',
     'lexiAction', 'trafficText', 'statusLabel', 'modeLabel',
@@ -3213,7 +3364,8 @@ test('P0 BackupSyncService: round-trips plain & AES-256-GCM backups, rejects bad
     r.store.saveWebdavSettings('https://dav.example.com/dav/', 'alice', 'super-secret-pass', 'Yueying', false);
 
     // Encrypted AES-256-GCM round-trip + exclude WebDAV password from portable snapshot.
-    const encrypted = await r.store.exportBackupContentAsync('passphrase-123', '1.3.0');
+    const encrypted = await r.store.exportBackupContentAsync('passphrase-123');
+    assert.equal(JSON.parse(encrypted).appVersion, appJson.app.versionName);
     assert.ok(!encrypted.includes('super-secret-pass'), 'WebDAV password must not leak into backup');
     assert.ok(!encrypted.includes('backup.test'), 'Encrypted payload must not expose plaintext');
 
@@ -3234,7 +3386,7 @@ test('P0 BackupSyncService: round-trips plain & AES-256-GCM backups, rejects bad
     // WebDAV test -> upload -> list -> restore
     assert.equal(await r.store.testWebdavConnectionAsync(), '');
     assert.equal(r.store.webdavConnected, true);
-    assert.equal(await r.store.uploadBackupToWebdavAsync('cloud-key', '1.3.0'), '');
+    assert.equal(await r.store.uploadBackupToWebdavAsync('cloud-key'), '');
     const list = await r.store.listWebdavBackupsAsync();
     assert.equal(list.length, 1);
     assert.ok(list[0].endsWith('.yybackup'));

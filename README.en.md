@@ -82,7 +82,7 @@ From left to right: Dashboard, Proxies, Profiles, and Tools pages (screenshots s
 
 Download release packages from [GitHub Releases](https://github.com/peryixing-lab/LexiClash/releases):
 
-- `v1.3.0` provides an **ARM64 unsigned HAP** and `SHA256SUMS.txt`;
+- `v1.3.1` provides an **ARM64 unsigned HAP** and `SHA256SUMS.txt`.
 - Unsigned HAPs must be signed with your own Huawei developer certificate and device debugging profile before installation, or built and run directly from source using the steps below. Neither the repository nor Releases include personal signing certificates, keys, or debugging profiles.
 
 ### 2. Quick Tip: Extracting Package Names for Per-App Routing
@@ -95,6 +95,13 @@ Enter and check app package names under **Tools → Per-App Proxy** to control r
 4. Add it to the "App Package Names" list, check it, and save (see [Per-App Routing Guide](docs/app-routing.md) for more limitations and usage details).
 
 <details open>
+<summary><code>v1.3.1</code> Release Notes</summary>
+
+- Fixed several known issues.
+
+</details>
+
+<details>
 <summary>Expand: <code>v1.3.0</code> Release Notes</summary>
 
 - **Import Loop & Cloud Sync**: Supports `clash://` DeepLink, Scan Kit QR/album scanning, `DocumentViewPicker` local file picking, and window drag-and-drop import; adds plaintext / AES-256-GCM encrypted local backup & restore and real WebDAV cloud sync;
