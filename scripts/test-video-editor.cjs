@@ -12,6 +12,7 @@ function deferred() { let resolve; const promise = new Promise(r => { resolve = 
 function runtime(hooks = {}) {
   const files = new Map([['file:///input.mp4', { size: 10000, valid: true }]]);
   const handles = new Map();
+  const handleModes = new Map();
   const cache = new Map();
   const calls = { clip: [], tasks: [], stopped: [], order: [], notifications: [], saved: [], cancelled: false };
   const context = { filesDir: '/sandbox', cacheDir: '/cache', abilityInfo: { bundleName: 'com.lovexjy.lexiclash', name: 'EntryAbility' },
@@ -22,9 +23,12 @@ function runtime(hooks = {}) {
     OpenMode: { READ_ONLY: 0, WRITE_ONLY: 1, READ_WRITE: 2, CREATE: 4, TRUNC: 8 },
     open: async (name, mode) => {
       if (!files.has(name) || (mode & 8)) files.set(name, { size: 0, valid: false });
-      const fd = nextFd++; handles.set(fd, name); return { fd };
+      const fd = nextFd++; handles.set(fd, name); handleModes.set(fd, mode); return { fd };
     },
-    close: async file => { handles.delete(typeof file === 'number' ? file : file.fd); },
+    close: async file => {
+      const fd = typeof file === 'number' ? file : file.fd;
+      handles.delete(fd); handleModes.delete(fd);
+    },
     statSync: input => ({ size: files.get(locate(input)).size }),
     accessSync: name => files.has(name), mkdirSync: name => files.set(name, { size: 0 }),
     write: async (fd, data) => files.set(locate(fd), { size: data.byteLength, valid: true }),
@@ -32,7 +36,8 @@ function runtime(hooks = {}) {
     unlinkSync: name => files.delete(name),
     copyFile: async (from, to) => { calls.saved.push(locate(to)); files.set(locate(to), files.get(locate(from))); }
   };
-  const metadata = { durationMs: 20000, width: 1280, height: 720, rotation: 0, actualStartMs: 0, actualEndMs: 0 };
+  const metadata = { durationMs: 20000, width: 1280, height: 720, rotation: 0, actualStartMs: 0, actualEndMs: 0,
+    hasAudio: hooks.hasAudio !== undefined ? hooks.hasAudio : true };
   const native = {
     probeVideo: async fd => {
       assert.ok(handles.has(fd));
@@ -40,6 +45,8 @@ function runtime(hooks = {}) {
       return { ...metadata };
     },
     clipVideo: async (input, output, start, end) => {
+      // OH_AVMuxer_Create requires O_RDWR on destination fd.
+      assert.ok((handleModes.get(output) & fileIo.OpenMode.READ_WRITE) !== 0, 'clipVideo output fd must be opened READ_WRITE');
       calls.clip.push({ input, output, start, end });
       calls.cancelled = false;
       if (hooks.clipGate) await hooks.clipGate.promise;
@@ -50,12 +57,33 @@ function runtime(hooks = {}) {
     cancelVideoClip: () => { calls.cancelled = true; }, getVideoClipProgress: () => 50
   };
   const media = {
-    ContainerFormatType: { CFT_MPEG_4: 'mp4' }, CodecMimeType: { VIDEO_AVC: 'video/avc', AUDIO_AAC: 'audio/mp4a-latm' },
+    ContainerFormatType: { CFT_MPEG_4: 'mp4' },
+    CodecMimeType: { VIDEO_AVC: 'video/avc', AUDIO_AAC: 'audio/mp4a-latm' },
+    AVImageQueryOptions: { AV_IMAGE_QUERY_NEXT_SYNC: 0, AV_IMAGE_QUERY_CLOSEST_SYNC: 2 },
+    createAVImageGenerator: async () => ({
+      fdSrc: null,
+      fetchFrameByTime: async () => ({ release() {} }),
+      release: async () => {}
+    }),
     createAVTranscoder: async () => {
+      if (hooks.transcoder801) {
+        const err = new Error('Capability not supported');
+        err.code = 801;
+        throw err;
+      }
       const handlers = {};
       const transcoder = {
         on: (event, handler) => { handlers[event] = handler; },
-        prepare: async config => { calls.config = config; if (hooks.prepareFails) throw Error('Unsupported media'); },
+        prepare: async config => {
+          assert.ok((handleModes.get(transcoder.fdDst) & fileIo.OpenMode.READ_WRITE) !== 0, 'AVTranscoder fdDst must be opened READ_WRITE');
+          calls.config = config;
+          if (hooks.prepareFails) throw Error('Unsupported media');
+          if (hooks.prepare801) {
+            const err = new Error('Capability not supported');
+            err.code = 801;
+            throw err;
+          }
+        },
         start: async () => {
           calls.order.push('start');
           if (hooks.encodingStarted) hooks.encodingStarted.resolve();
@@ -100,8 +128,10 @@ function runtime(hooks = {}) {
   };
   const kits = {
     '@kit.CoreFileKit': { fileIo, fileUri: { getUriFromPath: file => 'file://' + file }, picker: { DocumentViewPicker: class {
+      async select() { return ['file:///input.mp4']; }
       async save() { return ['file:///chosen.mp4']; }
     } } },
+    '@kit.ImageKit': { image: {} },
     '@kit.MediaLibraryKit': { photoAccessHelper: { PhotoViewPicker: class { async select() { return { photoUris: ['file:///input.mp4'] }; } }, PhotoViewMIMETypes: { VIDEO_TYPE: 'video/*' } } },
     '@kit.MediaKit': { media }, '@kit.BackgroundTasksKit': { backgroundTaskManager }, '@kit.BasicServicesKit': {},
     '@kit.AbilityKit': {
@@ -109,6 +139,11 @@ function runtime(hooks = {}) {
       bundleManager: { BundleFlag: { GET_BUNDLE_INFO_WITH_APPLICATION: 1 }, getBundleInfoForSelf: async () => ({ appInfo: { accessTokenId: 1 } }) },
       wantAgent: { OperationType: { START_ABILITY: 1 }, WantAgentFlags: { UPDATE_PRESENT_FLAG: 1 }, getWantAgent: async info => info }
     }, 'libvideo_editor.so': native
+  };
+  const canIUse = cap => {
+    if (hooks.noTranscoder && cap === 'SystemCapability.Multimedia.Media.AVTranscoder') return false;
+    if (hooks.noRemux && (cap === 'SystemCapability.Multimedia.Media.Spliter' || cap === 'SystemCapability.Multimedia.Media.Muxer')) return false;
+    return true;
   };
   function load(name) {
     if (cache.has(name)) return cache.get(name).exports;
@@ -122,7 +157,7 @@ function runtime(hooks = {}) {
       throw Error('Unmocked import: ' + specifier);
     };
     vm.runInNewContext(compiled.outputText, { module, exports: module.exports, require: requireMock, console,
-      setInterval, clearInterval, canIUse: () => true }, { filename: name + '.ets' });
+      setTimeout, clearTimeout, setInterval, clearInterval, canIUse }, { filename: name + '.ets' });
     return module.exports;
   }
   const { VideoEditingModel: model } = load('VideoEditingModel');
@@ -159,6 +194,40 @@ test('A completed file is published only after the encoder releases and a media 
   assert.equal(r.calls.tasks.length, 0); assert.equal(r.handles.size, 0);
   assert.ok(![...r.files.keys()].some(name => /temporary|partial/.test(name)));
   assert.equal(await r.service.saveOutput(r.context), true); assert.deepEqual(r.calls.saved, ['file:///chosen.mp4']);
+});
+test('Devices without AVTranscoder export directly via lossless MP4 remux', async () => {
+  const r = runtime({ noTranscoder: true });
+  assert.equal(r.service.supportsTranscode(), false);
+  await r.service.openSource('file:///input.mp4', 'Example');
+  await r.service.exportVideo(r.context, options);
+  const state = r.service.snapshot();
+  assert.equal(state.phase, 'completed');
+  assert.equal(state.remuxOnly, true);
+  assert.equal(state.outputBytes, 5000);
+  assert.equal(r.calls.clip.length, 1);
+  assert.equal(r.calls.order.length, 0);
+  assert.equal(r.handles.size, 0);
+  assert.ok(![...r.files.keys()].some(name => /temporary|partial/.test(name)));
+});
+test('Runtime AVTranscoder 801 capability error falls back cleanly to lossless remux', async () => {
+  const r = runtime({ prepare801: true });
+  await r.service.openSource('file:///input.mp4', 'Example');
+  await r.service.exportVideo(r.context, options);
+  const state = r.service.snapshot();
+  assert.equal(state.phase, 'completed');
+  assert.equal(state.remuxOnly, true);
+  assert.equal(state.outputBytes, 5000);
+  assert.equal(r.handles.size, 0);
+});
+test('Silent videos omit audio transcoding parameters and local file picker loads sources', async () => {
+  const r = runtime({ hasAudio: false });
+  const chosen = await r.service.chooseVideoFile(r.context);
+  assert.equal(chosen.name, 'input.mp4');
+  assert.equal(chosen.hasAudio, false);
+  await r.service.exportVideo(r.context, options);
+  assert.equal(r.service.snapshot().phase, 'completed');
+  assert.equal(r.calls.config.audioCodec, undefined);
+  assert.equal(r.calls.config.audioBitrate, undefined);
 });
 test('Background export without the ACL fails honestly before any media job starts', async () => {
   const r = runtime(); await r.service.openSource('file:///input.mp4', 'Example');

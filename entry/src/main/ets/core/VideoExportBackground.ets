@@ -48,41 +48,74 @@ export class VideoExportBackground {
     return backgroundTaskManager.UserAuthResult.NOT_DETERMINED;
   }
 
-  private static requestConsent(
+  private static async requestConsent(
     context: common.UIAbilityContext,
     request: backgroundTaskManager.ContinuousTaskRequest
   ): Promise<backgroundTaskManager.UserAuthResult> {
-    const invokeAuth = (useDialog: boolean): Promise<backgroundTaskManager.UserAuthResult> => {
+    const notDetermined: backgroundTaskManager.UserAuthResult = backgroundTaskManager.UserAuthResult.NOT_DETERMINED;
+    const invokeAuth = (useDialog: boolean, timeoutMs: number): Promise<backgroundTaskManager.UserAuthResult> => {
       return new Promise<backgroundTaskManager.UserAuthResult>(
         (resolve: (result: backgroundTaskManager.UserAuthResult) => void, reject: (error: Error) => void): void => {
+          let settled: boolean = false;
+          const timerId: number = setTimeout((): void => {
+            if (!settled) {
+              settled = true;
+              resolve(notDetermined);
+            }
+          }, timeoutMs);
+          const finish = (res: backgroundTaskManager.UserAuthResult): void => {
+            if (settled) { return; }
+            settled = true;
+            clearTimeout(timerId);
+            resolve(res);
+          };
           try {
             if (useDialog && typeof request.requestAuthFromUserByDialog === 'function') {
               request.requestAuthFromUserByDialog(context, (result: backgroundTaskManager.UserAuthResult): void => {
-                resolve(result);
+                finish(result);
               });
             } else if (typeof request.requestAuthFromUser === 'function') {
               request.requestAuthFromUser(context, (result: backgroundTaskManager.UserAuthResult): void => {
-                resolve(result);
+                finish(result);
               });
             } else {
-              resolve(backgroundTaskManager.UserAuthResult.NOT_DETERMINED);
+              finish(notDetermined);
             }
           } catch (error) {
-            reject(error instanceof Error ? error : new Error(String(error)));
+            clearTimeout(timerId);
+            if (!settled) {
+              settled = true;
+              reject(error instanceof Error ? error : new Error(String(error)));
+            }
           }
         }
       );
     };
 
     if (typeof request.requestAuthFromUserByDialog === 'function') {
-      return invokeAuth(true).catch((_dialogErr: Error): Promise<backgroundTaskManager.UserAuthResult> => {
-        if (typeof request.requestAuthFromUser === 'function') {
-          return invokeAuth(false);
+      let dialogRes: backgroundTaskManager.UserAuthResult = notDetermined;
+      try {
+        dialogRes = await invokeAuth(true, 12000);
+      } catch (_dialogErr) {
+        dialogRes = notDetermined;
+      }
+      if (
+        dialogRes === backgroundTaskManager.UserAuthResult.GRANTED_ALWAYS ||
+        dialogRes === backgroundTaskManager.UserAuthResult.GRANTED_ONCE ||
+        dialogRes === backgroundTaskManager.UserAuthResult.DENIED
+      ) {
+        return dialogRes;
+      }
+      if (typeof request.requestAuthFromUser === 'function') {
+        try {
+          return await invokeAuth(false, 35000);
+        } catch (_bannerErr) {
+          return notDetermined;
         }
-        return Promise.resolve(backgroundTaskManager.UserAuthResult.NOT_DETERMINED);
-      });
+      }
+      return dialogRes;
     }
-    return invokeAuth(false);
+    return invokeAuth(false, 35000);
   }
 
   async start(context: common.UIAbilityContext, cancelExport: () => void): Promise<void> {
@@ -92,6 +125,8 @@ export class VideoExportBackground {
     const request: backgroundTaskManager.ContinuousTaskRequest = new backgroundTaskManager.ContinuousTaskRequest();
     request.backgroundTaskModes = [backgroundTaskManager.BackgroundTaskMode.MODE_SPECIAL_SCENARIO_PROCESSING];
     request.backgroundTaskSubmodes = [backgroundTaskManager.BackgroundTaskSubmode.SUBMODE_MEDIA_PROCESS_NORMAL_NOTIFICATION];
+    request.combinedTaskNotification = false;
+    request.continuousTaskId = -1;
     let auth: backgroundTaskManager.UserAuthResult = await VideoExportBackground.checkAuthState(context, request);
     if (auth !== backgroundTaskManager.UserAuthResult.GRANTED_ALWAYS && auth !== backgroundTaskManager.UserAuthResult.GRANTED_ONCE) {
       auth = await VideoExportBackground.requestConsent(context, request);

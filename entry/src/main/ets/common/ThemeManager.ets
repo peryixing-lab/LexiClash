@@ -28,8 +28,11 @@ export interface FlClashColorPalette {
   onSurfaceVariant: string;
   primary: string;
   onPrimary: string;
+  primaryText: string;
   primarySoft: string; // 14% alpha blend for badges/decorations
   series2: string; // 45% primary over card for upload chart / core memory
+  scrim: string;
+  shadow: string;
   ok: string;
   okContainer: string;
   onOkContainer: string;
@@ -117,6 +120,72 @@ export class ThemeManager {
     }
   ];
 
+  private static byteToHex(value: number): string {
+    const clamped: number = Math.max(0, Math.min(255, Math.round(value)));
+    const hex: string = clamped.toString(16).toUpperCase();
+    return hex.length < 2 ? '0' + hex : hex;
+  }
+
+  static hexToRgb(hex: string): number[] {
+    const clean: string = hex.length === 9 ? hex.substring(3) : (hex.startsWith('#') ? hex.substring(1) : hex);
+    if (clean.length !== 6) {
+      return [0, 0, 0];
+    }
+    const r: number = parseInt(clean.substring(0, 2), 16);
+    const g: number = parseInt(clean.substring(2, 4), 16);
+    const b: number = parseInt(clean.substring(4, 6), 16);
+    return [
+      Number.isNaN(r) ? 0 : r,
+      Number.isNaN(g) ? 0 : g,
+      Number.isNaN(b) ? 0 : b
+    ];
+  }
+
+  static luminance(hex: string): number {
+    const rgb: number[] = ThemeManager.hexToRgb(hex);
+    const linear: number[] = [0, 0, 0];
+    for (let i = 0; i < 3; i++) {
+      const c: number = rgb[i] / 255;
+      linear[i] = c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    }
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+  }
+
+  static contrast(a: string, b: string): number {
+    const la: number = ThemeManager.luminance(a);
+    const lb: number = ThemeManager.luminance(b);
+    const hi: number = la >= lb ? la : lb;
+    const lo: number = la >= lb ? lb : la;
+    return (hi + 0.05) / (lo + 0.05);
+  }
+
+  static mixHex(base: string, target: string, t: number): string {
+    const a: number[] = ThemeManager.hexToRgb(base);
+    const b: number[] = ThemeManager.hexToRgb(target);
+    const ratio: number = Math.max(0, Math.min(1, t));
+    const r: number = a[0] + (b[0] - a[0]) * ratio;
+    const g: number = a[1] + (b[1] - a[1]) * ratio;
+    const bl: number = a[2] + (b[2] - a[2]) * ratio;
+    return '#' + ThemeManager.byteToHex(r) + ThemeManager.byteToHex(g) + ThemeManager.byteToHex(bl);
+  }
+
+  static ensureContrast(fg: string, bgs: string[], toward: string, min: number): string {
+    for (let i = 0; i <= 15; i++) {
+      const candidate: string = ThemeManager.mixHex(fg, toward, i * 0.04);
+      let okAll: boolean = true;
+      for (let j = 0; j < bgs.length; j++) {
+        if (ThemeManager.contrast(candidate, bgs[j]) < min) {
+          okAll = false;
+          break;
+        }
+      }
+      if (okAll) {
+        return candidate;
+      }
+    }
+    return ThemeManager.mixHex(fg, toward, 0.6);
+  }
+
   static resolvePalette(
     themeMode: ThemeModeKind,
     seedId: string,
@@ -141,6 +210,9 @@ export class ThemeManager {
       primaryColor = isDark ? '#F2F2F7' : '#1C1C1E';
       onPrimaryColor = isDark ? '#1C1C1E' : '#FFFFFF';
     }
+    if (colorStyle !== 'monochrome') {
+      onPrimaryColor = ThemeManager.contrast('#FFFFFF', primaryColor) >= 3.0 ? '#FFFFFF' : '#1C1C1E';
+    }
 
     let pageBg: string = isDark ? (pureBlack ? '#000000' : '#0F0F12') : '#F0F0F5';
     let cardBg: string = isDark ? (pureBlack ? '#16161A' : '#222227') : '#FAFAFC';
@@ -153,6 +225,13 @@ export class ThemeManager {
       pageBg = isDark ? (pureBlack ? '#000000' : preset.tintPageDark) : preset.tintPageLight;
       cardBg = isDark ? preset.tintCardDark : preset.tintCardLight;
     }
+
+    const primaryTextColor: string = ThemeManager.ensureContrast(
+      primaryColor,
+      [cardBg, blockBg],
+      isDark ? '#FFFFFF' : '#000000',
+      4.5
+    );
 
     return {
       isDark: isDark,
@@ -167,8 +246,11 @@ export class ThemeManager {
       onSurfaceVariant: isDark ? '#9898A0' : '#6C6C74',
       primary: primaryColor,
       onPrimary: onPrimaryColor,
+      primaryText: primaryTextColor,
       primarySoft: isDark ? ('#28' + primaryColor.substring(1)) : ('#1E' + primaryColor.substring(1)),
       series2: isDark ? ('#73' + primaryColor.substring(1)) : ('#66' + primaryColor.substring(1)),
+      scrim: isDark ? '#8C000000' : '#66000000',
+      shadow: isDark ? '#55000000' : '#1E000000',
       ok: isDark ? '#4ADE80' : '#16A34A',
       okContainer: isDark ? '#173B26' : '#DCFCE7',
       onOkContainer: isDark ? '#6EE7B7' : '#15803D',

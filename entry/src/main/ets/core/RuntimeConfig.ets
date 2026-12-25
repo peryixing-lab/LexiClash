@@ -15,6 +15,8 @@ export interface LexiRuntimePolicy {
   fallback: string[];
   rules: string[];
   selections: Record<string, string>;
+  unifiedDelay?: boolean;
+  tcpConcurrent?: boolean;
 }
 
 export class RuntimeConfig {
@@ -53,15 +55,25 @@ export class RuntimeConfig {
       if (rootField) {
         const key: string = ProxyChainConfig.field(clean).key;
         if (key === 'geodata-mode') { hadGeodataMode = true; }
-        skipping = key === 'lexiclash' || key === 'mode' || key === 'geodata-mode';
+        skipping = key === 'lexiclash' || key === 'mode' || key === 'geodata-mode' ||
+          (policy.unifiedDelay !== undefined && key === 'unified-delay') ||
+          (policy.tcpConcurrent !== undefined && key === 'tcp-concurrent');
       }
       if (!skipping) { output.push(line); }
     }
     const additions: string[] = ['mode: ' + policy.mode, 'lexiclash: ' + JSON.stringify(policy)];
     if (hadGeodataMode) { additions.push('geodata-mode: false'); }
+    if (policy.unifiedDelay !== undefined) {
+      additions.push('unified-delay: ' + (policy.unifiedDelay ? 'true' : 'false'));
+    }
+    if (policy.tcpConcurrent !== undefined) {
+      additions.push('tcp-concurrent: ' + (policy.tcpConcurrent ? 'true' : 'false'));
+    }
     if (!/^keep-alive-interval\s*:/m.test(yaml)) { additions.push('keep-alive-interval: 15'); }
     if (!/^keep-alive-idle\s*:/m.test(yaml)) { additions.push('keep-alive-idle: 60'); }
-    if (!/^tcp-concurrent\s*:/m.test(yaml)) { additions.push('tcp-concurrent: true'); }
+    if (policy.tcpConcurrent === undefined && !/^tcp-concurrent\s*:/m.test(yaml)) {
+      additions.push('tcp-concurrent: true');
+    }
     output.splice(insertAt, 0, additions.join('\n'));
     return output.join('\n');
   }

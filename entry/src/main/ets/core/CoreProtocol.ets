@@ -59,7 +59,7 @@ export type ThemeModeKind = 'auto' | 'light' | 'dark';
 export type ColorStyleKind = 'vivid' | 'tinted' | 'soft' | 'monochrome';
 export type NavBarStyleKind = 'floating' | 'docked';
 export type DashboardFeedKind = 'connections' | 'requests' | 'dns';
-export type LexiMonitorTab = 'connections' | 'requests' | 'dns' | 'logs' | 'resources';
+export type LexiMonitorTab = 'connections' | 'requests' | 'dns' | 'logs' | 'resources' | 'ipPurity';
 export type LogLevelKind = 'info' | 'warning' | 'error' | 'debug';
 
 export interface CoreMethodEnvelope {

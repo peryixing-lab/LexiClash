@@ -69,6 +69,7 @@
 - **鸿蒙原生 VPN Extension 与三级后台保活**：系统 VPN 连接始终启用 TUN，支持 System / gVisor / Mixed 协议栈、MTU 调节与应用后重连，结合 `specialScenarioProcessing` / `taskKeeping` / `dataTransfer` 三级保活策略提升连接稳定性（详见 [TUN 使用说明](docs/tun.md)）。
 - **按包名分应用代理**：内置常用鸿蒙应用包名预设库，支持从截图/剪贴板自动提取包名与批量导入导出（详见 [分应用代理说明](docs/app-routing.md)）。
 - **防泄露隐私保护**：覆盖 WebRTC / STUN 防泄露、双栈 TUN 接管、代理 DNS 与 UDP 失败阻断（行为细节与真机验收步骤见 [网络隐私说明](docs/privacy.md)）。
+- **免 Key 六维 IP 纯净度检测**：参考 [IPQuality](https://github.com/peryixing-lab/IPQuality) 与 [MyIP](https://github.com/peryixing-lab/MyIP) 实现，集成多栈分流出口对照、Scamalytics / ipquery.io / proxycheck.io / IPPure 等多数据库风险因子交叉核验、IANA RDAP / `ip.guide` 原生与广播 IP 鉴定、11 项流媒体与 AI 解锁探测、多源 DNS 泄漏检测、14 个实时 DNSBL 黑名单与 SMTP 25 / 587 邮局连通性探测，支持一键打码导出 Markdown 报告（**检测结果仅供参考**）。
 - **全套可视化排障与外观定制**：内置真实 `/dns/query` 诊断、连接/请求一键加覆写规则、规则总览与域名/IP 匹配测试、外部资源校验在线更新、一键复制脱敏诊断报告以及主题与外观调节。
 
 > 当前处于持续迭代阶段，不同机型、协议与网络环境的稳定性仍需更多真机验证；完整版本记录见 [CHANGELOG.md](CHANGELOG.md)。
@@ -94,7 +95,16 @@
 4. 填入「应用包名」列表并勾选保存即可（更多限制与用法见 [分应用代理说明](docs/app-routing.md)）。
 
 <details open>
-<summary><code>v1.3.1</code> 版本更新记录</summary>
+<summary><code>v1.5.0</code> 版本更新记录（当前源码版本）</summary>
+
+- 新增免 Key 六维 **IP 纯净度检测** 工作台（参考 [IPQuality](https://github.com/peryixing-lab/IPQuality) 与 [MyIP](https://github.com/peryixing-lab/MyIP)），涵盖多源风险因子交叉核验、原生/广播 IP 鉴定、11 项流媒体与 AI 解锁、DNS 泄漏探测、实时 DNSBL 黑名单与 SMTP 25 / 587 邮局连通性检测；
+- 新增 IP 检测「仅供参考」声明（页面底部与导出 Markdown 报告均含说明），优化检测超时容错、握手后 TTFB 延迟采集与结果排版；
+- 将应用版本号升级至 `1.5.0`。
+
+</details>
+
+<details>
+<summary>展开查看：<code>v1.3.1</code> 版本更新记录</summary>
 
 - 修复了一些已知问题。
 
@@ -176,7 +186,11 @@ cd yueying
 - **[OHClash](https://github.com/peryixing-lab/OHClash)**：由我开发的前序项目，跃萤在其基础上演进迭代。
 - **[FlClash](https://github.com/chen08209/FlClash)**：参考产品交互设计，并使用、适配其 Go 内核封装。
 - **[ClashMeta / mihomo](https://github.com/MetaCubeX/mihomo)** 与 **[FlClash 的 Clash.Meta 分支](https://github.com/chen08209/Clash.Meta)**：提供核心代理引擎与适配基础。
+- **[IPQuality](https://github.com/peryixing-lab/IPQuality)**：参考其 IP 纯净度与质量体检维度设计（多数据库风险因子矩阵、Scamalytics 欺诈分、原生/广播 IP 鉴定、流媒体与 AI 解锁、实时 DNSBL 黑名单及 SMTP 25 / 587 邮局连通性）。
+- **[MyIP](https://github.com/peryixing-lab/MyIP)**：参考其多栈分流出口对照、DNS 泄漏探测及 IP 信息展示体验。
 - **[OpenHarmony Go](https://gitcode.com/openharmony-sig/ohos_golang_go)**：OpenHarmony 平台 Go 工具链支持。
+
+> **IP 检测声明**：应用内 IP 纯净度检测功能由本机直接访问公开第三方免 Key 数据源（如 `ip-api`、`Scamalytics`、`ipquery.io`、`proxycheck.io`、`IPPure`、`ipwho.is`、`IP.SB`、`IANA RDAP`、`ip.guide`、`ipleak.net` 等），**所有检测结果仅供参考，不构成绝对准确性保证**。
 
 完整的第三方来源、版本与许可声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，原作者版权信息均保留在对应源码目录中。
 

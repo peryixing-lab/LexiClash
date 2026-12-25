@@ -70,6 +70,7 @@ From left to right: Dashboard, Proxies, Profiles, and Tools pages (screenshots s
 - **Native HarmonyOS VPN Extension & 3-Tier Background Keep-Alive**: System VPN always runs with TUN enabled, supporting System / gVisor / Mixed stacks, MTU tuning, and apply-and-reconnect; combines `specialScenarioProcessing` / `taskKeeping` / `dataTransfer` 3-tier keep-alive strategies for stronger stability (see [TUN Usage Guide](docs/tun.md)).
 - **Per-App Proxy Routing by Package Name**: Includes a preset library of common HarmonyOS app package names, plus automatic package-name extraction from screenshots or clipboard and batch import/export (see [Per-App Routing Guide](docs/app-routing.md)).
 - **Leak Prevention & Privacy Protection**: Covers WebRTC / STUN leak prevention, dual-stack TUN takeover, proxy DNS, and UDP fallback blocking (see [Network Privacy Guide](docs/privacy.md) for behavioral details and device verification steps).
+- **Keyless 6-Module IP Purity Check**: Built with reference to [IPQuality](https://github.com/peryixing-lab/IPQuality) and [MyIP](https://github.com/peryixing-lab/MyIP), integrating multi-exit dual-stack comparison, multi-DB risk factor cross-checks (`Scamalytics`, `ipquery.io`, `proxycheck.io`, `IPPure`, etc.), IANA RDAP / `ip.guide` native vs broadcast detection, 11 AI & streaming unlock probes, multi-provider DNS leak detection, 14 live DNSBL checks, SMTP 25 / 587 reachability probes, and one-tap masked Markdown report export (**for reference only**).
 - **Complete Visual Diagnostics & Appearance Customization**: Built-in live `/dns/query` diagnostics, one-tap rule override creation from connections/requests, rule overview and domain/IP match testing, verified online external resource updates, one-tap redacted diagnostic report export, and theme/appearance settings.
 
 > Currently under active iteration—stability across different devices, protocols, and network environments still benefits from wider device testing; see [CHANGELOG.md](CHANGELOG.md) for full release history.
@@ -95,7 +96,16 @@ Enter and check app package names under **Tools → Per-App Proxy** to control r
 4. Add it to the "App Package Names" list, check it, and save (see [Per-App Routing Guide](docs/app-routing.md) for more limitations and usage details).
 
 <details open>
-<summary><code>v1.3.1</code> Release Notes</summary>
+<summary><code>v1.5.0</code> Release Notes (Current Source)</summary>
+
+- Added the keyless 6-module **IP Purity Check** workbench (referencing [IPQuality](https://github.com/peryixing-lab/IPQuality) and [MyIP](https://github.com/peryixing-lab/MyIP)), covering multi-DB risk factor cross-checks, native vs broadcast origin checks, 11 AI & streaming unlock tests, DNS leak detection, live DNSBL blacklists, and SMTP 25 / 587 reachability probes;
+- Added a "for reference only" disclaimer in both the IP check page footer and exported Markdown reports, improved timeout resilience, post-handshake TTFB latency measurement, and layout polish;
+- Bumped app version to `1.5.0`.
+
+</details>
+
+<details>
+<summary>Expand: <code>v1.3.1</code> Release Notes</summary>
 
 - Fixed several known issues.
 
@@ -177,7 +187,11 @@ The repository already includes the complete Go core wrapper, mihomo fork source
 - **[OHClash](https://github.com/peryixing-lab/OHClash)**: My preceding project on which LexiClash builds and evolves.
 - **[FlClash](https://github.com/chen08209/FlClash)**: Referenced for interaction design and used/adapted for its Go core wrapper.
 - **[ClashMeta / mihomo](https://github.com/MetaCubeX/mihomo)** and **[FlClash's Clash.Meta fork](https://github.com/chen08209/Clash.Meta)**: Provide the core proxy engine and adaptation foundation.
+- **[IPQuality](https://github.com/peryixing-lab/IPQuality)**: Referenced for IP purity and quality check dimensions (multi-DB risk factor matrix, Scamalytics fraud score, native vs broadcast origin detection, streaming & AI unlocks, live DNSBL blacklists, and SMTP 25 / 587 mail reachability).
+- **[MyIP](https://github.com/peryixing-lab/MyIP)**: Referenced for multi-exit dual-stack comparison, DNS leak detection, and IP inspection presentation.
 - **[OpenHarmony Go](https://gitcode.com/openharmony-sig/ohos_golang_go)**: Go toolchain support for the OpenHarmony platform.
+
+> **IP Check Disclaimer**: The built-in IP purity check queries public third-party keyless data sources directly from the device (such as `ip-api`, `Scamalytics`, `ipquery.io`, `proxycheck.io`, `IPPure`, `ipwho.is`, `IP.SB`, `IANA RDAP`, `ip.guide`, and `ipleak.net`). **All inspection results are for reference only and do not guarantee absolute accuracy.**
 
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for complete third-party attributions, versions, and license notices; original author copyrights remain intact in their respective source directories.
 

@@ -2,7 +2,11 @@ import type { Want } from '@kit.AbilityKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { connection, http, vpnExtension } from '@kit.NetworkKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
-import { BackgroundKeepAlive } from './BackgroundKeepAlive';
+import {
+  BackgroundKeepAlive,
+  LexiSpecialScenarioActivationResult,
+  LexiSpecialScenarioState
+} from './BackgroundKeepAlive';
 import { ExternalResourceItem } from './CoreProtocol';
 import { LexiRuleEntry } from './RuleMatcher';
 import { RuntimeDiagnostics } from './RuntimeDiagnostics';
@@ -590,9 +594,9 @@ export class VpnRuntimeManager {
     return false;
   }
 
-  private startKeepAlive(userInitiated: boolean = false): Promise<void> {
+  private buildKeepAliveBytesReader(): () => Promise<number> {
     let firstProbe: boolean = true;
-    return BackgroundKeepAlive.start(VpnRuntimeManager.BUNDLE_NAME, 'EntryAbility', async (): Promise<number> => {
+    return async (): Promise<number> => {
       const checkTunnel: boolean = !firstProbe;
       firstProbe = false;
       try {
@@ -610,7 +614,33 @@ export class VpnRuntimeManager {
         }
         throw err instanceof Error ? err : new Error(String(err));
       }
-    }, userInitiated);
+    };
+  }
+
+  private startKeepAlive(userInitiated: boolean = false): Promise<void> {
+    return BackgroundKeepAlive.start(
+      VpnRuntimeManager.BUNDLE_NAME,
+      'EntryAbility',
+      this.buildKeepAliveBytesReader(),
+      userInitiated
+    );
+  }
+
+  inspectSpecialScenarioKeepAliveAsync(): Promise<LexiSpecialScenarioState> {
+    return BackgroundKeepAlive.inspectSpecialScenarioStateAsync();
+  }
+
+  activateSpecialScenarioKeepAliveAsync(keepRunning: boolean): Promise<LexiSpecialScenarioActivationResult> {
+    return BackgroundKeepAlive.activateSpecialScenarioAsync(
+      VpnRuntimeManager.BUNDLE_NAME,
+      'EntryAbility',
+      this.buildKeepAliveBytesReader(),
+      keepRunning
+    );
+  }
+
+  openKeepAliveSystemSettingsAsync(): Promise<boolean> {
+    return BackgroundKeepAlive.openAppBackgroundSettingsAsync(VpnRuntimeManager.BUNDLE_NAME);
   }
 
   getKeepAliveStatus(): string {
@@ -660,7 +690,15 @@ export class VpnRuntimeManager {
       return this.runtimeIsFresh(status);
     }
     try {
-      await this.startKeepAlive();
+      if (BackgroundKeepAlive.isActive() && BackgroundKeepAlive.getActiveMode() !== 'specialScenario') {
+        await BackgroundKeepAlive.upgradeToSpecialScenarioIfAuthorizedAsync(
+          VpnRuntimeManager.BUNDLE_NAME,
+          'EntryAbility',
+          this.buildKeepAliveBytesReader()
+        );
+      } else {
+        await this.startKeepAlive();
+      }
     } catch (error) {
       // A background-task failure does not mean an existing VPN is disconnected.
       RuntimeDiagnostics.record(`VPN background task unavailable on resume: ${String(error)}`);
@@ -821,6 +859,24 @@ export class VpnRuntimeManager {
     return String(data['mode'] ?? 'rule');
   }
 
+  async getLiveProxyPort(): Promise<number> {
+    try {
+      const raw: string = await this.request('/configs', http.RequestMethod.GET, '', 1500);
+      const data: Record<string, Object> = JSON.parse(raw) as Record<string, Object>;
+      const mp: number = Number(data['mixed-port'] ?? 0);
+      if (Number.isFinite(mp) && mp >= 1024 && mp <= 65535) {
+        return mp;
+      }
+      const hp: number = Number(data['port'] ?? 0);
+      if (Number.isFinite(hp) && hp >= 1024 && hp <= 65535) {
+        return hp;
+      }
+    } catch (_err) {
+      // Fall back to configured mixedPort when controller is unavailable.
+    }
+    return 0;
+  }
+
   async setMode(mode: string): Promise<void> {
     await this.request('/configs', http.RequestMethod.PATCH, JSON.stringify({ mode: mode }));
     if (await this.getMode() !== mode) {
@@ -851,10 +907,11 @@ export class VpnRuntimeManager {
     selectionsMap: Record<string, string>,
     mode: string,
     targetGroup: string = '',
-    targetProxy: string = ''
+    targetProxy: string = '',
+    closeConnections: boolean = true
   ): Promise<void> {
     const operation: Promise<void> = this.configQueue.then((): Promise<void> =>
-      this.applyRuntimeConfig(yamlContent, selectionsMap, mode, targetGroup, targetProxy));
+      this.applyRuntimeConfig(yamlContent, selectionsMap, mode, targetGroup, targetProxy, closeConnections));
     this.configQueue = operation.catch((_error: Error): void => {});
     return operation;
   }
@@ -864,7 +921,8 @@ export class VpnRuntimeManager {
     selectionsMap: Record<string, string>,
     mode: string,
     targetGroup: string,
-    targetProxy: string
+    targetProxy: string,
+    closeConnections: boolean = true
   ): Promise<void> {
     if (this.filesDir.length === 0) {
       throw new Error('VPN 工作目录未初始化');
@@ -908,10 +966,12 @@ export class VpnRuntimeManager {
       this.writePrivateFile('proxy-selections.json', JSON.stringify(selectionsMap));
       this.writePrivateFile('config.yaml', yamlContent);
       try { await this.flushDnsCache(); } catch (_flushError) { /* Cleanup must not turn an applied config into a failed update. */ }
-      try {
-        await this.closeAllConnections();
-      } catch (_closeErr) {
-        // Connections may already be closed.
+      if (closeConnections) {
+        try {
+          await this.closeAllConnections();
+        } catch (_closeErr) {
+          // Connections may already be closed.
+        }
       }
     } catch (error) {
       if (applied && previousYaml.length > 0) {

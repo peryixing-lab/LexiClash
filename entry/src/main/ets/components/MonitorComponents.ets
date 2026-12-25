@@ -1,14 +1,16 @@
 // MonitorComponents.ets — Standalone Mobile Views for Live Connections, Requests, DNS Queries, External Resources & Logs
 
 import { common } from '@kit.AbilityKit';
-import { pasteboard } from '@kit.BasicServicesKit';
+import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { ImmersiveTitleStyle } from '../common/ImmersiveTitleStyle';
 import { ImmersiveTitleHeader } from './ImmersiveTitlePage';
 import { ImmersiveBackButton } from './ImmersiveBackButton';
 import { LexiLazyDataSource } from '../common/LazyDataSource';
 import { ResponsiveLayout } from '../common/ResponsiveLayout';
+import { PAGE_DECOR_HEIGHT, WorkspaceLayout } from '../common/WorkspaceLayout';
 import { FlClashColorPalette, I18n, ThemeManager } from '../common/ThemeManager';
+import { Radius, TypeScale } from '../common/DesignTokens';
 import {
   CoreLogRecordItem,
   DnsQueryRecordItem,
@@ -110,11 +112,11 @@ struct MonitorEmptyView {
       }
       .width(68)
       .height(68)
-      .borderRadius(24)
+      .borderRadius(Radius.XXL)
       .backgroundColor(this.palette.card)
 
       Text(this.labelText)
-        .fontSize(15)
+        .fontSize(TypeScale.HEADLINE)
         .fontWeight(FontWeight.Bold)
         .fontColor(this.palette.onSurfaceVariant)
     }
@@ -131,6 +133,7 @@ struct MonitorSearchRow {
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop keyword: string = '';
   @Prop placeholderText: string = '搜索...';
+  @Prop fullWidth: boolean = false;
   onKeywordChange: (val: string) => void = (_val: string): void => {};
 
   build() {
@@ -143,19 +146,20 @@ struct MonitorSearchRow {
         text: this.keyword
       })
         .layoutWeight(1)
-        .height(38)
-        .fontSize(13)
+        .height(40)
+        .fontSize(TypeScale.SUB)
         .fontColor(this.palette.onSurface)
         .placeholderColor(this.palette.onSurfaceVariant)
         .backgroundColor(Color.Transparent)
+        .cancelButton({ style: CancelButtonStyle.INPUT })
         .onChange((val: string): void => {
           this.onKeywordChange(val);
         })
     }
-    .width('92%')
-    .padding({ left: 14, right: 14 })
+    .width(this.fullWidth ? '100%' : '92%')
+    .padding({ left: 14, right: 12 })
     .backgroundColor(this.palette.card)
-    .borderRadius(20)
+    .borderRadius(Radius.XL)
   }
 }
 
@@ -164,11 +168,24 @@ export struct LiveConnectionsPage {
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop @Watch('refreshConnectionsSource') revisionTick: number = 0;
   @Prop showBackButton: boolean = true;
+  @Prop embeddedWorkspace: boolean = false;
   @StorageProp('lexiTopInset') titleTopInset: number = 0;
   @StorageProp('lexiBottomInset') bottomInset: number = 0;
   @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
+  @StorageProp('lexiTitleButtonWidth') titleButtonWidth: number = 0;
+  @StorageProp('lexiDecorIntegrated') decorIntegrated: boolean = false;
+  @StorageProp('lexiLiquidGlass') liquidGlassEnabled: boolean = AppStateStore.getInstance().liquidGlass;
   @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
   onBack: () => void = (): void => {};
+
+  private resolvedTitleHeight(): number {
+    return PAGE_DECOR_HEIGHT + WorkspaceLayout.effectiveTopInset(
+      this.titleTopInset,
+      this.decorIntegrated,
+      this.titleButtonWidth,
+      deviceInfo.deviceType
+    );
+  }
 
   @State @Watch('refreshConnectionsSource') searchKeyword: string = '';
   @State @Watch('refreshConnectionsSource') activeNetworkFilter: string = 'ALL';
@@ -236,7 +253,7 @@ export struct LiveConnectionsPage {
       if (this.showBackButton) {
         ImmersiveBackButton({
           palette: this.palette,
-          immersiveEnabled: this.store.liquidGlass,
+          immersiveEnabled: this.liquidGlassEnabled,
           onBack: (): void => {
             this.onBack();
           }
@@ -244,26 +261,26 @@ export struct LiveConnectionsPage {
       }
 
       Text(I18n.t('liveConnections', this.store.localeLang))
-        .fontSize(24)
+        .fontSize(TypeScale.NUMBER)
         .fontWeight(FontWeight.Bold)
         .fontColor(this.palette.onSurface)
         .layoutWeight(1)
 
       if (this.store.liveConnections.length > 0) {
-        Row({ space: 5 }) {
+        Row({ space: 4 }) {
           SymbolGlyph($r('sys.symbol.xmark'))
             .fontSize(13)
             .fontColor([this.palette.error])
           Text(this.store.localeLang === 'en_US' ? 'Close All' : '断开全部')
-            .fontSize(12)
-            .fontWeight(FontWeight.Bold)
+            .fontSize(TypeScale.CAPTION)
+            .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.error)
         }
         .height(34)
         .padding({ left: 12, right: 12 })
         .borderRadius(17)
-        .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.store.liquidGlass, false))
-        .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.store.liquidGlass, false))
+        .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
+        .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, false))
         .onClick((): void => {
           this.store.closeAllConnections();
         })
@@ -277,12 +294,12 @@ export struct LiveConnectionsPage {
   @Builder
   protocolFilterChip(tag: string, label: string) {
     Text(label)
-      .fontSize(12)
-      .fontWeight(FontWeight.Bold)
+      .fontSize(TypeScale.CAPTION)
+      .fontWeight(FontWeight.Medium)
       .fontColor(this.activeNetworkFilter === tag ? this.palette.onPrimary : this.palette.onSurface)
       .padding({ left: 12, right: 12, top: 6, bottom: 6 })
       .backgroundColor(this.activeNetworkFilter === tag ? this.palette.primary : this.palette.card)
-      .borderRadius(14)
+      .borderRadius(Radius.M)
       .onClick((): void => {
         this.activeNetworkFilter = tag;
       })
@@ -294,6 +311,7 @@ export struct LiveConnectionsPage {
       MonitorSearchRow({
         palette: this.palette,
         keyword: this.searchKeyword,
+        fullWidth: this.embeddedWorkspace,
         placeholderText: this.store.localeLang === 'en_US' ? 'Search host, process, rule...' : '搜索目标地址、进程、规则...',
         onKeywordChange: (val: string): void => {
           this.searchKeyword = val;
@@ -306,11 +324,11 @@ export struct LiveConnectionsPage {
         this.protocolFilterChip('UDP', 'UDP')
         Blank()
         Text(`${this.itemsCount} ${this.store.localeLang === 'en_US' ? 'active' : '条连接'}`)
-          .fontSize(12)
+          .fontSize(TypeScale.CAPTION)
           .fontColor(this.palette.onSurfaceVariant)
       }
-      .width('92%')
-      .constraintSize({ maxWidth: ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
+      .width(this.embeddedWorkspace ? '100%' : '92%')
+      .constraintSize({ maxWidth: this.embeddedWorkspace ? '100%' : ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
       .alignItems(VerticalAlign.Center)
 
       if (this.itemsCount === 0) {
@@ -327,19 +345,19 @@ export struct LiveConnectionsPage {
                 Column({ space: 8 }) {
                   Row({ space: 8 }) {
                     Text(conn.sourceProcess)
-                      .fontSize(14)
-                      .fontWeight(FontWeight.Bold)
+                      .fontSize(TypeScale.BODY)
+                      .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.onSurface)
                     Text(conn.network)
-                      .fontSize(10)
-                      .fontWeight(FontWeight.Bold)
+                      .fontSize(TypeScale.MICRO)
+                      .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.onSurfaceVariant)
                       .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                       .backgroundColor(this.palette.block)
-                      .borderRadius(6)
+                      .borderRadius(Radius.XS)
                     Blank()
                     Text(conn.startTimeText)
-                      .fontSize(11)
+                      .fontSize(TypeScale.CAPTION)
                       .fontColor(this.palette.onSurfaceVariant)
                     Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
                       SymbolGlyph($r('sys.symbol.xmark'))
@@ -358,33 +376,33 @@ export struct LiveConnectionsPage {
                   .alignItems(VerticalAlign.Center)
 
                   Text(conn.targetHost)
-                    .fontSize(14)
+                    .fontSize(TypeScale.SUB)
                     .fontColor(this.palette.onSurface)
                     .width('100%')
 
                   Row({ space: 8 }) {
                     Text(`${conn.ruleName}(${conn.rulePayload})`)
-                      .fontSize(11)
+                      .fontSize(TypeScale.CAPTION)
                       .fontColor(this.palette.onSurfaceVariant)
-                      .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+                      .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                       .backgroundColor(this.palette.block)
-                      .borderRadius(8)
+                      .borderRadius(Radius.S)
                     Text(`→ ${conn.exitNodeName}`)
-                      .fontSize(11)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(this.palette.primary)
+                      .fontSize(TypeScale.CAPTION)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.primaryText)
                       .layoutWeight(1)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                     Text(this.expandedRuleCardId === conn.id
                       ? (this.store.localeLang === 'en_US' ? 'Cancel' : '收起')
                       : (this.store.localeLang === 'en_US' ? '+ Rule' : '+ 规则'))
-                      .fontSize(11)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(this.palette.primary)
+                      .fontSize(TypeScale.CAPTION)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.primaryText)
                       .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                       .backgroundColor(this.palette.primarySoft)
-                      .borderRadius(10)
+                      .borderRadius(Radius.S)
                       .onClick((): void => {
                         this.expandedRuleCardId = this.expandedRuleCardId === conn.id ? '' : conn.id;
                       })
@@ -399,37 +417,37 @@ export struct LiveConnectionsPage {
                           Text(this.store.localeLang === 'en_US'
                             ? `Suffix (${AppStateStore.suggestRuleDomainSuffix(conn.targetHost)})`
                             : `主域名 (${AppStateStore.suggestRuleDomainSuffix(conn.targetHost)})`)
-                            .fontSize(11)
+                            .fontSize(TypeScale.CAPTION)
                             .fontWeight(FontWeight.Medium)
                             .fontColor(this.quickRuleScope === 'suffix' ? this.palette.onPrimary : this.palette.onSurface)
-                            .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                             .backgroundColor(this.quickRuleScope === 'suffix' ? this.palette.primary : this.palette.block)
-                            .borderRadius(10)
+                            .borderRadius(Radius.S)
                             .onClick((): void => { this.quickRuleScope = 'suffix'; })
                           Text(this.store.localeLang === 'en_US' ? 'Exact Domain' : '精确域名')
-                            .fontSize(11)
+                            .fontSize(TypeScale.CAPTION)
                             .fontWeight(FontWeight.Medium)
                             .fontColor(this.quickRuleScope === 'domain' ? this.palette.onPrimary : this.palette.onSurface)
-                            .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                             .backgroundColor(this.quickRuleScope === 'domain' ? this.palette.primary : this.palette.block)
-                            .borderRadius(10)
+                            .borderRadius(Radius.S)
                             .onClick((): void => { this.quickRuleScope = 'domain'; })
                         }
                         .width('100%')
                       }
                       Row({ space: 8 }) {
                         Button(this.store.localeLang === 'en_US' ? 'DIRECT' : '直连')
-                          .layoutWeight(1).height(34).fontSize(12).fontWeight(FontWeight.Bold)
+                          .layoutWeight(1).height(34).fontSize(TypeScale.CAPTION).fontWeight(FontWeight.Medium)
                           .fontColor(this.palette.onOkContainer).backgroundColor(this.palette.okContainer)
                           .onClick((): void => { this.applyQuickRule(conn.targetHost, 'DIRECT'); })
                         Button(this.store.localeLang === 'en_US'
                           ? `Proxy (${this.resolveProxyTargetGroup()})`
                           : `代理 (${this.resolveProxyTargetGroup()})`)
-                          .layoutWeight(1).height(34).fontSize(12).fontWeight(FontWeight.Bold)
-                          .fontColor(this.palette.primary).backgroundColor(this.palette.primarySoft)
+                          .layoutWeight(1).height(34).fontSize(TypeScale.CAPTION).fontWeight(FontWeight.Medium)
+                          .fontColor(this.palette.primaryText).backgroundColor(this.palette.primarySoft)
                           .onClick((): void => { this.applyQuickRule(conn.targetHost, this.resolveProxyTargetGroup()); })
                         Button(this.store.localeLang === 'en_US' ? 'REJECT' : '拒绝')
-                          .layoutWeight(1).height(34).fontSize(12).fontWeight(FontWeight.Bold)
+                          .layoutWeight(1).height(34).fontSize(TypeScale.CAPTION).fontWeight(FontWeight.Medium)
                           .fontColor(this.palette.onErrorContainer).backgroundColor(this.palette.errorContainer)
                           .onClick((): void => { this.applyQuickRule(conn.targetHost, 'REJECT'); })
                       }
@@ -442,19 +460,20 @@ export struct LiveConnectionsPage {
                 .width('100%')
                 .padding(16)
                 .backgroundColor(this.palette.card)
-                .borderRadius(22)
+                .borderRadius(Radius.XL)
               }
             },
             (conn: TrackerRecordItem): string => `conn_${conn.id}_${conn.downloadBytes}_${conn.uploadBytes}_${this.expandedRuleCardId === conn.id}_${this.quickRuleScope}`
           )
         }
         .cachedCount(6)
+        .scrollBar(this.embeddedWorkspace ? BarState.Auto : BarState.Off)
         .layoutWeight(1)
         .width('100%')
-        .constraintSize({ maxWidth: ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
+        .constraintSize({ maxWidth: this.embeddedWorkspace ? '100%' : ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
         .padding({
-          left: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-          right: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+          left: this.embeddedWorkspace ? 0 : ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+          right: this.embeddedWorkspace ? 0 : ResponsiveLayout.horizontalPadding(this.windowWidthVp),
           bottom: ResponsiveLayout.secondaryBottomPadding(this.bottomInset)
         })
       }
@@ -468,38 +487,42 @@ export struct LiveConnectionsPage {
   materialTitle() {
     ImmersiveTitleHeader({
       palette: this.palette,
-      immersiveEnabled: this.store.liquidGlass,
+      immersiveEnabled: this.liquidGlassEnabled,
       header: (): void => { this.pageHeader(); }
     })
   }
 
   build() {
-    NavDestination() {
-      WithTheme({ theme: ImmersiveTitleStyle.titleTheme(this.palette) }) {
-        Column() {
-          this.pageBody()
+    if (this.embeddedWorkspace) {
+      this.pageBody()
+    } else {
+      NavDestination() {
+        WithTheme({ theme: ImmersiveTitleStyle.titleTheme(this.palette) }) {
+          Column() {
+            this.pageBody()
+          }
+          .width('100%')
+          .height('100%')
+          .padding({ top: this.resolvedTitleHeight() })
         }
-        .width('100%')
-        .height('100%')
-        .padding({ top: 64 + this.titleTopInset })
       }
+      .mode(NavDestinationMode.STANDARD)
+      .hideBackButton(true)
+      .hideToolBar(true)
+      .systemTransition(this.reduceMotion ? NavigationSystemTransitionType.NONE : NavigationSystemTransitionType.DEFAULT)
+      .title(
+        { builder: (): void => { this.materialTitle(); }, height: this.resolvedTitleHeight() },
+        ImmersiveTitleStyle.titleBarOptions(this.liquidGlassEnabled, false)
+      )
+      .width('100%')
+      .height('100%')
+      .backgroundColor(this.palette.page)
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+      .onBackPressed((): boolean => {
+        this.onBack();
+        return true;
+      })
     }
-    .mode(NavDestinationMode.STANDARD)
-    .hideBackButton(true)
-    .hideToolBar(true)
-    .systemTransition(this.reduceMotion ? NavigationSystemTransitionType.NONE : NavigationSystemTransitionType.DEFAULT)
-    .title(
-      { builder: (): void => { this.materialTitle(); }, height: 64 + this.titleTopInset },
-      ImmersiveTitleStyle.titleBarOptions(this.store.liquidGlass, false)
-    )
-    .width('100%')
-    .height('100%')
-    .backgroundColor(this.palette.page)
-    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
-    .onBackPressed((): boolean => {
-      this.onBack();
-      return true;
-    })
   }
 }
 
@@ -508,11 +531,24 @@ export struct RequestsMonitorPage {
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop @Watch('refreshRequestsSource') revisionTick: number = 0;
   @Prop showBackButton: boolean = true;
+  @Prop embeddedWorkspace: boolean = false;
   @StorageProp('lexiTopInset') titleTopInset: number = 0;
   @StorageProp('lexiBottomInset') bottomInset: number = 0;
   @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
+  @StorageProp('lexiTitleButtonWidth') titleButtonWidth: number = 0;
+  @StorageProp('lexiDecorIntegrated') decorIntegrated: boolean = false;
+  @StorageProp('lexiLiquidGlass') liquidGlassEnabled: boolean = AppStateStore.getInstance().liquidGlass;
   @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
   onBack: () => void = (): void => {};
+
+  private resolvedTitleHeight(): number {
+    return PAGE_DECOR_HEIGHT + WorkspaceLayout.effectiveTopInset(
+      this.titleTopInset,
+      this.decorIntegrated,
+      this.titleButtonWidth,
+      deviceInfo.deviceType
+    );
+  }
 
   @State @Watch('refreshRequestsSource') searchKeyword: string = '';
   @State @Watch('refreshRequestsSource') expandedRuleCardId: string = '';
@@ -579,7 +615,7 @@ export struct RequestsMonitorPage {
       if (this.showBackButton) {
         ImmersiveBackButton({
           palette: this.palette,
-          immersiveEnabled: this.store.liquidGlass,
+          immersiveEnabled: this.liquidGlassEnabled,
           onBack: (): void => {
             this.onBack();
           }
@@ -587,19 +623,19 @@ export struct RequestsMonitorPage {
       }
 
       Text(I18n.t('recentRequests', this.store.localeLang))
-        .fontSize(24)
+        .fontSize(TypeScale.NUMBER)
         .fontWeight(FontWeight.Bold)
         .fontColor(this.palette.onSurface)
         .layoutWeight(1)
 
       Text(`${this.getRequests().length}`)
-        .fontSize(12)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.palette.primary)
-        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-        .borderRadius(14)
-        .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.store.liquidGlass, true))
-        .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.store.liquidGlass, true))
+        .fontSize(TypeScale.CAPTION)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(ImmersiveTitleStyle.foreground(this.palette, this.liquidGlassEnabled, true))
+        .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+        .borderRadius(Radius.M)
+        .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, true))
+        .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, true))
     }
     .width('100%')
     .padding({ left: 18, right: 18 })
@@ -612,6 +648,7 @@ export struct RequestsMonitorPage {
       MonitorSearchRow({
         palette: this.palette,
         keyword: this.searchKeyword,
+        fullWidth: this.embeddedWorkspace,
         placeholderText: this.store.localeLang === 'en_US' ? 'Search requested host or rule...' : '搜索请求域名、规则或出站...',
         onKeywordChange: (val: string): void => {
           this.searchKeyword = val;
@@ -632,21 +669,21 @@ export struct RequestsMonitorPage {
                 Column({ space: 8 }) {
                   Row({ space: 8 }) {
                     Text(req.network)
-                      .fontSize(10)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(this.palette.primary)
-                      .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                      .fontSize(TypeScale.MICRO)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.primaryText)
+                      .padding({ left: 8, right: 8, top: 2, bottom: 2 })
                       .backgroundColor(this.palette.primarySoft)
-                      .borderRadius(6)
+                      .borderRadius(Radius.XS)
                     Text(req.targetHost)
-                      .fontSize(14)
-                      .fontWeight(FontWeight.Bold)
+                      .fontSize(TypeScale.BODY)
+                      .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.onSurface)
                       .layoutWeight(1)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                     Text(req.startTimeText)
-                      .fontSize(11)
+                      .fontSize(TypeScale.CAPTION)
                       .fontColor(this.palette.onSurfaceVariant)
                   }
                   .width('100%')
@@ -654,30 +691,30 @@ export struct RequestsMonitorPage {
 
                   Row({ space: 8 }) {
                     Text(req.sourceProcess)
-                      .fontSize(11)
+                      .fontSize(TypeScale.CAPTION)
                       .fontColor(this.palette.onSurfaceVariant)
                     Text(`${req.ruleName}(${req.rulePayload})`)
-                      .fontSize(11)
+                      .fontSize(TypeScale.CAPTION)
                       .fontColor(this.palette.onSurfaceVariant)
-                      .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                      .padding({ left: 8, right: 8, top: 2, bottom: 2 })
                       .backgroundColor(this.palette.block)
-                      .borderRadius(8)
+                      .borderRadius(Radius.S)
                     Blank()
                     Text(`→ ${req.exitNodeName}`)
-                      .fontSize(11)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(this.palette.primary)
+                      .fontSize(TypeScale.CAPTION)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.primaryText)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                     Text(this.expandedRuleCardId === req.id
                       ? (this.store.localeLang === 'en_US' ? 'Cancel' : '收起')
                       : (this.store.localeLang === 'en_US' ? '+ Rule' : '+ 规则'))
-                      .fontSize(11)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(this.palette.primary)
+                      .fontSize(TypeScale.CAPTION)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.primaryText)
                       .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                       .backgroundColor(this.palette.primarySoft)
-                      .borderRadius(10)
+                      .borderRadius(Radius.S)
                       .onClick((): void => {
                         this.expandedRuleCardId = this.expandedRuleCardId === req.id ? '' : req.id;
                       })
@@ -692,37 +729,37 @@ export struct RequestsMonitorPage {
                           Text(this.store.localeLang === 'en_US'
                             ? `Suffix (${AppStateStore.suggestRuleDomainSuffix(req.targetHost)})`
                             : `主域名 (${AppStateStore.suggestRuleDomainSuffix(req.targetHost)})`)
-                            .fontSize(11)
+                            .fontSize(TypeScale.CAPTION)
                             .fontWeight(FontWeight.Medium)
                             .fontColor(this.quickRuleScope === 'suffix' ? this.palette.onPrimary : this.palette.onSurface)
-                            .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                             .backgroundColor(this.quickRuleScope === 'suffix' ? this.palette.primary : this.palette.block)
-                            .borderRadius(10)
+                            .borderRadius(Radius.S)
                             .onClick((): void => { this.quickRuleScope = 'suffix'; })
                           Text(this.store.localeLang === 'en_US' ? 'Exact Domain' : '精确域名')
-                            .fontSize(11)
+                            .fontSize(TypeScale.CAPTION)
                             .fontWeight(FontWeight.Medium)
                             .fontColor(this.quickRuleScope === 'domain' ? this.palette.onPrimary : this.palette.onSurface)
-                            .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                             .backgroundColor(this.quickRuleScope === 'domain' ? this.palette.primary : this.palette.block)
-                            .borderRadius(10)
+                            .borderRadius(Radius.S)
                             .onClick((): void => { this.quickRuleScope = 'domain'; })
                         }
                         .width('100%')
                       }
                       Row({ space: 8 }) {
                         Button(this.store.localeLang === 'en_US' ? 'DIRECT' : '直连')
-                          .layoutWeight(1).height(34).fontSize(12).fontWeight(FontWeight.Bold)
+                          .layoutWeight(1).height(34).fontSize(TypeScale.CAPTION).fontWeight(FontWeight.Medium)
                           .fontColor(this.palette.onOkContainer).backgroundColor(this.palette.okContainer)
                           .onClick((): void => { this.applyQuickRule(req.targetHost, 'DIRECT'); })
                         Button(this.store.localeLang === 'en_US'
                           ? `Proxy (${this.resolveProxyTargetGroup()})`
                           : `代理 (${this.resolveProxyTargetGroup()})`)
-                          .layoutWeight(1).height(34).fontSize(12).fontWeight(FontWeight.Bold)
-                          .fontColor(this.palette.primary).backgroundColor(this.palette.primarySoft)
+                          .layoutWeight(1).height(34).fontSize(TypeScale.CAPTION).fontWeight(FontWeight.Medium)
+                          .fontColor(this.palette.primaryText).backgroundColor(this.palette.primarySoft)
                           .onClick((): void => { this.applyQuickRule(req.targetHost, this.resolveProxyTargetGroup()); })
                         Button(this.store.localeLang === 'en_US' ? 'REJECT' : '拒绝')
-                          .layoutWeight(1).height(34).fontSize(12).fontWeight(FontWeight.Bold)
+                          .layoutWeight(1).height(34).fontSize(TypeScale.CAPTION).fontWeight(FontWeight.Medium)
                           .fontColor(this.palette.onErrorContainer).backgroundColor(this.palette.errorContainer)
                           .onClick((): void => { this.applyQuickRule(req.targetHost, 'REJECT'); })
                       }
@@ -733,21 +770,22 @@ export struct RequestsMonitorPage {
                   }
                 }
                 .width('100%')
-                .padding(15)
+                .padding(16)
                 .backgroundColor(this.palette.card)
-                .borderRadius(20)
+                .borderRadius(Radius.XL)
               }
             },
             (req: TrackerRecordItem): string => `req_${req.id}_${this.expandedRuleCardId === req.id}_${this.quickRuleScope}`
           )
         }
         .cachedCount(8)
+        .scrollBar(this.embeddedWorkspace ? BarState.Auto : BarState.Off)
         .layoutWeight(1)
         .width('100%')
-        .constraintSize({ maxWidth: ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
+        .constraintSize({ maxWidth: this.embeddedWorkspace ? '100%' : ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
         .padding({
-          left: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-          right: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+          left: this.embeddedWorkspace ? 0 : ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+          right: this.embeddedWorkspace ? 0 : ResponsiveLayout.horizontalPadding(this.windowWidthVp),
           bottom: ResponsiveLayout.secondaryBottomPadding(this.bottomInset)
         })
       }
@@ -761,38 +799,42 @@ export struct RequestsMonitorPage {
   materialTitle() {
     ImmersiveTitleHeader({
       palette: this.palette,
-      immersiveEnabled: this.store.liquidGlass,
+      immersiveEnabled: this.liquidGlassEnabled,
       header: (): void => { this.pageHeader(); }
     })
   }
 
   build() {
-    NavDestination() {
-      WithTheme({ theme: ImmersiveTitleStyle.titleTheme(this.palette) }) {
-        Column() {
-          this.pageBody()
+    if (this.embeddedWorkspace) {
+      this.pageBody()
+    } else {
+      NavDestination() {
+        WithTheme({ theme: ImmersiveTitleStyle.titleTheme(this.palette) }) {
+          Column() {
+            this.pageBody()
+          }
+          .width('100%')
+          .height('100%')
+          .padding({ top: this.resolvedTitleHeight() })
         }
-        .width('100%')
-        .height('100%')
-        .padding({ top: 64 + this.titleTopInset })
       }
+      .mode(NavDestinationMode.STANDARD)
+      .hideBackButton(true)
+      .hideToolBar(true)
+      .systemTransition(this.reduceMotion ? NavigationSystemTransitionType.NONE : NavigationSystemTransitionType.DEFAULT)
+      .title(
+        { builder: (): void => { this.materialTitle(); }, height: this.resolvedTitleHeight() },
+        ImmersiveTitleStyle.titleBarOptions(this.liquidGlassEnabled, false)
+      )
+      .width('100%')
+      .height('100%')
+      .backgroundColor(this.palette.page)
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+      .onBackPressed((): boolean => {
+        this.onBack();
+        return true;
+      })
     }
-    .mode(NavDestinationMode.STANDARD)
-    .hideBackButton(true)
-    .hideToolBar(true)
-    .systemTransition(this.reduceMotion ? NavigationSystemTransitionType.NONE : NavigationSystemTransitionType.DEFAULT)
-    .title(
-      { builder: (): void => { this.materialTitle(); }, height: 64 + this.titleTopInset },
-      ImmersiveTitleStyle.titleBarOptions(this.store.liquidGlass, false)
-    )
-    .width('100%')
-    .height('100%')
-    .backgroundColor(this.palette.page)
-    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
-    .onBackPressed((): boolean => {
-      this.onBack();
-      return true;
-    })
   }
 }
 
@@ -801,11 +843,24 @@ export struct DnsQueriesMonitorPage {
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop revisionTick: number = 0;
   @Prop showBackButton: boolean = true;
+  @Prop embeddedWorkspace: boolean = false;
   @StorageProp('lexiTopInset') titleTopInset: number = 0;
   @StorageProp('lexiBottomInset') bottomInset: number = 0;
   @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
+  @StorageProp('lexiTitleButtonWidth') titleButtonWidth: number = 0;
+  @StorageProp('lexiDecorIntegrated') decorIntegrated: boolean = false;
+  @StorageProp('lexiLiquidGlass') liquidGlassEnabled: boolean = AppStateStore.getInstance().liquidGlass;
   @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
   onBack: () => void = (): void => {};
+
+  private resolvedTitleHeight(): number {
+    return PAGE_DECOR_HEIGHT + WorkspaceLayout.effectiveTopInset(
+      this.titleTopInset,
+      this.decorIntegrated,
+      this.titleButtonWidth,
+      deviceInfo.deviceType
+    );
+  }
 
   @State searchKeyword: string = '';
   @State probeDomainInput: string = 'github.com';
@@ -826,7 +881,8 @@ export struct DnsQueriesMonitorPage {
     this.isQueryingDns = true;
     this.probeFeedback = '';
     try {
-      await this.store.runDnsDiagnosticQueryAsync(this.probeDomainInput, this.probeRecordType);
+      await this.store.runDnsDiagnosticQueryAsync(this.probeDomainInput, this.activeRecordType(), this.systemDns());
+      this.searchKeyword = '';
     } catch (err) {
       this.probeFeedback = err instanceof Error ? err.message : String(err);
     } finally {
@@ -834,15 +890,23 @@ export struct DnsQueriesMonitorPage {
     }
   }
 
+  private systemDns(): boolean {
+    return this.revisionTick >= 0 && this.store.canQuerySystemDns();
+  }
+
+  private activeRecordType(): 'A' | 'AAAA' | 'HTTPS' | 'CNAME' {
+    return this.systemDns() && this.probeRecordType !== 'AAAA' ? 'A' : this.probeRecordType;
+  }
+
   @Builder
   dnsTypeChip(typeKey: 'A' | 'AAAA' | 'HTTPS' | 'CNAME') {
     Text(typeKey)
-      .fontSize(11)
-      .fontWeight(FontWeight.Bold)
-      .fontColor(this.probeRecordType === typeKey ? this.palette.onPrimary : this.palette.onSurface)
-      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-      .backgroundColor(this.probeRecordType === typeKey ? this.palette.primary : this.palette.block)
-      .borderRadius(12)
+      .fontSize(TypeScale.CAPTION)
+      .fontWeight(FontWeight.Medium)
+      .fontColor(this.activeRecordType() === typeKey ? this.palette.onPrimary : this.palette.onSurface)
+      .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+      .backgroundColor(this.activeRecordType() === typeKey ? this.palette.primary : this.palette.block)
+      .borderRadius(Radius.M)
       .onClick((): void => {
         this.probeRecordType = typeKey;
       })
@@ -851,11 +915,11 @@ export struct DnsQueriesMonitorPage {
   @Builder
   quickDomainChip(domain: string) {
     Text(domain)
-      .fontSize(11)
+      .fontSize(TypeScale.CAPTION)
       .fontColor(this.palette.onSurfaceVariant)
-      .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+      .padding({ left: 8, right: 8, top: 4, bottom: 4 })
       .backgroundColor(this.palette.block)
-      .borderRadius(10)
+      .borderRadius(Radius.S)
       .onClick((): void => {
         this.probeDomainInput = domain;
       })
@@ -867,7 +931,7 @@ export struct DnsQueriesMonitorPage {
       if (this.showBackButton) {
         ImmersiveBackButton({
           palette: this.palette,
-          immersiveEnabled: this.store.liquidGlass,
+          immersiveEnabled: this.liquidGlassEnabled,
           onBack: (): void => {
             this.onBack();
           }
@@ -875,25 +939,25 @@ export struct DnsQueriesMonitorPage {
       }
 
       Text(I18n.t('dnsQueries', this.store.localeLang))
-        .fontSize(24)
+        .fontSize(TypeScale.NUMBER)
         .fontWeight(FontWeight.Bold)
         .fontColor(this.palette.onSurface)
         .layoutWeight(1)
 
-      Row({ space: 5 }) {
+      Row({ space: 4 }) {
         SymbolGlyph($r('sys.symbol.trash'))
           .fontSize(13)
-          .fontColor([this.palette.primary])
+          .fontColor([ImmersiveTitleStyle.foreground(this.palette, this.liquidGlassEnabled, true)])
         Text(this.store.localeLang === 'en_US' ? 'Clear Cache' : '清空缓存')
-          .fontSize(12)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette.primary)
+          .fontSize(TypeScale.CAPTION)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(ImmersiveTitleStyle.foreground(this.palette, this.liquidGlassEnabled, true))
       }
       .height(34)
       .padding({ left: 12, right: 12 })
       .borderRadius(17)
-      .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.store.liquidGlass, true))
-      .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.store.liquidGlass, true))
+      .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, true))
+      .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, true))
       .onClick((): void => {
         this.store.clearDnsCache();
       })
@@ -909,18 +973,20 @@ export struct DnsQueriesMonitorPage {
       // Real mihomo /dns/query diagnostic tool card
       Column({ space: 10 }) {
         Row({ space: 8 }) {
-          Text(this.store.localeLang === 'en_US' ? 'DNS Resolver Diagnostic' : '内核 DNS 诊断查询')
-            .fontSize(14)
-            .fontWeight(FontWeight.Bold)
+          Text(this.systemDns()
+            ? (this.store.localeLang === 'en_US' ? 'System DNS lookup' : '系统 DNS 查询')
+            : (this.store.localeLang === 'en_US' ? 'DNS Resolver Diagnostic' : '内核 DNS 诊断查询'))
+            .fontSize(TypeScale.BODY)
+            .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.onSurface)
             .layoutWeight(1)
-          Text(this.store.dnsEnhancedMode)
-            .fontSize(11)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette.primary)
-            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+          Text(this.systemDns() ? 'A / AAAA' : this.store.dnsEnhancedMode)
+            .fontSize(TypeScale.CAPTION)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.primaryText)
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
             .backgroundColor(this.palette.primarySoft)
-            .borderRadius(10)
+            .borderRadius(Radius.S)
         }
         .width('100%')
 
@@ -931,11 +997,11 @@ export struct DnsQueriesMonitorPage {
           })
             .layoutWeight(1)
             .height(40)
-            .fontSize(13)
+            .fontSize(TypeScale.SUB)
             .fontColor(this.palette.onSurface)
             .placeholderColor(this.palette.onSurfaceVariant)
             .backgroundColor(this.palette.block)
-            .borderRadius(14)
+            .borderRadius(Radius.M)
             .onChange((val: string): void => {
               this.probeDomainInput = val;
             })
@@ -947,11 +1013,11 @@ export struct DnsQueriesMonitorPage {
             ? (this.store.localeLang === 'en_US' ? 'Querying…' : '查询中…')
             : (this.store.localeLang === 'en_US' ? 'Query' : '查询'))
             .height(40)
-            .fontSize(13)
-            .fontWeight(FontWeight.Bold)
+            .fontSize(TypeScale.SUB)
+            .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.onPrimary)
             .backgroundColor(this.palette.primary)
-            .borderRadius(14)
+            .borderRadius(Radius.M)
             .enabled(!this.isQueryingDns && this.probeDomainInput.trim().length > 0)
             .onClick((): void => {
               this.runDnsProbe();
@@ -962,14 +1028,15 @@ export struct DnsQueriesMonitorPage {
         Row({ space: 6 }) {
           this.dnsTypeChip('A')
           this.dnsTypeChip('AAAA')
-          this.dnsTypeChip('HTTPS')
-          this.dnsTypeChip('CNAME')
+          if (!this.systemDns()) {
+            this.dnsTypeChip('HTTPS')
+            this.dnsTypeChip('CNAME')
+          }
         }
         .width('100%')
 
         Scroll() {
           Row({ space: 6 }) {
-            this.quickDomainChip('google.com')
             this.quickDomainChip('github.com')
             this.quickDomainChip('cloudflare.com')
             this.quickDomainChip('baidu.com')
@@ -977,24 +1044,26 @@ export struct DnsQueriesMonitorPage {
         }
         .scrollable(ScrollDirection.Horizontal)
         .scrollBar(BarState.Off)
+        .align(Alignment.Start)
         .width('100%')
 
         if (this.probeFeedback.length > 0) {
           Text(this.probeFeedback)
-            .fontSize(12)
+            .fontSize(TypeScale.CAPTION)
             .fontColor(this.palette.error)
             .width('100%')
         }
       }
-      .width('92%')
-      .constraintSize({ maxWidth: ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
+      .width(this.embeddedWorkspace ? '100%' : '92%')
+      .constraintSize({ maxWidth: this.embeddedWorkspace ? '100%' : ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
       .padding(14)
       .backgroundColor(this.palette.card)
-      .borderRadius(20)
+      .borderRadius(Radius.XL)
 
       MonitorSearchRow({
         palette: this.palette,
         keyword: this.searchKeyword,
+        fullWidth: this.embeddedWorkspace,
         placeholderText: this.store.localeLang === 'en_US' ? 'Search domain or answer...' : '搜索查询域名或解析结果...',
         onKeywordChange: (val: string): void => {
           this.searchKeyword = val;
@@ -1004,9 +1073,7 @@ export struct DnsQueriesMonitorPage {
       if (this.getDnsList().length === 0) {
         MonitorEmptyView({
           palette: this.palette,
-          labelText: this.store.localeLang === 'en_US'
-            ? 'Run a DNS query above while VPN is connected to inspect live mihomo resolver output.'
-            : '连接 VPN 后可在上方发起内核 DNS 诊断查询，核实 Fake-IP 与代理上游解析结果。'
+          labelText: this.store.localeLang === 'en_US' ? 'No DNS queries' : '暂无 DNS 查询记录'
         })
       } else {
         Scroll() {
@@ -1017,40 +1084,40 @@ export struct DnsQueriesMonitorPage {
                 Column({ space: 6 }) {
                   Row({ space: 8 }) {
                     Text(q.qtype)
-                      .fontSize(11)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(this.palette.primary)
-                      .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                      .fontSize(TypeScale.CAPTION)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.primaryText)
+                      .padding({ left: 8, right: 8, top: 2, bottom: 2 })
                       .backgroundColor(this.palette.primarySoft)
-                      .borderRadius(6)
+                      .borderRadius(Radius.XS)
                     Text(q.domain)
-                      .fontSize(15)
+                      .fontSize(TypeScale.HEADLINE)
                       .fontWeight(FontWeight.Bold)
                       .fontColor(this.palette.onSurface)
                       .layoutWeight(1)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                     Text(`${q.durationMs} ms`)
-                      .fontSize(12)
-                      .fontWeight(FontWeight.Bold)
+                      .fontSize(TypeScale.CAPTION)
+                      .fontWeight(FontWeight.Medium)
                       .fontColor(ThemeManager.delayColor(q.durationMs, this.palette))
                   }
                   .width('100%')
 
                   Text(q.answerText)
-                    .fontSize(12)
+                    .fontSize(TypeScale.CAPTION)
                     .fontColor(this.palette.onSurface)
                     .width('100%')
                     .copyOption(CopyOptions.LocalDevice)
 
                   Row({ space: 8 }) {
                     Text(q.upstreamServer)
-                      .fontSize(11)
+                      .fontSize(TypeScale.CAPTION)
                       .fontColor(this.palette.onSurfaceVariant)
                       .layoutWeight(1)
                     if (q.timeText.length > 0) {
                       Text(q.timeText)
-                        .fontSize(11)
+                        .fontSize(TypeScale.CAPTION)
                         .fontColor(this.palette.onSurfaceVariant)
                     }
                   }
@@ -1059,19 +1126,20 @@ export struct DnsQueriesMonitorPage {
                 .width('100%')
                 .padding(16)
                 .backgroundColor(this.palette.card)
-                .borderRadius(20)
+                .borderRadius(Radius.XL)
               },
               (q: DnsQueryRecordItem): string => `dns_${q.id}`
             )
           }
           .width('100%')
-          .constraintSize({ maxWidth: ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
+          .constraintSize({ maxWidth: this.embeddedWorkspace ? '100%' : ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
           .padding({
-            left: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-            right: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+            left: this.embeddedWorkspace ? 0 : ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+            right: this.embeddedWorkspace ? 0 : ResponsiveLayout.horizontalPadding(this.windowWidthVp),
             bottom: ResponsiveLayout.secondaryBottomPadding(this.bottomInset)
           })
         }
+        .scrollBar(this.embeddedWorkspace ? BarState.Auto : BarState.Off)
         .layoutWeight(1)
         .width('100%')
         .align(Alignment.Top)
@@ -1086,38 +1154,42 @@ export struct DnsQueriesMonitorPage {
   materialTitle() {
     ImmersiveTitleHeader({
       palette: this.palette,
-      immersiveEnabled: this.store.liquidGlass,
+      immersiveEnabled: this.liquidGlassEnabled,
       header: (): void => { this.pageHeader(); }
     })
   }
 
   build() {
-    NavDestination() {
-      WithTheme({ theme: ImmersiveTitleStyle.titleTheme(this.palette) }) {
-        Column() {
-          this.pageBody()
+    if (this.embeddedWorkspace) {
+      this.pageBody()
+    } else {
+      NavDestination() {
+        WithTheme({ theme: ImmersiveTitleStyle.titleTheme(this.palette) }) {
+          Column() {
+            this.pageBody()
+          }
+          .width('100%')
+          .height('100%')
+          .padding({ top: this.resolvedTitleHeight() })
         }
-        .width('100%')
-        .height('100%')
-        .padding({ top: 64 + this.titleTopInset })
       }
+      .mode(NavDestinationMode.STANDARD)
+      .hideBackButton(true)
+      .hideToolBar(true)
+      .systemTransition(this.reduceMotion ? NavigationSystemTransitionType.NONE : NavigationSystemTransitionType.DEFAULT)
+      .title(
+        { builder: (): void => { this.materialTitle(); }, height: this.resolvedTitleHeight() },
+        ImmersiveTitleStyle.titleBarOptions(this.liquidGlassEnabled, false)
+      )
+      .width('100%')
+      .height('100%')
+      .backgroundColor(this.palette.page)
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+      .onBackPressed((): boolean => {
+        this.onBack();
+        return true;
+      })
     }
-    .mode(NavDestinationMode.STANDARD)
-    .hideBackButton(true)
-    .hideToolBar(true)
-    .systemTransition(this.reduceMotion ? NavigationSystemTransitionType.NONE : NavigationSystemTransitionType.DEFAULT)
-    .title(
-      { builder: (): void => { this.materialTitle(); }, height: 64 + this.titleTopInset },
-      ImmersiveTitleStyle.titleBarOptions(this.store.liquidGlass, false)
-    )
-    .width('100%')
-    .height('100%')
-    .backgroundColor(this.palette.page)
-    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
-    .onBackPressed((): boolean => {
-      this.onBack();
-      return true;
-    })
   }
 }
 
@@ -1129,8 +1201,20 @@ export struct ExternalResourcesPage {
   @StorageProp('lexiTopInset') titleTopInset: number = 0;
   @StorageProp('lexiBottomInset') bottomInset: number = 0;
   @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
+  @StorageProp('lexiTitleButtonWidth') titleButtonWidth: number = 0;
+  @StorageProp('lexiDecorIntegrated') decorIntegrated: boolean = false;
+  @StorageProp('lexiLiquidGlass') liquidGlassEnabled: boolean = AppStateStore.getInstance().liquidGlass;
   @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
   onBack: () => void = (): void => {};
+
+  private resolvedTitleHeight(): number {
+    return PAGE_DECOR_HEIGHT + WorkspaceLayout.effectiveTopInset(
+      this.titleTopInset,
+      this.decorIntegrated,
+      this.titleButtonWidth,
+      deviceInfo.deviceType
+    );
+  }
 
   @State isRefreshingResources: boolean = false;
   @State resourceFeedback: string = '';
@@ -1175,7 +1259,7 @@ export struct ExternalResourcesPage {
       if (this.showBackButton) {
         ImmersiveBackButton({
           palette: this.palette,
-          immersiveEnabled: this.store.liquidGlass,
+          immersiveEnabled: this.liquidGlassEnabled,
           onBack: (): void => {
             this.onBack();
           }
@@ -1183,27 +1267,27 @@ export struct ExternalResourcesPage {
       }
 
       Text(I18n.t('resources', this.store.localeLang))
-        .fontSize(24)
+        .fontSize(TypeScale.NUMBER)
         .fontWeight(FontWeight.Bold)
         .fontColor(this.palette.onSurface)
         .layoutWeight(1)
 
-      Row({ space: 5 }) {
+      Row({ space: 4 }) {
         SymbolGlyph($r('sys.symbol.arrow_clockwise'))
           .fontSize(13)
-          .fontColor([this.palette.primary])
+          .fontColor([ImmersiveTitleStyle.foreground(this.palette, this.liquidGlassEnabled, true)])
         Text(this.isRefreshingResources
           ? (this.store.localeLang === 'en_US' ? 'Scanning…' : '刷新中…')
           : (this.store.localeLang === 'en_US' ? 'Refresh' : '刷新'))
-          .fontSize(12)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette.primary)
+          .fontSize(TypeScale.CAPTION)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(ImmersiveTitleStyle.foreground(this.palette, this.liquidGlassEnabled, true))
       }
       .height(34)
-      .padding({ left: 11, right: 11 })
+      .padding({ left: 12, right: 12 })
       .borderRadius(17)
-      .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.store.liquidGlass, true))
-      .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.store.liquidGlass, true))
+      .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, true))
+      .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, true))
       .onClick((): void => {
         this.refreshResources();
       })
@@ -1231,23 +1315,23 @@ export struct ExternalResourcesPage {
                   Column({ space: 4 }) {
                     Row({ space: 6 }) {
                       Text(resItem.name)
-                        .fontSize(15)
+                        .fontSize(TypeScale.HEADLINE)
                         .fontWeight(FontWeight.Bold)
                         .fontColor(this.palette.onSurface)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                       Text(resItem.behaviorText || resItem.category)
-                        .fontSize(10)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor(this.palette.primary)
+                        .fontSize(TypeScale.MICRO)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.palette.primaryText)
                         .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                         .backgroundColor(this.palette.primarySoft)
-                        .borderRadius(6)
+                        .borderRadius(Radius.XS)
                     }
                     Text(resItem.category === 'GeoData'
                       ? `${resItem.sizeText} · ${resItem.updatedAtText}`
                       : `${resItem.entriesCount} entries · ${resItem.sizeText} · ${resItem.updatedAtText}`)
-                      .fontSize(12)
+                      .fontSize(TypeScale.CAPTION)
                       .fontColor(this.palette.onSurfaceVariant)
                   }
                   .alignItems(HorizontalAlign.Start)
@@ -1270,16 +1354,16 @@ export struct ExternalResourcesPage {
                   })
                 }
                 .width('100%')
-                .padding(16)
+                .padding(ResponsiveLayout.cardPadding(this.windowWidthVp))
                 .backgroundColor(this.palette.card)
-                .borderRadius(24)
+                .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
                 .alignItems(VerticalAlign.Center)
               },
               (resItem: ExternalResourceItem): string => `res_${resItem.id}_${resItem.isUpdating}_${resItem.updatedAtText}`
             )
             if (this.resourceFeedback.length > 0) {
               Text(this.resourceFeedback)
-                .fontSize(12)
+                .fontSize(TypeScale.CAPTION)
                 .fontColor(this.palette.onSurfaceVariant)
                 .width('100%')
                 .padding({ left: 6, right: 6, top: 4 })
@@ -1307,7 +1391,7 @@ export struct ExternalResourcesPage {
   materialTitle() {
     ImmersiveTitleHeader({
       palette: this.palette,
-      immersiveEnabled: this.store.liquidGlass,
+      immersiveEnabled: this.liquidGlassEnabled,
       header: (): void => { this.pageHeader(); }
     })
   }
@@ -1320,7 +1404,7 @@ export struct ExternalResourcesPage {
         }
         .width('100%')
         .height('100%')
-        .padding({ top: 64 + this.titleTopInset })
+        .padding({ top: this.resolvedTitleHeight() })
       }
     }
     .mode(NavDestinationMode.STANDARD)
@@ -1328,8 +1412,8 @@ export struct ExternalResourcesPage {
     .hideToolBar(true)
     .systemTransition(this.reduceMotion ? NavigationSystemTransitionType.NONE : NavigationSystemTransitionType.DEFAULT)
     .title(
-      { builder: (): void => { this.materialTitle(); }, height: 64 + this.titleTopInset },
-      ImmersiveTitleStyle.titleBarOptions(this.store.liquidGlass, false)
+      { builder: (): void => { this.materialTitle(); }, height: this.resolvedTitleHeight() },
+      ImmersiveTitleStyle.titleBarOptions(this.liquidGlassEnabled, false)
     )
     .width('100%')
     .height('100%')
@@ -1347,11 +1431,24 @@ export struct LogsMonitorPage {
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop @Watch('refreshLogsSource') revisionTick: number = 0;
   @Prop showBackButton: boolean = true;
+  @Prop embeddedWorkspace: boolean = false;
   @StorageProp('lexiTopInset') titleTopInset: number = 0;
   @StorageProp('lexiBottomInset') bottomInset: number = 0;
   @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
+  @StorageProp('lexiTitleButtonWidth') titleButtonWidth: number = 0;
+  @StorageProp('lexiDecorIntegrated') decorIntegrated: boolean = false;
+  @StorageProp('lexiLiquidGlass') liquidGlassEnabled: boolean = AppStateStore.getInstance().liquidGlass;
   @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
   onBack: () => void = (): void => {};
+
+  private resolvedTitleHeight(): number {
+    return PAGE_DECOR_HEIGHT + WorkspaceLayout.effectiveTopInset(
+      this.titleTopInset,
+      this.decorIntegrated,
+      this.titleButtonWidth,
+      deviceInfo.deviceType
+    );
+  }
 
   @State @Watch('refreshLogsSource') searchKeyword: string = '';
   @State @Watch('refreshLogsSource') selectedLogLevel: string = 'ALL';
@@ -1449,7 +1546,7 @@ export struct LogsMonitorPage {
       if (this.showBackButton) {
         ImmersiveBackButton({
           palette: this.palette,
-          immersiveEnabled: this.store.liquidGlass,
+          immersiveEnabled: this.liquidGlassEnabled,
           onBack: (): void => {
             this.onBack();
           }
@@ -1457,37 +1554,37 @@ export struct LogsMonitorPage {
       }
 
       Text(I18n.t('logs', this.store.localeLang))
-        .fontSize(24)
+        .fontSize(TypeScale.NUMBER)
         .fontWeight(FontWeight.Bold)
         .fontColor(this.palette.onSurface)
         .layoutWeight(1)
 
-      Row({ space: 5 }) {
+      Row({ space: 4 }) {
         SymbolGlyph($r('sys.symbol.doc_plaintext'))
           .fontSize(13)
-          .fontColor([this.palette.primary])
+          .fontColor([ImmersiveTitleStyle.foreground(this.palette, this.liquidGlassEnabled, this.showExportPanel)])
         Text(this.store.localeLang === 'en_US' ? 'Diagnostics' : '导出诊断')
-          .fontSize(12)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette.primary)
+          .fontSize(TypeScale.CAPTION)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(ImmersiveTitleStyle.foreground(this.palette, this.liquidGlassEnabled, this.showExportPanel))
       }
       .height(34)
-      .padding({ left: 11, right: 11 })
+      .padding({ left: 12, right: 12 })
       .borderRadius(17)
-      .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.store.liquidGlass, this.showExportPanel))
-      .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.store.liquidGlass, this.showExportPanel))
+      .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, this.showExportPanel))
+      .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, this.showExportPanel))
       .onClick((): void => {
         this.showExportPanel = !this.showExportPanel;
       })
 
       Text(`${this.getLogsList().length}`)
-        .fontSize(12)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.palette.primary)
-        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-        .borderRadius(14)
-        .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.store.liquidGlass, true))
-        .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.store.liquidGlass, true))
+        .fontSize(TypeScale.CAPTION)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(ImmersiveTitleStyle.foreground(this.palette, this.liquidGlassEnabled, true))
+        .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+        .borderRadius(Radius.M)
+        .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, true))
+        .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, true))
     }
     .width('100%')
     .padding({ left: 18, right: 18 })
@@ -1497,12 +1594,12 @@ export struct LogsMonitorPage {
   @Builder
   logLevelChip(levelKey: string) {
     Text(levelKey === 'ALL' ? (this.store.localeLang === 'en_US' ? 'ALL' : '全部') : levelKey)
-      .fontSize(11)
-      .fontWeight(FontWeight.Bold)
+      .fontSize(TypeScale.CAPTION)
+      .fontWeight(FontWeight.Medium)
       .fontColor(this.selectedLogLevel === levelKey ? this.palette.onPrimary : this.palette.onSurface)
       .padding({ left: 10, right: 10, top: 6, bottom: 6 })
       .backgroundColor(this.selectedLogLevel === levelKey ? this.palette.primary : this.palette.card)
-      .borderRadius(14)
+      .borderRadius(Radius.M)
       .onClick((): void => {
         this.selectedLogLevel = levelKey;
       })
@@ -1516,22 +1613,22 @@ export struct LogsMonitorPage {
           Text(this.store.localeLang === 'en_US'
             ? 'Export Sanitized Diagnostic Bundle'
             : '一键导出脱敏诊断包')
-            .fontSize(14)
-            .fontWeight(FontWeight.Bold)
+            .fontSize(TypeScale.BODY)
+            .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.onSurface)
           Text(this.store.localeLang === 'en_US'
             ? 'Includes UI/VPN runtime journals, TUN/DNS/KeepAlive summary, and recent logs. URLs, passwords, tokens, and proxy URIs are automatically redacted.'
             : '汇总 UI/VPN 进程日志、保活状态及 TUN/DNS 策略摘要；订阅地址、密码、Token、分享链接及 Bearer 凭据已自动脱敏。')
-            .fontSize(12)
+            .fontSize(TypeScale.CAPTION)
             .fontColor(this.palette.onSurfaceVariant)
           Row({ space: 8 }) {
             Button(this.store.localeLang === 'en_US' ? 'Copy Report' : '复制诊断报告')
-              .layoutWeight(1).height(38).fontSize(12).fontWeight(FontWeight.Bold)
+              .layoutWeight(1).height(38).fontSize(TypeScale.CAPTION).fontWeight(FontWeight.Medium)
               .fontColor(this.palette.onPrimary).backgroundColor(this.palette.primary)
               .enabled(!this.isExportingDiag)
               .onClick((): void => { this.copyDiagnosticBundle(); })
             Button(this.store.localeLang === 'en_US' ? 'Save .txt' : '保存 .txt 文件')
-              .layoutWeight(1).height(38).fontSize(12).fontWeight(FontWeight.Bold)
+              .layoutWeight(1).height(38).fontSize(TypeScale.CAPTION).fontWeight(FontWeight.Medium)
               .fontColor(this.palette.onSurface).backgroundColor(this.palette.block)
               .enabled(!this.isExportingDiag)
               .onClick((): void => { this.saveDiagnosticFile(); })
@@ -1539,40 +1636,62 @@ export struct LogsMonitorPage {
           .width('100%')
           if (this.diagFeedback.length > 0) {
             Text(this.diagFeedback)
-              .fontSize(12)
-              .fontColor(this.palette.primary)
+              .fontSize(TypeScale.CAPTION)
+              .fontColor(this.palette.primaryText)
           }
         }
         .alignItems(HorizontalAlign.Start)
-        .width('92%')
-        .constraintSize({ maxWidth: ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
+        .width(this.embeddedWorkspace ? '100%' : '92%')
+        .constraintSize({ maxWidth: this.embeddedWorkspace ? '100%' : ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
         .padding(14)
         .backgroundColor(this.palette.card)
-        .borderRadius(20)
+        .borderRadius(Radius.XL)
       }
 
       MonitorSearchRow({
         palette: this.palette,
         keyword: this.searchKeyword,
+        fullWidth: this.embeddedWorkspace,
         placeholderText: this.store.localeLang === 'en_US' ? 'Search log content or source...' : '搜索日志内容或来源...',
         onKeywordChange: (val: string): void => {
           this.searchKeyword = val;
         }
       })
 
-      Scroll() {
-        Row({ space: 6 }) {
-          this.logLevelChip('ALL')
-          this.logLevelChip('INFO')
-          this.logLevelChip('WARNING')
-          this.logLevelChip('ERROR')
-          this.logLevelChip('DEBUG')
+      Row({ space: 8 }) {
+        Scroll() {
+          Row({ space: 6 }) {
+            this.logLevelChip('ALL')
+            this.logLevelChip('INFO')
+            this.logLevelChip('WARNING')
+            this.logLevelChip('ERROR')
+            this.logLevelChip('DEBUG')
+          }
+          .padding({ left: this.embeddedWorkspace ? 0 : 18, right: this.embeddedWorkspace ? 0 : 18 })
         }
-        .padding({ left: 18, right: 18 })
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
+        .align(Alignment.Start)
+        .layoutWeight(1)
+
+        if (this.embeddedWorkspace) {
+          Button(this.showExportPanel
+            ? (this.store.localeLang === 'en_US' ? 'Hide Export' : '收起诊断')
+            : (this.store.localeLang === 'en_US' ? 'Diagnostics' : '导出诊断'))
+            .height(34)
+            .fontSize(TypeScale.CAPTION)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.primaryText)
+            .backgroundColor(this.palette.primarySoft)
+            .borderRadius(17)
+            .hoverEffect(HoverEffect.Highlight)
+            .onClick((): void => {
+              this.showExportPanel = !this.showExportPanel;
+            })
+        }
       }
-      .scrollable(ScrollDirection.Horizontal)
-      .scrollBar(BarState.Off)
       .width('100%')
+      .alignItems(VerticalAlign.Center)
 
       if (this.logsCount === 0) {
         MonitorEmptyView({
@@ -1588,31 +1707,31 @@ export struct LogsMonitorPage {
                 Column({ space: 6 }) {
                   Row({ space: 8 }) {
                     Text(logItem.timeText)
-                      .fontSize(11)
+                      .fontSize(TypeScale.CAPTION)
                       .fontColor(this.palette.onSurfaceVariant)
                     Text(logItem.level.toUpperCase())
-                      .fontSize(10)
-                      .fontWeight(FontWeight.Bold)
+                      .fontSize(TypeScale.MICRO)
+                      .fontWeight(FontWeight.Medium)
                       .fontColor(MonitorDataHelper.logToneColor(logItem.level, this.palette))
                       .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                       .backgroundColor(MonitorDataHelper.logToneBg(logItem.level, this.palette))
-                      .borderRadius(6)
+                      .borderRadius(Radius.XS)
                     Text(`${logItem.tag} · ${logItem.sourceText}`)
-                      .fontSize(12)
+                      .fontSize(TypeScale.CAPTION)
                       .fontColor(this.palette.onSurfaceVariant)
                       .layoutWeight(1)
                   }
                   .width('100%')
 
                   Text(logItem.payloadText)
-                    .fontSize(13)
+                    .fontSize(TypeScale.SUB)
                     .fontColor(this.palette.onSurface)
                     .width('100%')
                 }
                 .width('100%')
-                .padding(15)
+                .padding(16)
                 .backgroundColor(this.palette.card)
-                .borderRadius(20)
+                .borderRadius(Radius.XL)
                 .alignItems(HorizontalAlign.Start)
               }
             },
@@ -1620,12 +1739,13 @@ export struct LogsMonitorPage {
           )
         }
         .cachedCount(8)
+        .scrollBar(this.embeddedWorkspace ? BarState.Auto : BarState.Off)
         .layoutWeight(1)
         .width('100%')
-        .constraintSize({ maxWidth: ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
+        .constraintSize({ maxWidth: this.embeddedWorkspace ? '100%' : ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
         .padding({
-          left: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-          right: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+          left: this.embeddedWorkspace ? 0 : ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+          right: this.embeddedWorkspace ? 0 : ResponsiveLayout.horizontalPadding(this.windowWidthVp),
           bottom: ResponsiveLayout.secondaryBottomPadding(this.bottomInset)
         })
       }
@@ -1639,38 +1759,42 @@ export struct LogsMonitorPage {
   materialTitle() {
     ImmersiveTitleHeader({
       palette: this.palette,
-      immersiveEnabled: this.store.liquidGlass,
+      immersiveEnabled: this.liquidGlassEnabled,
       header: (): void => { this.pageHeader(); }
     })
   }
 
   build() {
-    NavDestination() {
-      WithTheme({ theme: ImmersiveTitleStyle.titleTheme(this.palette) }) {
-        Column() {
-          this.pageBody()
+    if (this.embeddedWorkspace) {
+      this.pageBody()
+    } else {
+      NavDestination() {
+        WithTheme({ theme: ImmersiveTitleStyle.titleTheme(this.palette) }) {
+          Column() {
+            this.pageBody()
+          }
+          .width('100%')
+          .height('100%')
+          .padding({ top: this.resolvedTitleHeight() })
         }
-        .width('100%')
-        .height('100%')
-        .padding({ top: 64 + this.titleTopInset })
       }
+      .mode(NavDestinationMode.STANDARD)
+      .hideBackButton(true)
+      .hideToolBar(true)
+      .systemTransition(this.reduceMotion ? NavigationSystemTransitionType.NONE : NavigationSystemTransitionType.DEFAULT)
+      .title(
+        { builder: (): void => { this.materialTitle(); }, height: this.resolvedTitleHeight() },
+        ImmersiveTitleStyle.titleBarOptions(this.liquidGlassEnabled, false)
+      )
+      .width('100%')
+      .height('100%')
+      .backgroundColor(this.palette.page)
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+      .onBackPressed((): boolean => {
+        this.onBack();
+        return true;
+      })
     }
-    .mode(NavDestinationMode.STANDARD)
-    .hideBackButton(true)
-    .hideToolBar(true)
-    .systemTransition(this.reduceMotion ? NavigationSystemTransitionType.NONE : NavigationSystemTransitionType.DEFAULT)
-    .title(
-      { builder: (): void => { this.materialTitle(); }, height: 64 + this.titleTopInset },
-      ImmersiveTitleStyle.titleBarOptions(this.store.liquidGlass, false)
-    )
-    .width('100%')
-    .height('100%')
-    .backgroundColor(this.palette.page)
-    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
-    .onBackPressed((): boolean => {
-      this.onBack();
-      return true;
-    })
   }
 }
 
@@ -1679,14 +1803,27 @@ export struct RulesMonitorPage {
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop @Watch('refreshRulesSource') revisionTick: number = 0;
   @Prop showBackButton: boolean = true;
+  @Prop embeddedWorkspace: boolean = false;
   @StorageProp('lexiTopInset') titleTopInset: number = 0;
   @StorageProp('lexiBottomInset') bottomInset: number = 0;
   @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
+  @StorageProp('lexiTitleButtonWidth') titleButtonWidth: number = 0;
+  @StorageProp('lexiDecorIntegrated') decorIntegrated: boolean = false;
+  @StorageProp('lexiLiquidGlass') liquidGlassEnabled: boolean = AppStateStore.getInstance().liquidGlass;
   @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
   onBack: () => void = (): void => {};
 
+  private resolvedTitleHeight(): number {
+    return PAGE_DECOR_HEIGHT + WorkspaceLayout.effectiveTopInset(
+      this.titleTopInset,
+      this.decorIntegrated,
+      this.titleButtonWidth,
+      deviceInfo.deviceType
+    );
+  }
+
   @State @Watch('refreshRulesSource') searchKeyword: string = '';
-  @State testDomainInput: string = 'google.com';
+  @State testDomainInput: string = 'example.com';
   @State matchResult: LexiRuleMatchResult | null = null;
   @State isRefreshingRules: boolean = false;
   @State rulesCount: number = 0;
@@ -1754,7 +1891,7 @@ export struct RulesMonitorPage {
       if (this.showBackButton) {
         ImmersiveBackButton({
           palette: this.palette,
-          immersiveEnabled: this.store.liquidGlass,
+          immersiveEnabled: this.liquidGlassEnabled,
           onBack: (): void => {
             this.onBack();
           }
@@ -1762,25 +1899,25 @@ export struct RulesMonitorPage {
       }
 
       Text(this.store.localeLang === 'en_US' ? 'Rules' : '规则总览')
-        .fontSize(24)
+        .fontSize(TypeScale.NUMBER)
         .fontWeight(FontWeight.Bold)
         .fontColor(this.palette.onSurface)
         .layoutWeight(1)
 
-      Row({ space: 5 }) {
+      Row({ space: 4 }) {
         SymbolGlyph($r('sys.symbol.arrow_clockwise'))
           .fontSize(13)
-          .fontColor([this.palette.primary])
+          .fontColor([ImmersiveTitleStyle.foreground(this.palette, this.liquidGlassEnabled, true)])
         Text(`${this.store.getEffectiveRules().length}`)
-          .fontSize(12)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette.primary)
+          .fontSize(TypeScale.CAPTION)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(ImmersiveTitleStyle.foreground(this.palette, this.liquidGlassEnabled, true))
       }
       .height(34)
-      .padding({ left: 11, right: 11 })
+      .padding({ left: 12, right: 12 })
       .borderRadius(17)
-      .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.store.liquidGlass, true))
-      .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.store.liquidGlass, true))
+      .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, true))
+      .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, true))
       .onClick((): void => {
         this.refreshRules();
       })
@@ -1793,11 +1930,11 @@ export struct RulesMonitorPage {
   @Builder
   sampleTestChip(sample: string) {
     Text(sample)
-      .fontSize(11)
+      .fontSize(TypeScale.CAPTION)
       .fontColor(this.palette.onSurfaceVariant)
-      .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+      .padding({ left: 8, right: 8, top: 4, bottom: 4 })
       .backgroundColor(this.palette.block)
-      .borderRadius(10)
+      .borderRadius(Radius.S)
       .onClick((): void => {
         this.testDomainInput = sample;
         this.runMatchTest();
@@ -1809,8 +1946,8 @@ export struct RulesMonitorPage {
     Column({ space: 10 }) {
       Column({ space: 10 }) {
         Text(this.store.localeLang === 'en_US' ? 'Rule Match Simulator' : '域名 / IP 规则匹配测试')
-          .fontSize(14)
-          .fontWeight(FontWeight.Bold)
+          .fontSize(TypeScale.BODY)
+          .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.onSurface)
           .width('100%')
 
@@ -1821,11 +1958,11 @@ export struct RulesMonitorPage {
           })
             .layoutWeight(1)
             .height(40)
-            .fontSize(13)
+            .fontSize(TypeScale.SUB)
             .fontColor(this.palette.onSurface)
             .placeholderColor(this.palette.onSurfaceVariant)
             .backgroundColor(this.palette.block)
-            .borderRadius(14)
+            .borderRadius(Radius.M)
             .onChange((val: string): void => {
               this.testDomainInput = val;
             })
@@ -1835,11 +1972,11 @@ export struct RulesMonitorPage {
 
           Button(this.store.localeLang === 'en_US' ? 'Test' : '匹配')
             .height(40)
-            .fontSize(13)
-            .fontWeight(FontWeight.Bold)
+            .fontSize(TypeScale.SUB)
+            .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.onPrimary)
             .backgroundColor(this.palette.primary)
-            .borderRadius(14)
+            .borderRadius(Radius.M)
             .enabled(this.testDomainInput.trim().length > 0)
             .onClick((): void => {
               this.runMatchTest();
@@ -1848,9 +1985,8 @@ export struct RulesMonitorPage {
         .width('100%')
 
         Row({ space: 6 }) {
-          this.sampleTestChip('google.com')
-          this.sampleTestChip('baidu.com')
-          this.sampleTestChip('github.com')
+          this.sampleTestChip('example.com')
+          this.sampleTestChip('example.invalid')
           this.sampleTestChip('192.168.1.1')
         }
         .width('100%')
@@ -1859,13 +1995,13 @@ export struct RulesMonitorPage {
           Column({ space: 4 }) {
             if (this.matchResult.matched && this.matchResult.rule !== null) {
               Text(`#${this.matchResult.rule.index + 1} · ${this.matchResult.rule.ruleType}${this.matchResult.rule.payload.length > 0 ? ',' + this.matchResult.rule.payload : ''} → ${this.matchResult.rule.targetProxy}`)
-                .fontSize(13)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(this.palette.primary)
+                .fontSize(TypeScale.SUB)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.primaryText)
             }
             if (this.matchResult.note.length > 0) {
               Text(this.matchResult.note)
-                .fontSize(11)
+                .fontSize(TypeScale.CAPTION)
                 .fontColor(this.palette.onSurfaceVariant)
             }
           }
@@ -1873,18 +2009,19 @@ export struct RulesMonitorPage {
           .width('100%')
           .padding(10)
           .backgroundColor(this.palette.block)
-          .borderRadius(12)
+          .borderRadius(Radius.M)
         }
       }
-      .width('92%')
-      .constraintSize({ maxWidth: ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
+      .width(this.embeddedWorkspace ? '100%' : '92%')
+      .constraintSize({ maxWidth: this.embeddedWorkspace ? '100%' : ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
       .padding(14)
       .backgroundColor(this.palette.card)
-      .borderRadius(20)
+      .borderRadius(Radius.XL)
 
       MonitorSearchRow({
         palette: this.palette,
         keyword: this.searchKeyword,
+        fullWidth: this.embeddedWorkspace,
         placeholderText: this.store.localeLang === 'en_US' ? 'Search rule type, payload, target...' : '搜索规则类型、内容或出站策略...',
         onKeywordChange: (val: string): void => {
           this.searchKeyword = val;
@@ -1905,39 +2042,39 @@ export struct RulesMonitorPage {
                 Column({ space: 6 }) {
                   Row({ space: 6 }) {
                     Text(`#${rule.index + 1}`)
-                      .fontSize(11)
+                      .fontSize(TypeScale.CAPTION)
                       .fontColor(this.palette.onSurfaceVariant)
                     Text(rule.ruleType)
-                      .fontSize(11)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(this.palette.primary)
-                      .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                      .fontSize(TypeScale.CAPTION)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.primaryText)
+                      .padding({ left: 8, right: 8, top: 2, bottom: 2 })
                       .backgroundColor(this.palette.primarySoft)
-                      .borderRadius(6)
+                      .borderRadius(Radius.XS)
                     Text(this.sourceLabel(rule.source))
-                      .fontSize(10)
+                      .fontSize(TypeScale.MICRO)
                       .fontColor(this.palette.onSurfaceVariant)
                       .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                       .backgroundColor(this.palette.block)
-                      .borderRadius(6)
+                      .borderRadius(Radius.XS)
                     Blank()
                     if (rule.hitCount > 0) {
                       Text(`${rule.hitCount} hits`)
-                        .fontSize(10)
+                        .fontSize(TypeScale.MICRO)
                         .fontColor(this.palette.onSurfaceVariant)
                     }
                     Text(`→ ${rule.targetProxy}`)
-                      .fontSize(12)
-                      .fontWeight(FontWeight.Bold)
+                      .fontSize(TypeScale.CAPTION)
+                      .fontWeight(FontWeight.Medium)
                       .fontColor(rule.targetProxy === 'DIRECT'
                         ? this.palette.ok
-                        : (rule.targetProxy === 'REJECT' ? this.palette.error : this.palette.primary))
+                        : (rule.targetProxy === 'REJECT' ? this.palette.error : this.palette.primaryText))
                   }
                   .width('100%')
 
                   if (rule.payload.length > 0) {
                     Text(rule.payload)
-                      .fontSize(13)
+                      .fontSize(TypeScale.SUB)
                       .fontColor(this.palette.onSurface)
                       .width('100%')
                       .copyOption(CopyOptions.LocalDevice)
@@ -1946,7 +2083,7 @@ export struct RulesMonitorPage {
                 .width('100%')
                 .padding(14)
                 .backgroundColor(this.palette.card)
-                .borderRadius(18)
+                .borderRadius(Radius.L)
                 .opacity(rule.disabled ? 0.5 : 1)
               }
             },
@@ -1954,12 +2091,13 @@ export struct RulesMonitorPage {
           )
         }
         .cachedCount(10)
+        .scrollBar(this.embeddedWorkspace ? BarState.Auto : BarState.Off)
         .layoutWeight(1)
         .width('100%')
-        .constraintSize({ maxWidth: ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
+        .constraintSize({ maxWidth: this.embeddedWorkspace ? '100%' : ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
         .padding({
-          left: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-          right: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+          left: this.embeddedWorkspace ? 0 : ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+          right: this.embeddedWorkspace ? 0 : ResponsiveLayout.horizontalPadding(this.windowWidthVp),
           bottom: ResponsiveLayout.secondaryBottomPadding(this.bottomInset)
         })
       }
@@ -1973,37 +2111,41 @@ export struct RulesMonitorPage {
   materialTitle() {
     ImmersiveTitleHeader({
       palette: this.palette,
-      immersiveEnabled: this.store.liquidGlass,
+      immersiveEnabled: this.liquidGlassEnabled,
       header: (): void => { this.pageHeader(); }
     })
   }
 
   build() {
-    NavDestination() {
-      WithTheme({ theme: ImmersiveTitleStyle.titleTheme(this.palette) }) {
-        Column() {
-          this.pageBody()
+    if (this.embeddedWorkspace) {
+      this.pageBody()
+    } else {
+      NavDestination() {
+        WithTheme({ theme: ImmersiveTitleStyle.titleTheme(this.palette) }) {
+          Column() {
+            this.pageBody()
+          }
+          .width('100%')
+          .height('100%')
+          .padding({ top: this.resolvedTitleHeight() })
         }
-        .width('100%')
-        .height('100%')
-        .padding({ top: 64 + this.titleTopInset })
       }
+      .mode(NavDestinationMode.STANDARD)
+      .hideBackButton(true)
+      .hideToolBar(true)
+      .systemTransition(this.reduceMotion ? NavigationSystemTransitionType.NONE : NavigationSystemTransitionType.DEFAULT)
+      .title(
+        { builder: (): void => { this.materialTitle(); }, height: this.resolvedTitleHeight() },
+        ImmersiveTitleStyle.titleBarOptions(this.liquidGlassEnabled, false)
+      )
+      .width('100%')
+      .height('100%')
+      .backgroundColor(this.palette.page)
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+      .onBackPressed((): boolean => {
+        this.onBack();
+        return true;
+      })
     }
-    .mode(NavDestinationMode.STANDARD)
-    .hideBackButton(true)
-    .hideToolBar(true)
-    .systemTransition(this.reduceMotion ? NavigationSystemTransitionType.NONE : NavigationSystemTransitionType.DEFAULT)
-    .title(
-      { builder: (): void => { this.materialTitle(); }, height: 64 + this.titleTopInset },
-      ImmersiveTitleStyle.titleBarOptions(this.store.liquidGlass, false)
-    )
-    .width('100%')
-    .height('100%')
-    .backgroundColor(this.palette.page)
-    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
-    .onBackPressed((): boolean => {
-      this.onBack();
-      return true;
-    })
   }
 }

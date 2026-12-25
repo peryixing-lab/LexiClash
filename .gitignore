@@ -59,6 +59,7 @@ certificates/
 /docs/verification/
 /docs/runtime-audit-*.md
 /docs/branding.md
+/exports/
 
 # Upstream integration fixtures with authentication fields
 /native/core/Clash.Meta/docs/config.yaml

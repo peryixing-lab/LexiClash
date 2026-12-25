@@ -1,6 +1,7 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { ResponsiveLayout } from '../common/ResponsiveLayout';
 import { FlClashColorPalette, ThemeManager } from '../common/ThemeManager';
+import { Radius, TypeScale } from '../common/DesignTokens';
 import { OutboundModeType, ProfileSubscriptionModel, ProxyGroupItem, ProxyNodeItem } from '../core/CoreProtocol';
 import { ClashProxyEntry } from '../core/ClashUriParser';
 import { LexiChainBuildResult } from '../core/ProxyChainConfig';
@@ -329,7 +330,7 @@ export struct ProxyChainPanel {
         Row({ space: 6 }) {
           ForEach(['rule', 'global'], (mode: string) => {
             Button(mode === 'rule' ? '规则模式' : '全局模式')
-              .fontSize(12)
+              .fontSize(TypeScale.CAPTION)
               .fontColor(this.currentMode() === mode ? this.palette.onPrimary : this.palette.onSurface)
               .backgroundColor(this.currentMode() === mode ? this.palette.primary : this.palette.block)
               .height(34)
@@ -345,7 +346,7 @@ export struct ProxyChainPanel {
 
           if (this.chainNames.length > 0) {
             Button('删除链式配置')
-              .fontSize(11)
+              .fontSize(TypeScale.CAPTION)
               .height(34)
               .fontColor(this.palette.error)
               .backgroundColor(this.palette.errorContainer)
@@ -363,16 +364,16 @@ export struct ProxyChainPanel {
         Column({ space: 8 }) {
           Row({ space: 6 }) {
             Text('当前导入配置')
-              .fontSize(11)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette.primary)
-              .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+              .fontSize(TypeScale.CAPTION)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.primaryText)
+              .padding({ left: 8, right: 8, top: 2, bottom: 2 })
               .backgroundColor(this.palette.primarySoft)
-              .borderRadius(8)
+              .borderRadius(Radius.S)
 
             Text(this.currentProfile() !== null ? this.currentProfile()!.label : '未选择配置')
-              .fontSize(13)
-              .fontWeight(FontWeight.Bold)
+              .fontSize(TypeScale.SUB)
+              .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.onSurface)
               .layoutWeight(1)
               .maxLines(1)
@@ -380,15 +381,15 @@ export struct ProxyChainPanel {
 
             if (this.currentProfile() !== null) {
               Text(this.currentProfile()!.sourceType === 'url' ? '订阅' : '本地')
-                .fontSize(10)
+                .fontSize(TypeScale.MICRO)
                 .fontColor(this.palette.onSurfaceVariant)
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                 .backgroundColor(this.palette.block)
-                .borderRadius(6)
+                .borderRadius(Radius.XS)
             }
 
             Text(`${this.allImportedNodes().length} 个节点`)
-              .fontSize(11)
+              .fontSize(TypeScale.CAPTION)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.onSurfaceVariant)
           }
@@ -400,12 +401,12 @@ export struct ProxyChainPanel {
               Row({ space: 6 }) {
                 ForEach(this.allProfiles(), (prof: ProfileSubscriptionModel) => {
                   Text(prof.label)
-                    .fontSize(11)
+                    .fontSize(TypeScale.CAPTION)
                     .fontWeight(this.currentProfile()?.id === prof.id ? FontWeight.Bold : FontWeight.Normal)
                     .fontColor(this.currentProfile()?.id === prof.id ? this.palette.onPrimary : this.palette.onSurface)
-                    .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+                    .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                     .backgroundColor(this.currentProfile()?.id === prof.id ? this.palette.primary : this.palette.block)
-                    .borderRadius(10)
+                    .borderRadius(Radius.S)
                     .onClick((): void => {
                       this.store.selectProfile(prof.id);
                       this.chainMessage = this.store.lastOperationError;
@@ -425,33 +426,34 @@ export struct ProxyChainPanel {
 
           Row({ space: 8 }) {
             Text('当前选中节点')
-              .fontSize(11)
+              .fontSize(TypeScale.CAPTION)
               .fontColor(this.palette.onSurfaceVariant)
 
             if (this.activeSelectedNode() !== null) {
               Column({ space: 2 }) {
                 Text(this.activeSelectedNode()!.name)
-                  .fontSize(12)
-                  .fontWeight(FontWeight.Bold)
+                  .fontSize(TypeScale.CAPTION)
+                  .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.onSurface)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
-                Row({ space: 5 }) {
+                Row({ space: 4 }) {
                   Text(this.activeSelectedNode()!.protocol)
-                    .fontSize(10)
+                    .fontSize(TypeScale.MICRO)
                     .fontColor(this.palette.onSurfaceVariant)
                   if (this.nodeEndpointLabel(this.activeSelectedNode()!).length > 0) {
                     Text(this.nodeEndpointLabel(this.activeSelectedNode()!))
-                      .fontSize(10)
+                      .fontSize(TypeScale.MICRO)
                       .fontColor(this.palette.onSurfaceVariant)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                   }
                   if (this.activeSelectedNode()!.delayMs !== 0) {
                     Text(this.delayChipText(this.activeSelectedNode()!.delayMs))
-                      .fontSize(10)
-                      .fontWeight(FontWeight.Bold)
+                      .fontSize(TypeScale.MICRO)
+                      .fontWeight(FontWeight.Medium)
                       .fontColor(ThemeManager.delayColor(this.activeSelectedNode()!.delayMs, this.palette))
+                      .fontFeature('"tnum" on')
                   }
                 }
               }
@@ -459,16 +461,16 @@ export struct ProxyChainPanel {
               .alignItems(HorizontalAlign.Start)
 
               Text(this.chainNames.includes(this.activeSelectedNode()!.name) ? '已在链中' : '+ 加入链')
-                .fontSize(11)
-                .fontWeight(FontWeight.Bold)
+                .fontSize(TypeScale.CAPTION)
+                .fontWeight(FontWeight.Medium)
                 .fontColor(this.chainNames.includes(this.activeSelectedNode()!.name)
                   ? this.palette.onSurfaceVariant
-                  : this.palette.primary)
+                  : this.palette.primaryText)
                 .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                 .backgroundColor(this.chainNames.includes(this.activeSelectedNode()!.name)
                   ? this.palette.block
                   : this.palette.primarySoft)
-                .borderRadius(8)
+                .borderRadius(Radius.S)
                 .onClick((): void => {
                   const active: ProxyNodeItem | null = this.activeSelectedNode();
                   if (active !== null) {
@@ -477,21 +479,21 @@ export struct ProxyChainPanel {
                 })
             } else {
               Text('暂无可选择的代理节点，请先导入节点')
-                .fontSize(11)
+                .fontSize(TypeScale.CAPTION)
                 .fontColor(this.palette.onSurfaceVariant)
                 .layoutWeight(1)
             }
           }
           .width('100%')
-          .padding({ left: 9, right: 9, top: 7, bottom: 7 })
+          .padding({ left: 8, right: 8, top: 8, bottom: 8 })
           .backgroundColor(this.palette.block)
-          .borderRadius(10)
+          .borderRadius(Radius.S)
           .alignItems(VerticalAlign.Center)
         }
-        .padding(11)
+        .padding(12)
         .width('100%')
         .backgroundColor(this.palette.card)
-        .borderRadius(16)
+        .borderRadius(Radius.L)
         .border({ width: 1, color: this.palette.divider })
 
         // clash-verge-rev rule-group selector header (`代理规则 · Group (Type)`)
@@ -499,17 +501,17 @@ export struct ProxyChainPanel {
           Column({ space: 6 }) {
             Row({ space: 6 }) {
               Text('代理规则')
-                .fontSize(12)
-                .fontWeight(FontWeight.Bold)
+                .fontSize(TypeScale.CAPTION)
+                .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.onSurfaceVariant)
               if (this.selectedGroupItem() !== null) {
                 Text(`${this.selectedGroupItem()!.name} (${this.selectedGroupItem()!.groupType})`)
-                  .fontSize(11)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(this.palette.primary)
-                  .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                  .fontSize(TypeScale.CAPTION)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.primaryText)
+                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                   .backgroundColor(this.palette.primarySoft)
-                  .borderRadius(10)
+                  .borderRadius(Radius.S)
               }
             }
             .width('100%')
@@ -518,7 +520,7 @@ export struct ProxyChainPanel {
               Row({ space: 6 }) {
                 ForEach(this.groups(), (group: ProxyGroupItem) => {
                   Button(group.name)
-                    .fontSize(12)
+                    .fontSize(TypeScale.CAPTION)
                     .height(32)
                     .fontColor(this.targetGroupName() === group.name ? this.palette.onPrimary : this.palette.onSurface)
                     .backgroundColor(this.targetGroupName() === group.name ? this.palette.primary : this.palette.block)
@@ -552,7 +554,7 @@ export struct ProxyChainPanel {
               : ((this.isConnected() && !this.isConnecting())
                 ? `代理链已连接 · 本机 → ${this.chainNames.join(' → ')} → 目标`
                 : '链式代理会显著降低网速。按流量转发顺序依次点击下方节点添加到代理链中。')))
-            .fontSize(11)
+            .fontSize(TypeScale.CAPTION)
             .fontColor(this.chainNames.length === 1
               ? this.palette.onWarnContainer
               : ((this.isConnected() && !this.isConnecting()) ? this.palette.onOkContainer : this.palette.onSurfaceVariant))
@@ -563,18 +565,18 @@ export struct ProxyChainPanel {
         .backgroundColor(this.chainNames.length === 1
           ? this.palette.warnContainer
           : ((this.isConnected() && !this.isConnecting()) ? this.palette.okContainer : this.palette.block))
-        .borderRadius(12)
+        .borderRadius(Radius.M)
 
         if (this.udpWarning().length > 0) {
           Text(this.udpWarning())
-            .fontSize(12)
+            .fontSize(TypeScale.CAPTION)
             .fontColor(this.palette.onSurfaceVariant)
             .width('100%')
         }
 
         if (this.coreMissing()) {
           Text('尚未安装代理内核，可先编辑、保存和复制链式配置。')
-            .fontSize(12)
+            .fontSize(TypeScale.CAPTION)
             .fontColor(this.palette.onSurfaceVariant)
             .width('100%')
         }
@@ -587,57 +589,58 @@ export struct ProxyChainPanel {
                 Column({ space: 0 }) {
                   Row({ space: 6 }) {
                     Text('≡')
-                      .fontSize(16)
+                      .fontSize(TypeScale.BODY)
                       .fontColor(this.palette.onSurfaceVariant)
 
                     if (this.isFirstNode(nodeName)) {
                       Text('入口')
-                        .fontSize(10)
-                        .fontWeight(FontWeight.Bold)
+                        .fontSize(TypeScale.MICRO)
+                        .fontWeight(FontWeight.Medium)
                         .fontColor(this.palette.onOkContainer)
                         .textAlign(TextAlign.Center)
-                        .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+                        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                         .backgroundColor(this.palette.okContainer)
-                        .borderRadius(8)
+                        .borderRadius(Radius.S)
                     } else if (this.isLastNode(nodeName)) {
                       Text('出口')
-                        .fontSize(10)
-                        .fontWeight(FontWeight.Bold)
+                        .fontSize(TypeScale.MICRO)
+                        .fontWeight(FontWeight.Medium)
                         .fontColor(this.palette.onWarnContainer)
                         .textAlign(TextAlign.Center)
-                        .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+                        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                         .backgroundColor(this.palette.warnContainer)
-                        .borderRadius(8)
+                        .borderRadius(Radius.S)
                     } else {
                       Text(`${this.chainNames.indexOf(nodeName) + 1}`)
-                        .fontSize(10)
-                        .fontWeight(FontWeight.Bold)
+                        .fontSize(TypeScale.MICRO)
+                        .fontWeight(FontWeight.Medium)
                         .fontColor(this.palette.onPrimary)
                         .textAlign(TextAlign.Center)
-                        .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+                        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                         .backgroundColor(this.palette.primary)
-                        .borderRadius(8)
+                        .borderRadius(Radius.S)
                     }
 
                     Column({ space: 2 }) {
                       Text(nodeName)
-                        .fontSize(13)
-                        .fontWeight(FontWeight.Bold)
+                        .fontSize(TypeScale.SUB)
+                        .fontWeight(FontWeight.Medium)
                         .fontColor(this.palette.onSurface)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                       Row({ space: 6 }) {
                         Text(this.nodeProtocolOf(nodeName))
-                          .fontSize(10)
+                          .fontSize(TypeScale.MICRO)
                           .fontColor(this.palette.onSurfaceVariant)
-                          .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                          .padding({ left: 4, right: 4, top: 1, bottom: 1 })
                           .backgroundColor(this.palette.block)
-                          .borderRadius(5)
+                          .borderRadius(Radius.XS)
                         if (this.nodeDelayOf(nodeName) !== 0) {
                           Text(this.delayChipText(this.nodeDelayOf(nodeName)))
-                            .fontSize(10)
-                            .fontWeight(FontWeight.Bold)
+                            .fontSize(TypeScale.MICRO)
+                            .fontWeight(FontWeight.Medium)
                             .fontColor(ThemeManager.delayColor(this.nodeDelayOf(nodeName), this.palette))
+                            .fontFeature('"tnum" on')
                         }
                       }
                       .alignItems(VerticalAlign.Center)
@@ -701,7 +704,7 @@ export struct ProxyChainPanel {
                   .padding(10)
                   .width('100%')
                   .backgroundColor(this.palette.card)
-                  .borderRadius(14)
+                  .borderRadius(Radius.M)
                   .border({
                     width: this.isFirstNode(nodeName) || this.isLastNode(nodeName) ? 1.5 : 1,
                     color: this.isFirstNode(nodeName)
@@ -738,14 +741,14 @@ export struct ProxyChainPanel {
         } else {
           Column({ space: 8 }) {
             Text('请按转发顺序从下方选择至少 2 个节点。')
-              .fontSize(12)
+              .fontSize(TypeScale.CAPTION)
               .fontColor(this.palette.onSurfaceVariant)
               .textAlign(TextAlign.Center)
           }
           .width('100%')
           .padding(12)
           .backgroundColor(this.palette.card)
-          .borderRadius(16)
+          .borderRadius(Radius.L)
         }
 
         // Action row: Connect / Disconnect / Apply + Preview + Copy + Import SOCKS5/URI
@@ -754,7 +757,7 @@ export struct ProxyChainPanel {
             ? '连接中...'
             : (this.isDraftApplied() ? '断开连接' : (this.isConnected() ? '应用修改' : '连接')))
             .id('chain-connect')
-            .fontSize(12)
+            .fontSize(TypeScale.CAPTION)
             .height(38)
             .layoutWeight(1.4)
             .fontColor(this.palette.onPrimary)
@@ -765,10 +768,10 @@ export struct ProxyChainPanel {
             })
 
           Button(this.showImportInChain ? '收起导入' : '+ 导入节点')
-            .fontSize(11)
+            .fontSize(TypeScale.CAPTION)
             .height(38)
             .backgroundColor(this.showImportInChain ? this.palette.primarySoft : this.palette.block)
-            .fontColor(this.showImportInChain ? this.palette.primary : this.palette.onSurface)
+            .fontColor(this.showImportInChain ? this.palette.primaryText : this.palette.onSurface)
             .onClick((): void => {
               this.showImportInChain = !this.showImportInChain;
               if (this.showImportInChain) {
@@ -777,7 +780,7 @@ export struct ProxyChainPanel {
             })
 
           Button('预览')
-            .fontSize(11)
+            .fontSize(TypeScale.CAPTION)
             .height(38)
             .backgroundColor(this.palette.block)
             .fontColor(this.palette.onSurface)
@@ -786,7 +789,7 @@ export struct ProxyChainPanel {
             })
 
           Button('复制')
-            .fontSize(11)
+            .fontSize(TypeScale.CAPTION)
             .height(38)
             .backgroundColor(this.palette.block)
             .fontColor(this.palette.onSurface)
@@ -798,12 +801,12 @@ export struct ProxyChainPanel {
 
         if (this.chainMessage.length > 0) {
           Text(this.chainMessage)
-            .fontSize(11)
-            .fontColor(this.chainMessageIsWarning ? this.palette.error : this.palette.primary)
+            .fontSize(TypeScale.CAPTION)
+            .fontColor(this.chainMessageIsWarning ? this.palette.error : this.palette.primaryText)
             .width('100%')
         } else if (this.validationError().length > 0) {
           Text(this.validationError())
-            .fontSize(11)
+            .fontSize(TypeScale.CAPTION)
             .fontColor(this.palette.onSurfaceVariant)
             .width('100%')
         }
@@ -820,12 +823,12 @@ export struct ProxyChainPanel {
           }
           .padding(14)
           .backgroundColor(this.palette.card)
-          .borderRadius(18)
+          .borderRadius(Radius.L)
           .width('100%')
         } else if (this.showPreview) {
           Column() {
             Text(this.previewYaml)
-              .fontSize(11)
+              .fontSize(TypeScale.CAPTION)
               .fontFamily('monospace')
               .fontColor(this.palette.onSurface)
               .copyOption(CopyOptions.LocalDevice)
@@ -834,35 +837,35 @@ export struct ProxyChainPanel {
           .width('100%')
           .backgroundColor(this.palette.card)
           .padding(12)
-          .borderRadius(16)
+          .borderRadius(Radius.L)
         } else {
           // Clearly labeled section showing nodes from the currently selected imported profile
           Row({ space: 6 }) {
             Text(`当前配置节点 (${this.candidates().length})`)
-              .fontSize(12)
-              .fontWeight(FontWeight.Bold)
+              .fontSize(TypeScale.CAPTION)
+              .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.onSurface)
               .layoutWeight(1)
 
             if (this.currentMode() === 'rule' && this.allImportedNodes().length > 0) {
               Text(`策略组 (${this.ruleGroupCandidates().length})`)
-                .fontSize(11)
+                .fontSize(TypeScale.CAPTION)
                 .fontWeight(!this.isShowingAllImportedNodes() ? FontWeight.Bold : FontWeight.Normal)
                 .fontColor(!this.isShowingAllImportedNodes() ? this.palette.onPrimary : this.palette.onSurfaceVariant)
-                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                 .backgroundColor(!this.isShowingAllImportedNodes() ? this.palette.primary : this.palette.block)
-                .borderRadius(8)
+                .borderRadius(Radius.S)
                 .onClick((): void => {
                   this.nodeScopeMode = 'group';
                 })
 
               Text(`全部导入 (${this.allImportedNodes().length})`)
-                .fontSize(11)
+                .fontSize(TypeScale.CAPTION)
                 .fontWeight(this.isShowingAllImportedNodes() ? FontWeight.Bold : FontWeight.Normal)
                 .fontColor(this.isShowingAllImportedNodes() ? this.palette.onPrimary : this.palette.onSurfaceVariant)
-                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                 .backgroundColor(this.isShowingAllImportedNodes() ? this.palette.primary : this.palette.block)
-                .borderRadius(8)
+                .borderRadius(Radius.S)
                 .onClick((): void => {
                   this.nodeScopeMode = 'all';
                 })
@@ -873,14 +876,14 @@ export struct ProxyChainPanel {
 
           if (this.currentMode() === 'rule' && this.isShowingAllImportedNodes() && this.ruleGroupCandidates().length === 0) {
             Text('当前策略组仅包含子分组，以下已显示当前配置全部导入节点；点击添加将自动切至全局模式。')
-              .fontSize(11)
+              .fontSize(TypeScale.CAPTION)
               .fontColor(this.palette.onSurfaceVariant)
               .width('100%')
           }
 
           TextInput({ text: this.candidateSearch, placeholder: '搜索当前配置节点 (名称 / 协议 / 地址)' })
             .height(38)
-            .fontSize(12)
+            .fontSize(TypeScale.CAPTION)
             .fontColor(this.palette.onSurface)
             .placeholderColor(this.palette.onSurfaceVariant)
             .backgroundColor(this.palette.card)
@@ -893,21 +896,21 @@ export struct ProxyChainPanel {
               Text(this.allImportedNodes().length === 0
                 ? '当前配置中暂无导入节点，可点击上方“+ 导入节点”快速添加'
                 : '当前筛选条件下没有匹配的节点')
-                .fontSize(12)
+                .fontSize(TypeScale.CAPTION)
                 .fontColor(this.palette.onSurfaceVariant)
                 .textAlign(TextAlign.Center)
             }
             .width('100%')
             .padding(16)
             .backgroundColor(this.palette.card)
-            .borderRadius(16)
+            .borderRadius(Radius.L)
           } else {
             Column({ space: 6 }) {
               ForEach(this.candidates(), (node: ProxyNodeItem) => {
                 Row({ space: 8 }) {
                   Column({ space: 4 }) {
                     Text(node.name)
-                      .fontSize(13)
+                      .fontSize(TypeScale.SUB)
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.onSurface)
                       .maxLines(1)
@@ -916,23 +919,24 @@ export struct ProxyChainPanel {
 
                     Row({ space: 6 }) {
                       Text(node.protocol)
-                        .fontSize(10)
+                        .fontSize(TypeScale.MICRO)
                         .fontColor(this.palette.onSurfaceVariant)
-                        .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                        .padding({ left: 4, right: 4, top: 1, bottom: 1 })
                         .backgroundColor(this.palette.block)
-                        .borderRadius(5)
+                        .borderRadius(Radius.XS)
                       if (this.nodeEndpointLabel(node).length > 0) {
                         Text(this.nodeEndpointLabel(node))
-                          .fontSize(10)
+                          .fontSize(TypeScale.MICRO)
                           .fontColor(this.palette.onSurfaceVariant)
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
                       }
                       if (node.delayMs !== 0) {
                         Text(this.delayChipText(node.delayMs))
-                          .fontSize(10)
-                          .fontWeight(FontWeight.Bold)
+                          .fontSize(TypeScale.MICRO)
+                          .fontWeight(FontWeight.Medium)
                           .fontColor(ThemeManager.delayColor(node.delayMs, this.palette))
+                          .fontFeature('"tnum" on')
                       }
                     }
                     .alignItems(VerticalAlign.Center)
@@ -943,38 +947,38 @@ export struct ProxyChainPanel {
                   Row({ space: 6 }) {
                     if (this.isNodeActiveSelected(node.name)) {
                       Text('当前选中')
-                        .fontSize(10)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor(this.palette.primary)
+                        .fontSize(TypeScale.MICRO)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.palette.primaryText)
                         .textAlign(TextAlign.Center)
-                        .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+                        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                         .backgroundColor(this.palette.primarySoft)
-                        .borderRadius(8)
+                        .borderRadius(Radius.S)
                     }
 
                     if (this.chainRoleBadge(node.name).length > 0) {
                       Text(this.chainRoleBadge(node.name))
-                        .fontSize(10)
-                        .fontWeight(FontWeight.Bold)
+                        .fontSize(TypeScale.MICRO)
+                        .fontWeight(FontWeight.Medium)
                         .fontColor(this.chainRoleBadge(node.name) === '入口'
                           ? this.palette.onOkContainer
                           : (this.chainRoleBadge(node.name) === '出口'
                             ? this.palette.onWarnContainer
                             : this.palette.onPrimary))
                         .textAlign(TextAlign.Center)
-                        .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+                        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                         .backgroundColor(this.chainRoleBadge(node.name) === '入口'
                           ? this.palette.okContainer
                           : (this.chainRoleBadge(node.name) === '出口'
                             ? this.palette.warnContainer
                             : this.palette.primary))
-                        .borderRadius(8)
+                        .borderRadius(Radius.S)
                     }
 
                     Text(this.chainNames.includes(node.name) ? '已在链中' : '+ 添加')
-                      .fontSize(12)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(this.chainNames.includes(node.name) ? this.palette.onSurfaceVariant : this.palette.primary)
+                      .fontSize(TypeScale.CAPTION)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.chainNames.includes(node.name) ? this.palette.onSurfaceVariant : this.palette.primaryText)
                   }
                   .alignItems(VerticalAlign.Center)
                 }
@@ -982,7 +986,7 @@ export struct ProxyChainPanel {
                 .padding(12)
                 .width('100%')
                 .backgroundColor(this.palette.card)
-                .borderRadius(16)
+                .borderRadius(Radius.L)
                 .border({
                   width: this.isNodeActiveSelected(node.name) ? 1.2 : 1,
                   color: this.isNodeActiveSelected(node.name) ? this.palette.primary : this.palette.divider

@@ -2,6 +2,7 @@
 
 import { pasteboard } from '@kit.BasicServicesKit';
 import { FlClashColorPalette, ThemeManager } from '../common/ThemeManager';
+import { Radius, TypeScale } from '../common/DesignTokens';
 import {
   ClashProxyEntry,
   ClashUriBatchResult,
@@ -165,12 +166,12 @@ export struct NodeImportPanel {
     Column({ space: 10 }) {
       Row({ space: 8 }) {
         Text('URI 链接 / Base64 导入')
-          .fontSize(12)
-          .fontWeight(FontWeight.Bold)
+          .fontSize(TypeScale.CAPTION)
+          .fontWeight(FontWeight.Medium)
           .fontColor(this.inputMode === 'uri' ? this.palette.onPrimary : this.palette.onSurface)
-          .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+          .padding({ left: 10, right: 10, top: 8, bottom: 8 })
           .backgroundColor(this.inputMode === 'uri' ? this.palette.primary : this.palette.block)
-          .borderRadius(12)
+          .borderRadius(Radius.M)
           .layoutWeight(1)
           .textAlign(TextAlign.Center)
           .onClick((): void => {
@@ -179,12 +180,12 @@ export struct NodeImportPanel {
           })
 
         Text('手动填写')
-          .fontSize(12)
-          .fontWeight(FontWeight.Bold)
+          .fontSize(TypeScale.CAPTION)
+          .fontWeight(FontWeight.Medium)
           .fontColor(this.inputMode === 'manual' ? this.palette.onPrimary : this.palette.onSurface)
-          .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+          .padding({ left: 10, right: 10, top: 8, bottom: 8 })
           .backgroundColor(this.inputMode === 'manual' ? this.palette.primary : this.palette.block)
-          .borderRadius(12)
+          .borderRadius(Radius.M)
           .layoutWeight(1)
           .textAlign(TextAlign.Center)
           .onClick((): void => {
@@ -197,7 +198,7 @@ export struct NodeImportPanel {
       if (this.inputMode === 'uri') {
         Row({ space: 8 }) {
           Text('支持批量导入，每行一条 URI')
-            .fontSize(11)
+            .fontSize(TypeScale.CAPTION)
             .fontColor(this.palette.onSurfaceVariant)
             .layoutWeight(1)
 
@@ -210,7 +211,7 @@ export struct NodeImportPanel {
             .fontColor(this.palette.onPrimary)
             .iconColor(this.palette.onPrimary)
             .backgroundColor(this.palette.primary)
-            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .padding({ left: 10, right: 10, top: 4, bottom: 4 })
             .onClick((_event: ClickEvent, result: PasteButtonOnClickResult): void => {
               if (result === PasteButtonOnClickResult.SUCCESS) {
                 this.pasteFromClipboard();
@@ -229,12 +230,12 @@ export struct NodeImportPanel {
         })
           .height(104)
           .width('100%')
-          .fontSize(12)
+          .fontSize(TypeScale.CAPTION)
           .fontFamily('monospace')
           .fontColor(this.palette.onSurface)
           .placeholderColor(this.palette.onSurfaceVariant)
           .backgroundColor(this.palette.block)
-          .borderRadius(14)
+          .borderRadius(Radius.M)
           .onChange((val: string): void => {
             this.uriBatchText = val;
           })
@@ -245,12 +246,12 @@ export struct NodeImportPanel {
               this.protocols,
               (proto: string) => {
                 Text(proto.toUpperCase())
-                  .fontSize(11)
-                  .fontWeight(FontWeight.Bold)
+                  .fontSize(TypeScale.CAPTION)
+                  .fontWeight(FontWeight.Medium)
                   .fontColor(this.manualProto === proto ? this.palette.onPrimary : this.palette.onSurface)
                   .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                   .backgroundColor(this.manualProto === proto ? this.palette.primary : this.palette.block)
-                  .borderRadius(10)
+                  .borderRadius(Radius.S)
                   .onClick((): void => {
                     this.selectProtocol(proto);
                   })
@@ -267,22 +268,22 @@ export struct NodeImportPanel {
           TextInput({ placeholder: '节点名称 (可选)', text: this.manualName })
             .layoutWeight(1)
             .height(38)
-            .fontSize(12)
+            .fontSize(TypeScale.CAPTION)
             .fontColor(this.palette.onSurface)
             .placeholderColor(this.palette.onSurfaceVariant)
             .backgroundColor(this.palette.block)
-            .borderRadius(12)
+            .borderRadius(Radius.M)
             .onChange((v: string): void => { this.manualName = v; })
 
           TextInput({ placeholder: '端口', text: this.manualPort })
             .width(86)
             .height(38)
-            .fontSize(12)
+            .fontSize(TypeScale.CAPTION)
             .type(InputType.Number)
             .fontColor(this.palette.onSurface)
             .placeholderColor(this.palette.onSurfaceVariant)
             .backgroundColor(this.palette.block)
-            .borderRadius(12)
+            .borderRadius(Radius.M)
             .onChange((v: string): void => { this.manualPort = v; })
         }
         .width('100%')
@@ -290,11 +291,11 @@ export struct NodeImportPanel {
         TextInput({ placeholder: '服务器域名或 IP (必填)', text: this.manualServer })
           .width('100%')
           .height(38)
-          .fontSize(12)
+          .fontSize(TypeScale.CAPTION)
           .fontColor(this.palette.onSurface)
           .placeholderColor(this.palette.onSurfaceVariant)
           .backgroundColor(this.palette.block)
-          .borderRadius(12)
+          .borderRadius(Radius.M)
           .onChange((v: string): void => { this.manualServer = v; })
 
         if (this.usesUsernameField() || this.usesUuidField() || this.manualProto === 'ss') {
@@ -303,31 +304,31 @@ export struct NodeImportPanel {
               TextInput({ placeholder: '用户名 (可选)', text: this.manualUsername })
                 .layoutWeight(1)
                 .height(38)
-                .fontSize(12)
+                .fontSize(TypeScale.CAPTION)
                 .fontColor(this.palette.onSurface)
                 .placeholderColor(this.palette.onSurfaceVariant)
                 .backgroundColor(this.palette.block)
-                .borderRadius(12)
+                .borderRadius(Radius.M)
                 .onChange((v: string): void => { this.manualUsername = v; })
             } else if (this.usesUuidField()) {
               TextInput({ placeholder: 'UUID (必填)', text: this.manualUuid })
                 .layoutWeight(1)
                 .height(38)
-                .fontSize(12)
+                .fontSize(TypeScale.CAPTION)
                 .fontColor(this.palette.onSurface)
                 .placeholderColor(this.palette.onSurfaceVariant)
                 .backgroundColor(this.palette.block)
-                .borderRadius(12)
+                .borderRadius(Radius.M)
                 .onChange((v: string): void => { this.manualUuid = v; })
             } else if (this.manualProto === 'ss') {
               TextInput({ placeholder: '加密方式 (aes-256-gcm)', text: this.manualCipher })
                 .layoutWeight(1)
                 .height(38)
-                .fontSize(12)
+                .fontSize(TypeScale.CAPTION)
                 .fontColor(this.palette.onSurface)
                 .placeholderColor(this.palette.onSurfaceVariant)
                 .backgroundColor(this.palette.block)
-                .borderRadius(12)
+                .borderRadius(Radius.M)
                 .onChange((v: string): void => { this.manualCipher = v; })
             }
 
@@ -335,11 +336,11 @@ export struct NodeImportPanel {
               TextInput({ placeholder: '密码', text: this.manualPassword })
                 .layoutWeight(1)
                 .height(38)
-                .fontSize(12)
+                .fontSize(TypeScale.CAPTION)
                 .fontColor(this.palette.onSurface)
                 .placeholderColor(this.palette.onSurfaceVariant)
                 .backgroundColor(this.palette.block)
-                .borderRadius(12)
+                .borderRadius(Radius.M)
                 .onChange((v: string): void => { this.manualPassword = v; })
             }
           }
@@ -348,11 +349,11 @@ export struct NodeImportPanel {
           TextInput({ placeholder: '密码', text: this.manualPassword })
             .width('100%')
             .height(38)
-            .fontSize(12)
+            .fontSize(TypeScale.CAPTION)
             .fontColor(this.palette.onSurface)
             .placeholderColor(this.palette.onSurfaceVariant)
             .backgroundColor(this.palette.block)
-            .borderRadius(12)
+            .borderRadius(Radius.M)
             .onChange((v: string): void => { this.manualPassword = v; })
         }
 
@@ -361,21 +362,21 @@ export struct NodeImportPanel {
             TextInput({ placeholder: 'Reality Public Key (可选)', text: this.manualPublicKey })
               .layoutWeight(2)
               .height(38)
-              .fontSize(12)
+              .fontSize(TypeScale.CAPTION)
               .fontColor(this.palette.onSurface)
               .placeholderColor(this.palette.onSurfaceVariant)
               .backgroundColor(this.palette.block)
-              .borderRadius(12)
+              .borderRadius(Radius.M)
               .onChange((v: string): void => { this.manualPublicKey = v; })
 
             TextInput({ placeholder: 'ShortId', text: this.manualShortId })
               .layoutWeight(1)
               .height(38)
-              .fontSize(12)
+              .fontSize(TypeScale.CAPTION)
               .fontColor(this.palette.onSurface)
               .placeholderColor(this.palette.onSurfaceVariant)
               .backgroundColor(this.palette.block)
-              .borderRadius(12)
+              .borderRadius(Radius.M)
               .onChange((v: string): void => { this.manualShortId = v; })
           }
           .width('100%')
@@ -386,11 +387,11 @@ export struct NodeImportPanel {
           TextInput({ placeholder: 'SNI / Servername (可选)', text: this.manualSni })
             .width('100%')
             .height(38)
-            .fontSize(12)
+            .fontSize(TypeScale.CAPTION)
             .fontColor(this.palette.onSurface)
             .placeholderColor(this.palette.onSurfaceVariant)
             .backgroundColor(this.palette.block)
-            .borderRadius(12)
+            .borderRadius(Radius.M)
             .onChange((v: string): void => { this.manualSni = v; })
         }
 
@@ -400,7 +401,7 @@ export struct NodeImportPanel {
               .selectedColor(this.palette.primary)
               .onChange((val: boolean): void => { this.manualTls = val; })
             Text('TLS')
-              .fontSize(11)
+              .fontSize(TypeScale.CAPTION)
               .fontColor(this.palette.onSurface)
           }
 
@@ -409,7 +410,7 @@ export struct NodeImportPanel {
               .selectedColor(this.palette.primary)
               .onChange((val: boolean): void => { this.manualSkipCertVerify = val; })
             Text('跳过证书验证')
-              .fontSize(11)
+              .fontSize(TypeScale.CAPTION)
               .fontColor(this.palette.onSurface)
           }
 
@@ -418,7 +419,7 @@ export struct NodeImportPanel {
               .selectedColor(this.palette.primary)
               .onChange((val: boolean): void => { this.manualUdp = val; })
             Text('UDP')
-              .fontSize(11)
+              .fontSize(TypeScale.CAPTION)
               .fontColor(this.palette.onSurface)
           }
         }
@@ -427,8 +428,8 @@ export struct NodeImportPanel {
 
       if (this.feedbackText.length > 0) {
         Text(this.feedbackText)
-          .fontSize(11)
-          .fontColor(this.feedbackIsError ? this.palette.error : this.palette.primary)
+          .fontSize(TypeScale.CAPTION)
+          .fontColor(this.feedbackIsError ? this.palette.error : this.palette.primaryText)
           .width('100%')
       }
 
@@ -436,11 +437,11 @@ export struct NodeImportPanel {
         Button(this.primaryActionLabel)
           .width('100%')
           .height(40)
-          .fontSize(13)
-          .fontWeight(FontWeight.Bold)
+          .fontSize(TypeScale.SUB)
+          .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.onPrimary)
           .backgroundColor(this.palette.primary)
-          .borderRadius(14)
+          .borderRadius(Radius.M)
           .onClick((): void => {
             this.handleImport('append');
           })
@@ -449,11 +450,11 @@ export struct NodeImportPanel {
           Button('添加前置代理节点')
             .layoutWeight(1)
             .height(38)
-            .fontSize(12)
-            .fontWeight(FontWeight.Bold)
+            .fontSize(TypeScale.CAPTION)
+            .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.onPrimary)
             .backgroundColor(this.palette.primary)
-            .borderRadius(12)
+            .borderRadius(Radius.M)
             .onClick((): void => {
               this.handleImport('prepend');
             })
@@ -461,11 +462,11 @@ export struct NodeImportPanel {
           Button('添加后置代理节点')
             .layoutWeight(1)
             .height(38)
-            .fontSize(12)
-            .fontWeight(FontWeight.Bold)
+            .fontSize(TypeScale.CAPTION)
+            .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.onPrimary)
             .backgroundColor(this.palette.primary)
-            .borderRadius(12)
+            .borderRadius(Radius.M)
             .onClick((): void => {
               this.handleImport('append');
             })

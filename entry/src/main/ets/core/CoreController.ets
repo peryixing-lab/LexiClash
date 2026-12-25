@@ -105,9 +105,14 @@ export class CoreController {
   private lastInitRawResponse: string = '';
   private vpnTunnelActive: boolean = false;
   private runtimeProxyPort: number = 0;
+  private systemTunFallbackAllowed: boolean = true;
 
   setRuntimeProxyPort(port: number): void {
     this.runtimeProxyPort = port;
+  }
+
+  setSystemTunFallbackAllowed(allowed: boolean): void {
+    this.systemTunFallbackAllowed = allowed;
   }
 
   private runtimeProxy(): boolean | http.HttpProxy {
@@ -607,19 +612,25 @@ export class CoreController {
     endpoint: string,
     connectTimeout: number,
     readTimeout: number,
-    activeClients: http.HttpRequest[]
+    activeClients: http.HttpRequest[],
+    proxyOpt: boolean | http.HttpProxy = this.runtimeProxy()
   ): Promise<LexiParsedIpCandidate | null> {
     const client: http.HttpRequest = http.createHttp();
     activeClients.push(client);
     try {
       const response: http.HttpResponse = await client.request(endpoint, {
-        usingProxy: this.runtimeProxy(),
+        usingProxy: proxyOpt,
         method: http.RequestMethod.GET,
         expectDataType: http.HttpDataType.STRING,
         usingCache: false,
         reuseConnections: false,
         addressFamily: http.AddressFamily.ONLY_V4,
-        header: { 'User-Agent': 'curl/8.4.0' },
+        header: {
+          'User-Agent': endpoint.includes('ip.sb')
+            ? 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36'
+            : 'curl/8.6.0',
+          'Accept': 'application/json'
+        },
         connectTimeout: connectTimeout,
         readTimeout: readTimeout
       });
@@ -646,7 +657,8 @@ export class CoreController {
   private raceOutboundIpEndpoints(
     endpoints: string[],
     connectTimeout: number,
-    readTimeout: number
+    readTimeout: number,
+    proxyOpt: boolean | http.HttpProxy = this.runtimeProxy()
   ): Promise<LexiParsedIpCandidate | null> {
     if (endpoints.length === 0) {
       return Promise.resolve<LexiParsedIpCandidate | null>(null);
@@ -671,7 +683,7 @@ export class CoreController {
         resolve(winner);
       };
       for (let i: number = 0; i < endpoints.length; i++) {
-        this.fetchOutboundIpEndpoint(endpoints[i], connectTimeout, readTimeout, activeClients)
+        this.fetchOutboundIpEndpoint(endpoints[i], connectTimeout, readTimeout, activeClients, proxyOpt)
           .then((candidate: LexiParsedIpCandidate | null): void => {
             if (!settled && candidate !== null) {
               settleWinner(candidate);
@@ -700,7 +712,8 @@ export class CoreController {
       'https://api.ip.sb/geoip',
       'https://ipwho.is/?lang=zh-CN'
     ];
-    const primary: LexiParsedIpCandidate | null = await this.raceOutboundIpEndpoints(tier1, 2000, 2800);
+    const proxyOpt: boolean | http.HttpProxy = this.runtimeProxy();
+    const primary: LexiParsedIpCandidate | null = await this.raceOutboundIpEndpoints(tier1, 4500, 6500, proxyOpt);
     if (primary !== null) {
       return primary.model;
     }
@@ -708,34 +721,119 @@ export class CoreController {
       'https://api.ipapi.is/',
       'https://ipinfo.io/json'
     ];
-    const fallback: LexiParsedIpCandidate | null = await this.raceOutboundIpEndpoints(tier2, 2800, 3500);
-    return fallback !== null ? fallback.model : null;
+    const fallback: LexiParsedIpCandidate | null = await this.raceOutboundIpEndpoints(tier2, 5000, 7500, proxyOpt);
+    if (fallback !== null) {
+      return fallback.model;
+    }
+    if (proxyOpt !== false && this.vpnTunnelActive && this.systemTunFallbackAllowed) {
+      const tunFallback: LexiParsedIpCandidate | null = await this.raceOutboundIpEndpoints(tier1, 4500, 6500, false);
+      if (tunFallback !== null) {
+        return tunFallback.model;
+      }
+    }
+    return null;
   }
 
-  async probeSingleServiceUrl(name: string, url: string): Promise<LexiServiceCheckResult> {
+  private static extractServiceRttMs(timing: http.PerformanceTiming | undefined, wallElapsedMs: number): number {
+    const safeWall: number = Math.max(1, Math.round(wallElapsedMs));
+    if (timing === undefined || timing === null) {
+      return safeWall;
+    }
+    const firstSend: number = Number(timing.firstSendTiming ?? 0);
+    const firstRecv: number = Number(timing.firstReceiveTiming ?? 0);
+    const headerDone: number = Number(timing.responseHeaderTiming ?? 0);
+    const tlsDone: number = Number(timing.tlsTiming ?? 0);
+    const totalDone: number = Number(timing.totalFinishTiming ?? 0);
+    const upperBound: number = (Number.isFinite(totalDone) && totalDone > 0)
+      ? Math.max(safeWall, Math.round(totalDone))
+      : safeWall;
+    let candidate: number = 0;
+    if (Number.isFinite(firstRecv) && Number.isFinite(firstSend) && firstSend > 0 && firstRecv > firstSend) {
+      candidate = Math.round(firstRecv - firstSend);
+    } else if (Number.isFinite(headerDone) && Number.isFinite(firstSend) && firstSend > 0 && headerDone > firstSend) {
+      candidate = Math.round(headerDone - firstSend);
+    } else if (Number.isFinite(firstRecv) && Number.isFinite(tlsDone) && tlsDone > 0 && firstRecv > tlsDone) {
+      candidate = Math.round(firstRecv - tlsDone);
+    } else if (Number.isFinite(firstRecv) && firstRecv > 0) {
+      candidate = Math.round(firstRecv);
+    }
+    return candidate > 0 ? Math.max(1, Math.min(upperBound, candidate)) : safeWall;
+  }
+
+  private async trySingleServiceRequest(
+    name: string,
+    url: string,
+    method: http.RequestMethod,
+    proxyOpt: boolean | http.HttpProxy,
+    family: http.AddressFamily
+  ): Promise<LexiServiceCheckResult | null> {
     const client: http.HttpRequest = http.createHttp();
     const startMs: number = Date.now();
     try {
       const resp: http.HttpResponse = await client.request(url, {
-        usingProxy: this.runtimeProxy(),
-        method: http.RequestMethod.HEAD,
+        usingProxy: proxyOpt,
+        method: method,
         usingCache: false,
         reuseConnections: false,
-        addressFamily: http.AddressFamily.ONLY_V4,
-        header: { 'User-Agent': 'FlClash/v0.8.98' },
-        connectTimeout: 3000,
-        readTimeout: 3500
+        addressFamily: family,
+        maxLimit: 262144,
+        header: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36',
+          'Accept': '*/*'
+        },
+        connectTimeout: 5500,
+        readTimeout: 7500
       });
       const elapsed: number = Math.max(1, Date.now() - startMs);
+      const rttMs: number = CoreController.extractServiceRttMs(resp.performanceTiming, elapsed);
       if (resp.responseCode >= 200 && resp.responseCode < 500) {
-        return { name: name, status: 'available', delay: elapsed };
+        return { name: name, status: 'available', delay: rttMs };
       }
-      return { name: name, status: 'restricted', delay: elapsed };
+      return { name: name, status: 'restricted', delay: rttMs };
     } catch (_err) {
-      return { name: name, status: 'unavailable', delay: -1 };
+      return null;
     } finally {
-      client.destroy();
+      try { client.destroy(); } catch (_destroyErr) {}
     }
+  }
+
+  async probeSingleServiceUrl(name: string, url: string): Promise<LexiServiceCheckResult> {
+    const primaryProxy: boolean | http.HttpProxy = this.runtimeProxy();
+    const first: LexiServiceCheckResult | null = await this.trySingleServiceRequest(
+      name,
+      url,
+      http.RequestMethod.HEAD,
+      primaryProxy,
+      http.AddressFamily.ONLY_V4
+    );
+    if (first !== null) {
+      return first;
+    }
+    // Retry with GET + DEFAULT family when target CDN drops HEAD or uses dual-stack,
+    // and fall back to active system VPN TUN if local proxy port was unreachable.
+    const retryGet: LexiServiceCheckResult | null = await this.trySingleServiceRequest(
+      name,
+      url,
+      http.RequestMethod.GET,
+      primaryProxy,
+      http.AddressFamily.DEFAULT
+    );
+    if (retryGet !== null) {
+      return retryGet;
+    }
+    if (primaryProxy !== false && this.vpnTunnelActive && this.systemTunFallbackAllowed) {
+      const tunTry: LexiServiceCheckResult | null = await this.trySingleServiceRequest(
+        name,
+        url,
+        http.RequestMethod.GET,
+        false,
+        http.AddressFamily.DEFAULT
+      );
+      if (tunTry !== null) {
+        return tunTry;
+      }
+    }
+    return { name: name, status: 'unavailable', delay: -1 };
   }
 
   async probeServiceAvailability(names: string[]): Promise<LexiServiceCheckResult[]> {
@@ -743,24 +841,24 @@ export class CoreController {
     if (this.vpnTunnelActive) {
       const urlMap: Record<string, string> = {
         'google': 'https://www.google.com/generate_204',
-        'github': 'https://api.github.com',
-        'openai': 'https://chat.openai.com',
-        'claude': 'https://claude.ai',
-        'youtube': 'https://www.youtube.com',
-        'netflix': 'https://www.netflix.com',
-        'spotify': 'https://open.spotify.com',
-        'disney': 'https://www.disneyplus.com',
-        'gemini': 'https://gemini.google.com',
-        'discord': 'https://discord.com',
-        'bilibili': 'https://www.bilibili.com',
-        'tiktok': 'https://www.tiktok.com'
+        'github': 'https://api.github.com/zen',
+        'openai': 'https://chatgpt.com/cdn-cgi/trace',
+        'claude': 'https://claude.ai/cdn-cgi/trace',
+        'youtube': 'https://www.youtube.com/generate_204',
+        'netflix': 'https://www.netflix.com/favicon.ico',
+        'spotify': 'https://open.spotify.com/favicon.ico',
+        'disney': 'https://www.disneyplus.com/favicon.ico',
+        'gemini': 'https://gemini.google.com/favicon.ico',
+        'discord': 'https://discord.com/cdn-cgi/trace',
+        'bilibili': 'https://api.bilibili.com/x/web-interface/zone',
+        'tiktok': 'https://www.tiktok.com/favicon.ico'
       };
       if (names.length === 0) {
         return [];
       }
       const results: LexiServiceCheckResult[] = new Array<LexiServiceCheckResult>(names.length);
       let cursor: number = 0;
-      const workerCount: number = Math.min(6, names.length);
+      const workerCount: number = Math.min(4, names.length);
       const workers: Promise<void>[] = [];
       for (let w: number = 0; w < workerCount; w++) {
         workers.push((async (): Promise<void> => {

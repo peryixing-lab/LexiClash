@@ -3,6 +3,7 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { ResponsiveLayout } from '../common/ResponsiveLayout';
 import { FlClashColorPalette, I18n, ThemeManager } from '../common/ThemeManager';
+import { Radius, TypeScale } from '../common/DesignTokens';
 import {
   DashboardFeedKind,
   DashboardWidgetConfigItem,
@@ -178,6 +179,7 @@ export struct CurrentOutboundCardView {
   @Prop liveStatsTick: number = 0;
   @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
   onOpenIpSheet: () => void = (): void => {};
+  onOpenIpPurity: () => void = (): void => {};
   onRequireProfile: () => void = (): void => {};
 
   private store: AppStateStore = AppStateStore.getInstance();
@@ -331,23 +333,23 @@ export struct CurrentOutboundCardView {
               .fontSize(16)
               .fontColor([this.palette.onSurfaceVariant])
             Text(this.store.localeLang === 'en_US' ? 'System VPN' : '系统 VPN')
-              .fontSize(15)
+              .fontSize(TypeScale.HEADLINE)
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette.onSurface)
 
-            Row({ space: 5 }) {
+            Row({ space: 4 }) {
               if (this.isRunningReactive()) {
                 Circle({ width: 6, height: 6 })
                   .fill(this.palette.ok)
               }
               Text(this.getStatusBadgeText())
-                .fontSize(12)
-                .fontWeight(FontWeight.Bold)
+                .fontSize(TypeScale.CAPTION)
+                .fontWeight(FontWeight.Medium)
                 .fontColor(this.isRunningReactive() ? this.palette.onOkContainer : this.palette.onSurfaceVariant)
             }
-            .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
             .backgroundColor(this.isRunningReactive() ? this.palette.okContainer : this.palette.block)
-            .borderRadius(12)
+            .borderRadius(Radius.M)
           }
           .alignItems(VerticalAlign.Center)
 
@@ -358,14 +360,14 @@ export struct CurrentOutboundCardView {
                 Column()
                   .width(48)
                   .height(48)
-                  .borderRadius(17)
+                  .borderRadius(Radius.L)
                   .backgroundColor(this.palette.inset)
                   .rotate({ angle: (this.revisionTick >= 0 && this.store.isProbingIp) ? 180 : 0 })
                   .animation({ duration: 450, curve: Curve.EaseInOut })
 
                 if (this.getDisplayedFlag().length > 0) {
                   Text(this.getDisplayedFlag())
-                    .fontSize(26)
+                    .fontSize(TypeScale.NUMBER)
                 } else {
                   SymbolGlyph($r('sys.symbol.globe_badge_heart'))
                     .fontSize(20)
@@ -375,7 +377,7 @@ export struct CurrentOutboundCardView {
 
               if (this.getDisplayedCountryName().length > 0) {
                 Text(this.getDisplayedCountryName())
-                  .fontSize(11)
+                  .fontSize(TypeScale.CAPTION)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.onSurfaceVariant)
                   .maxLines(1)
@@ -389,10 +391,11 @@ export struct CurrentOutboundCardView {
               this.store.refreshOutboundIp();
             })
 
-            Column({ space: 5 }) {
+            Column({ space: 4 }) {
               Text(this.getDisplayedIp())
-                .fontSize(22)
+                .fontSize(TypeScale.TITLE_L)
                 .fontWeight(FontWeight.Bold)
+                .fontFeature('"tnum" on')
                 .fontColor(this.isRunningReactive() ? this.palette.onSurface : this.palette.onSurfaceVariant)
                 .maxLines(1)
                 .onClick((): void => {
@@ -406,30 +409,40 @@ export struct CurrentOutboundCardView {
               if (this.revisionTick >= 0 && this.store.outboundIpInfo.ip.length > 0) {
                 Row({ space: 6 }) {
                   Text(ThemeManager.formatIpTypeLabel(this.store.outboundIpInfo.ipType, this.store.localeLang))
-                    .fontSize(11)
+                    .fontSize(TypeScale.CAPTION)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.onSurfaceVariant)
-                    .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                    .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                     .backgroundColor(this.palette.block)
-                    .borderRadius(10)
+                    .borderRadius(Radius.S)
 
-                  Text(ThemeManager.formatIpQualityLabel(this.store.outboundIpInfo.qualityLevel, this.store.localeLang))
-                    .fontSize(11)
-                    .fontWeight(FontWeight.Bold)
+                  Text(
+                    this.store.outboundIpInfo.qualityScore > 0
+                      ? `${ThemeManager.formatIpQualityLabel(this.store.outboundIpInfo.qualityLevel, this.store.localeLang)} · ${this.store.outboundIpInfo.qualityScore}`
+                      : ThemeManager.formatIpQualityLabel(this.store.outboundIpInfo.qualityLevel, this.store.localeLang)
+                  )
+                    .fontSize(TypeScale.CAPTION)
+                    .fontWeight(FontWeight.Medium)
                     .fontColor(ThemeManager.ipQualityTextColor(this.store.outboundIpInfo.qualityLevel, this.palette))
-                    .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                    .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                     .backgroundColor(ThemeManager.ipQualityBgColor(this.store.outboundIpInfo.qualityLevel, this.palette))
-                    .borderRadius(10)
+                    .borderRadius(Radius.S)
+                    .onClick((): void => {
+                      this.onOpenIpPurity();
+                    })
                 }
               } else {
                 Row({ space: 6 }) {
-                  Text(this.store.localeLang === 'en_US' ? 'Unknown' : '未知')
-                    .fontSize(11)
+                  Text(this.store.localeLang === 'en_US' ? 'IP Purity ›' : '纯净度体检 ›')
+                    .fontSize(TypeScale.CAPTION)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.onSurfaceVariant)
-                    .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                    .backgroundColor(this.palette.block)
-                    .borderRadius(10)
+                    .fontColor(this.palette.primaryText)
+                    .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                    .backgroundColor(this.palette.primarySoft)
+                    .borderRadius(Radius.S)
+                    .onClick((): void => {
+                      this.onOpenIpPurity();
+                    })
                 }
               }
             }
@@ -443,21 +456,22 @@ export struct CurrentOutboundCardView {
           Row({ space: 24 }) {
             Column({ space: 2 }) {
               Text(I18n.t('runTime', this.store.localeLang))
-                .fontSize(12)
+                .fontSize(TypeScale.CAPTION)
                 .fontColor(this.palette.onSurfaceVariant)
               Text(this.getRunTimeText())
-                .fontSize(15)
+                .fontSize(TypeScale.HEADLINE)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.palette.onSurface)
+                .fontFeature('"tnum" on')
             }
             .alignItems(HorizontalAlign.Start)
 
             Column({ space: 2 }) {
               Text(I18n.t('organization', this.store.localeLang))
-                .fontSize(12)
+                .fontSize(TypeScale.CAPTION)
                 .fontColor(this.palette.onSurfaceVariant)
               Text(this.getOrgText())
-                .fontSize(15)
+                .fontSize(TypeScale.HEADLINE)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.palette.onSurface)
                 .maxLines(1)
@@ -469,13 +483,13 @@ export struct CurrentOutboundCardView {
 
           if (!this.isRunningReactive() && this.hasProfilesReactive() && this.getCoreUnavailableNotice().length > 0) {
             Text(this.getCoreUnavailableNotice())
-              .fontSize(11)
+              .fontSize(TypeScale.CAPTION)
               .fontColor(this.palette.error)
               .padding({ left: 10, right: 10, top: 6, bottom: 6 })
               .margin({ top: 12 })
               .width('100%')
               .backgroundColor(this.palette.errorContainer)
-              .borderRadius(12)
+              .borderRadius(Radius.M)
           }
         }
         .alignItems(HorizontalAlign.Start)
@@ -582,7 +596,7 @@ export struct MobileNetworkSpeedCardView {
           .fontSize(17)
           .fontColor([this.palette.onSurfaceVariant])
         Text(I18n.t('networkSpeed', this.store.localeLang))
-          .fontSize(15)
+          .fontSize(TypeScale.HEADLINE)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette.onSurface)
       }
@@ -606,24 +620,26 @@ export struct MobileNetworkSpeedCardView {
                 .fontSize(13)
                 .fontColor([this.palette.onSurfaceVariant])
               Text(I18n.t('upload', this.store.localeLang))
-                .fontSize(12)
+                .fontSize(TypeScale.CAPTION)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.onSurfaceVariant)
             }
             Row({ space: 4 }) {
               Text(this.getSpeedNum(true))
-                .fontSize(22)
+                .fontSize(TypeScale.TITLE_L)
                 .fontWeight(FontWeight.Bold)
+                .fontFeature('"tnum" on')
                 .fontColor(this.palette.onSurface)
               Text(this.getSpeedUnit(true))
-                .fontSize(12)
+                .fontSize(TypeScale.CAPTION)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.onSurfaceVariant)
                 .margin({ bottom: 2 })
             }
             .alignItems(VerticalAlign.Bottom)
             Text(this.getTotalStr(true))
-              .fontSize(11)
+              .fontSize(TypeScale.CAPTION)
+              .fontFeature('"tnum" on')
               .fontColor(this.palette.onSurfaceVariant)
             Blank()
           }
@@ -654,24 +670,26 @@ export struct MobileNetworkSpeedCardView {
                 .fontSize(13)
                 .fontColor([this.palette.primary])
               Text(I18n.t('download', this.store.localeLang))
-                .fontSize(12)
+                .fontSize(TypeScale.CAPTION)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.onSurfaceVariant)
             }
             Row({ space: 4 }) {
               Text(this.getSpeedNum(false))
-                .fontSize(22)
+                .fontSize(TypeScale.TITLE_L)
                 .fontWeight(FontWeight.Bold)
+                .fontFeature('"tnum" on')
                 .fontColor(this.palette.onSurface)
               Text(this.getSpeedUnit(false))
-                .fontSize(12)
+                .fontSize(TypeScale.CAPTION)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.onSurfaceVariant)
                 .margin({ bottom: 2 })
             }
             .alignItems(VerticalAlign.Bottom)
             Text(this.getTotalStr(false))
-              .fontSize(11)
+              .fontSize(TypeScale.CAPTION)
+              .fontFeature('"tnum" on')
               .fontColor(this.palette.onSurfaceVariant)
             Blank()
           }
@@ -709,7 +727,7 @@ export struct OutboundModeCardView {
 
   @Builder
   modeSegmentButton(mode: OutboundModeType, labelKey: string, isFirst: boolean, isLast: boolean) {
-    Column({ space: 3 }) {
+    Column({ space: 4 }) {
       if (mode === 'rule') {
         SymbolGlyph($r('sys.symbol.doc_text'))
           .fontSize(17)
@@ -724,8 +742,8 @@ export struct OutboundModeCardView {
           .fontColor([this.isModeSelected(mode) ? this.palette.onPrimary : this.palette.onSurfaceVariant])
       }
       Text(I18n.t(labelKey, this.store.localeLang))
-        .fontSize(12)
-        .fontWeight(FontWeight.Bold)
+        .fontSize(TypeScale.CAPTION)
+        .fontWeight(FontWeight.Medium)
         .fontColor(this.isModeSelected(mode) ? this.palette.onPrimary : this.palette.onSurface)
     }
     .layoutWeight(1)
@@ -752,7 +770,7 @@ export struct OutboundModeCardView {
           .fontSize(17)
           .fontColor([this.palette.onSurfaceVariant])
         Text(I18n.t('outboundMode', this.store.localeLang))
-          .fontSize(15)
+          .fontSize(TypeScale.HEADLINE)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette.onSurface)
       }
@@ -877,11 +895,11 @@ export struct VpnCardView {
 
       Column({ space: 2 }) {
         Text('VPN')
-          .fontSize(16)
+          .fontSize(TypeScale.HEADLINE)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette.onSurface)
         Text(this.getVpnSubtitle())
-          .fontSize(12)
+          .fontSize(TypeScale.CAPTION)
           .fontColor(this.palette.onSurfaceVariant)
       }
       .alignItems(HorizontalAlign.Start)
@@ -898,6 +916,7 @@ export struct VpnCardView {
     .backgroundColor(this.palette.card)
     .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
     .alignItems(VerticalAlign.Center)
+    .hoverEffect(HoverEffect.Highlight)
     .onClick((): void => {
       this.handleToggleVpn();
     })
@@ -953,7 +972,7 @@ export struct IntranetIpCardView {
           .fontSize(16)
           .fontColor([this.palette.onSurfaceVariant])
         Text(I18n.t('intranetIp', this.store.localeLang))
-          .fontSize(15)
+          .fontSize(TypeScale.HEADLINE)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette.onSurface)
         Blank()
@@ -961,11 +980,11 @@ export struct IntranetIpCardView {
           Text(this.showLanQr
             ? (this.store.localeLang === 'en_US' ? 'Hide QR' : '收起码')
             : (this.store.localeLang === 'en_US' ? 'QR' : '二维码'))
-            .fontSize(11)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.showLanQr ? this.palette.onPrimary : this.palette.primary)
-            .padding({ left: 9, right: 9, top: 5, bottom: 5 })
-            .borderRadius(14)
+            .fontSize(TypeScale.CAPTION)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.showLanQr ? this.palette.onPrimary : this.palette.primaryText)
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+            .borderRadius(Radius.M)
             .backgroundColor(this.showLanQr ? this.palette.primary : this.palette.primarySoft)
             .onClick((): void => {
               this.showLanQr = !this.showLanQr;
@@ -988,21 +1007,22 @@ export struct IntranetIpCardView {
       .alignItems(VerticalAlign.Center)
 
       Text(this.getIntranetIpText())
-        .fontSize(22)
+        .fontSize(TypeScale.TITLE_L)
         .fontWeight(FontWeight.Bold)
+        .fontFeature('"tnum" on')
         .fontColor(this.palette.onSurface)
         .margin({ top: 12, bottom: 14 })
 
       Row({ space: 10 }) {
         Column({ space: 2 }) {
           Text(I18n.t('allowLan', this.store.localeLang))
-            .fontSize(13)
-            .fontWeight(FontWeight.Bold)
+            .fontSize(TypeScale.SUB)
+            .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.onSurface)
           Text(this.isAllowLanReactive()
             ? `端口 ${this.store.mixedPort}`
             : I18n.t('disabled', this.store.localeLang))
-            .fontSize(11)
+            .fontSize(TypeScale.CAPTION)
             .fontColor(this.palette.onSurfaceVariant)
         }
         .alignItems(HorizontalAlign.Start)
@@ -1018,7 +1038,7 @@ export struct IntranetIpCardView {
       .width('100%')
       .padding({ left: 14, right: 12, top: 10, bottom: 10 })
       .backgroundColor(this.palette.block)
-      .borderRadius(20)
+      .borderRadius(Radius.XL)
       .alignItems(VerticalAlign.Center)
 
       if (this.showLanQr && this.hasValidLanIp()) {
@@ -1032,11 +1052,11 @@ export struct IntranetIpCardView {
           }
           .padding(10)
           .backgroundColor('#FFFFFF')
-          .borderRadius(16)
+          .borderRadius(Radius.L)
 
           Text(`HTTP / SOCKS5 · ${this.getIntranetIpText()}:${this.store.mixedPort}`)
-            .fontSize(12)
-            .fontWeight(FontWeight.Bold)
+            .fontSize(TypeScale.CAPTION)
+            .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.onSurface)
             .copyOption(CopyOptions.LocalDevice)
 
@@ -1047,7 +1067,7 @@ export struct IntranetIpCardView {
             : (this.store.localeLang === 'en_US'
               ? 'Enable Allow LAN above to accept connections from other devices.'
               : '请先开启上方「允许局域网连接」后再由其他设备接入。'))
-            .fontSize(11)
+            .fontSize(TypeScale.CAPTION)
             .fontColor(this.palette.onSurfaceVariant)
             .textAlign(TextAlign.Center)
         }
@@ -1055,7 +1075,7 @@ export struct IntranetIpCardView {
         .padding(14)
         .margin({ top: 12 })
         .backgroundColor(this.palette.block)
-        .borderRadius(20)
+        .borderRadius(Radius.XL)
         .alignItems(HorizontalAlign.Center)
       }
     }
@@ -1076,7 +1096,13 @@ export struct ProfileSummaryCardView {
 
   private store: AppStateStore = AppStateStore.getInstance();
 
-  private getUsageRatio(p: ProfileSubscriptionModel): number {
+  // A cached tab can refresh a child before the enclosing conditional has been removed.
+  private currentProfile(): ProfileSubscriptionModel | null {
+    return this.revisionTick >= 0 ? this.store.getCurrentProfile() : null;
+  }
+
+  private getUsageRatio(p: ProfileSubscriptionModel | null): number {
+    if (p === null) { return 0; }
     if (p.totalBytes <= 0) {
       return 0;
     }
@@ -1084,7 +1110,8 @@ export struct ProfileSummaryCardView {
     return Math.min(1.0, Math.max(0.0, used / p.totalBytes));
   }
 
-  private getDaysLeftStr(p: ProfileSubscriptionModel): string {
+  private getDaysLeftStr(p: ProfileSubscriptionModel | null): string {
+    if (p === null) { return ''; }
     if (p.expireTimestamp <= 0) {
       return p.sourceType === 'url' ? '远程' : p.sourceType === 'custom' ? '自定义' : '本地';
     }
@@ -1095,7 +1122,8 @@ export struct ProfileSummaryCardView {
     return `${diffDays} ${I18n.t('daysLeft', this.store.localeLang)}`;
   }
 
-  private getSubscriptionReminderText(p: ProfileSubscriptionModel): string {
+  private getSubscriptionReminderText(p: ProfileSubscriptionModel | null): string {
+    if (p === null) { return ''; }
     const isEn: boolean = this.store.localeLang === 'en_US';
     if (p.expireTimestamp > 0) {
       const diffDays: number = Math.ceil((p.expireTimestamp - Date.now() / 1000) / 86400);
@@ -1116,7 +1144,8 @@ export struct ProfileSummaryCardView {
     return '';
   }
 
-  private isReminderUrgent(p: ProfileSubscriptionModel): boolean {
+  private isReminderUrgent(p: ProfileSubscriptionModel | null): boolean {
+    if (p === null) { return false; }
     if (p.expireTimestamp > 0 && p.expireTimestamp * 1000 <= Date.now()) {
       return true;
     }
@@ -1133,17 +1162,17 @@ export struct ProfileSummaryCardView {
           .fontSize(16)
           .fontColor([this.palette.onSurfaceVariant])
         Text(I18n.t('profile', this.store.localeLang))
-          .fontSize(15)
+          .fontSize(TypeScale.HEADLINE)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette.onSurface)
         Blank()
 
-        if (this.revisionTick >= 0 && this.store.getCurrentProfile() !== null && this.store.getCurrentProfile()!.sourceType === 'url') {
+        if (this.currentProfile()?.sourceType === 'url') {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.arrow_clockwise'))
               .fontSize(14)
               .fontColor([this.palette.onSurfaceVariant])
-              .rotate({ angle: this.store.getCurrentProfile()!.isUpdating ? 360 : 0 })
+              .rotate({ angle: this.currentProfile()?.isUpdating ? 360 : 0 })
               .animation({ duration: 500, curve: Curve.EaseInOut })
           }
           .width(26)
@@ -1165,36 +1194,36 @@ export struct ProfileSummaryCardView {
       .width('100%')
       .alignItems(VerticalAlign.Center)
 
-      if (this.revisionTick >= 0 && this.store.getCurrentProfile() === null) {
+      if (this.currentProfile() === null) {
         // Matches FlClash ProfilesCard when profile == null: shows "添加配置" (Add Profile)
         Text(this.store.localeLang === 'en_US' ? 'Add Profile' : '添加配置')
-          .fontSize(17)
+          .fontSize(TypeScale.TITLE)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette.onSurface)
           .margin({ top: 12 })
       } else {
         Row({ space: 8 }) {
-          Text(this.store.getCurrentProfile()!.label)
-            .fontSize(17)
+          Text(this.currentProfile()?.label ?? '')
+            .fontSize(TypeScale.TITLE)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.palette.onSurface)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
 
-          if (this.getSubscriptionReminderText(this.store.getCurrentProfile()!).length > 0) {
-            Text(this.getSubscriptionReminderText(this.store.getCurrentProfile()!))
-              .fontSize(10)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.isReminderUrgent(this.store.getCurrentProfile()!)
-                ? this.palette.onErrorContainer : this.palette.primary)
-              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-              .backgroundColor(this.isReminderUrgent(this.store.getCurrentProfile()!)
+          if (this.getSubscriptionReminderText(this.currentProfile()).length > 0) {
+            Text(this.getSubscriptionReminderText(this.currentProfile()))
+              .fontSize(TypeScale.MICRO)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.isReminderUrgent(this.currentProfile())
+                ? this.palette.onErrorContainer : this.palette.primaryText)
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .backgroundColor(this.isReminderUrgent(this.currentProfile())
                 ? this.palette.errorContainer : this.palette.primarySoft)
-              .borderRadius(10)
+              .borderRadius(Radius.S)
           } else {
-            Text(this.getDaysLeftStr(this.store.getCurrentProfile()!))
-              .fontSize(12)
+            Text(this.getDaysLeftStr(this.currentProfile()))
+              .fontSize(TypeScale.CAPTION)
               .fontColor(this.palette.onSurfaceVariant)
           }
         }
@@ -1202,18 +1231,19 @@ export struct ProfileSummaryCardView {
         .margin({ top: 12, bottom: 14 })
         .alignItems(VerticalAlign.Center)
 
-        if (this.store.getCurrentProfile()!.totalBytes > 0) {
+        if ((this.currentProfile()?.totalBytes ?? 0) > 0) {
           Row({ space: 6 }) {
-            Text(`${Math.round(this.getUsageRatio(this.store.getCurrentProfile()!) * 100)}%`)
-              .fontSize(18)
+            Text(`${Math.round(this.getUsageRatio(this.currentProfile()) * 100)}%`)
+              .fontSize(TypeScale.TITLE)
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette.onSurface)
             Text(I18n.t('used', this.store.localeLang))
-              .fontSize(12)
+              .fontSize(TypeScale.CAPTION)
               .fontColor(this.palette.onSurfaceVariant)
             Blank()
-            Text(`${ThemeManager.formatBytes(this.store.getCurrentProfile()!.usedUploadBytes + this.store.getCurrentProfile()!.usedDownloadBytes)} / ${ThemeManager.formatBytes(this.store.getCurrentProfile()!.totalBytes)}`)
-              .fontSize(12)
+            Text(`${ThemeManager.formatBytes((this.currentProfile()?.usedUploadBytes ?? 0) + (this.currentProfile()?.usedDownloadBytes ?? 0))} / ${ThemeManager.formatBytes((this.currentProfile()?.totalBytes ?? 0))}`)
+              .fontSize(TypeScale.CAPTION)
+              .fontFeature('"tnum" on')
               .fontColor(this.palette.onSurfaceVariant)
           }
           .width('100%')
@@ -1221,7 +1251,7 @@ export struct ProfileSummaryCardView {
           .margin({ bottom: 8 })
 
           WavyProgressView({
-            progressRatio: this.getUsageRatio(this.store.getCurrentProfile()!),
+            progressRatio: this.getUsageRatio(this.currentProfile()),
             activeColor: this.palette.primary,
             trackColor: this.palette.inset,
             revisionTick: this.revisionTick
@@ -1230,36 +1260,36 @@ export struct ProfileSummaryCardView {
           // Matches FlClash _ConfigStats (groups, proxies, rules) when profile has no quota header
           Row() {
             Column({ space: 2 }) {
-              Text(`${this.store.getCurrentProfile()!.groupsCount}`)
-                .fontSize(18)
+              Text(`${(this.currentProfile()?.groupsCount ?? 0)}`)
+                .fontSize(TypeScale.TITLE)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.palette.onSurface)
               Text(I18n.t('proxyGroup', this.store.localeLang))
-                .fontSize(12)
+                .fontSize(TypeScale.CAPTION)
                 .fontColor(this.palette.onSurfaceVariant)
             }
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1)
 
             Column({ space: 2 }) {
-              Text(`${this.store.getCurrentProfile()!.proxiesCount}`)
-                .fontSize(18)
+              Text(`${(this.currentProfile()?.proxiesCount ?? 0)}`)
+                .fontSize(TypeScale.TITLE)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.palette.onSurface)
               Text(I18n.t('proxies', this.store.localeLang))
-                .fontSize(12)
+                .fontSize(TypeScale.CAPTION)
                 .fontColor(this.palette.onSurfaceVariant)
             }
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1)
 
             Column({ space: 2 }) {
-              Text(`${this.store.getCurrentProfile()!.rulesCount}`)
-                .fontSize(18)
+              Text(`${(this.currentProfile()?.rulesCount ?? 0)}`)
+                .fontSize(TypeScale.TITLE)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.palette.onSurface)
               Text(I18n.t('rule', this.store.localeLang))
-                .fontSize(12)
+                .fontSize(TypeScale.CAPTION)
                 .fontColor(this.palette.onSurfaceVariant)
             }
             .alignItems(HorizontalAlign.Start)
@@ -1274,6 +1304,7 @@ export struct ProfileSummaryCardView {
     .backgroundColor(this.palette.card)
     .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
     .alignItems(HorizontalAlign.Start)
+    .hoverEffect(HoverEffect.Highlight)
     .onClick((): void => {
       this.onNavigateProfiles();
     })
@@ -1324,7 +1355,7 @@ export struct ServiceStatusCardView {
           .fontSize(16)
           .fontColor([this.palette.onSurfaceVariant])
         Text(I18n.t('serviceStatus', this.store.localeLang))
-          .fontSize(15)
+          .fontSize(TypeScale.HEADLINE)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette.onSurface)
         Blank()
@@ -1349,13 +1380,14 @@ export struct ServiceStatusCardView {
               }
               .width(28)
               .height(28)
-              .borderRadius(9)
+              .borderRadius(Radius.S)
               .backgroundColor(this.palette.inset)
 
               Text(this.getServiceStateText(srv))
-                .fontSize(12)
-                .fontWeight(FontWeight.Bold)
+                .fontSize(TypeScale.CAPTION)
+                .fontWeight(FontWeight.Medium)
                 .fontColor(srv.delayMs > 0 ? this.palette.onSurface : this.palette.onSurfaceVariant)
+                .fontFeature('"tnum" on')
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1)
@@ -1364,7 +1396,7 @@ export struct ServiceStatusCardView {
             .height(44)
             .padding({ left: 10, right: 12 })
             .backgroundColor(this.palette.block)
-            .borderRadius(16)
+            .borderRadius(Radius.L)
             .alignItems(VerticalAlign.Center)
           },
           (srv: ServiceProbeItem): string => `${srv.id}_${srv.delayMs}_${srv.status}`
@@ -1376,6 +1408,7 @@ export struct ServiceStatusCardView {
     .padding(18)
     .backgroundColor(this.palette.card)
     .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
+    .hoverEffect(HoverEffect.Highlight)
     .onClick((): void => {
       this.onOpenServicesSheet();
     })
@@ -1398,18 +1431,18 @@ export struct ProxyGroupsCardView {
           .fontSize(16)
           .fontColor([this.palette.onSurfaceVariant])
         Text(I18n.t('proxyGroup', this.store.localeLang))
-          .fontSize(15)
+          .fontSize(TypeScale.HEADLINE)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette.onSurface)
 
         if (this.revisionTick >= 0 && this.store.proxyGroups.length > 0) {
           Text(`${this.store.proxyGroups.length}`)
-            .fontSize(11)
-            .fontWeight(FontWeight.Bold)
+            .fontSize(TypeScale.CAPTION)
+            .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.onSurfaceVariant)
-            .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+            .padding({ left: 8, right: 8, top: 2, bottom: 2 })
             .backgroundColor(this.palette.block)
-            .borderRadius(8)
+            .borderRadius(Radius.S)
         }
 
         Blank()
@@ -1436,19 +1469,19 @@ export struct ProxyGroupsCardView {
           }
           .width(56)
           .height(56)
-          .borderRadius(20)
+          .borderRadius(Radius.XL)
           .backgroundColor(this.palette.block)
           .margin({ bottom: 4 })
 
           Text(this.store.localeLang === 'en_US' ? 'No proxy groups' : '暂无策略组')
-            .fontSize(15)
+            .fontSize(TypeScale.HEADLINE)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.palette.onSurface)
 
           Text(this.store.localeLang === 'en_US'
             ? 'Add a profile to select proxy nodes'
             : '添加配置后即可在此切换策略组与节点')
-            .fontSize(12)
+            .fontSize(TypeScale.CAPTION)
             .fontColor(this.palette.onSurfaceVariant)
         }
         .width('100%')
@@ -1462,23 +1495,23 @@ export struct ProxyGroupsCardView {
               Row({ space: 12 }) {
                 Stack({ alignContent: Alignment.Center }) {
                   Text(grp.iconText)
-                    .fontSize(13)
-                    .fontWeight(FontWeight.Bold)
+                    .fontSize(TypeScale.SUB)
+                    .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.onSurfaceVariant)
                 }
                 .width(34)
                 .height(34)
-                .borderRadius(12)
+                .borderRadius(Radius.M)
                 .backgroundColor(this.palette.inset)
 
                 Column({ space: 2 }) {
                   Text(grp.name)
-                    .fontSize(14)
-                    .fontWeight(FontWeight.Bold)
+                    .fontSize(TypeScale.BODY)
+                    .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.onSurface)
                   Text(grp.selectedName)
-                    .fontSize(12)
-                    .fontColor(this.palette.primary)
+                    .fontSize(TypeScale.CAPTION)
+                    .fontColor(this.palette.primaryText)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                 }
@@ -1493,8 +1526,9 @@ export struct ProxyGroupsCardView {
               .height(52)
               .padding({ left: 10, right: 14 })
               .backgroundColor(this.palette.block)
-              .borderRadius(18)
+              .borderRadius(Radius.L)
               .alignItems(VerticalAlign.Center)
+              .hoverEffect(HoverEffect.Highlight)
               .onClick((): void => {
                 this.onSelectGroupToSwitch(grp.id);
               })
@@ -1536,50 +1570,59 @@ export struct ConnectionStatsCardView {
 
   build() {
     Row() {
-      Column({ space: 3 }) {
+      Column({ space: 4 }) {
         Text(this.getConnectionsCountText())
-          .fontSize(22)
+          .fontSize(TypeScale.TITLE_L)
           .fontWeight(FontWeight.Bold)
+          .fontFeature('"tnum" on')
           .fontColor(this.palette.onSurface)
         Text(I18n.t('liveConnections', this.store.localeLang))
-          .fontSize(12)
+          .fontSize(TypeScale.CAPTION)
           .fontColor(this.palette.onSurfaceVariant)
       }
       .layoutWeight(1)
       .padding({ top: 10, bottom: 10 })
+      .borderRadius(Radius.L)
       .alignItems(HorizontalAlign.Center)
+      .hoverEffect(HoverEffect.Highlight)
       .onClick((): void => {
         this.onOpenFeed('connections');
       })
 
-      Column({ space: 3 }) {
+      Column({ space: 4 }) {
         Text(this.getRequestsCountText())
-          .fontSize(22)
+          .fontSize(TypeScale.TITLE_L)
           .fontWeight(FontWeight.Bold)
+          .fontFeature('"tnum" on')
           .fontColor(this.palette.onSurface)
         Text(I18n.t('recentRequests', this.store.localeLang))
-          .fontSize(12)
+          .fontSize(TypeScale.CAPTION)
           .fontColor(this.palette.onSurfaceVariant)
       }
       .layoutWeight(1)
       .padding({ top: 10, bottom: 10 })
+      .borderRadius(Radius.L)
       .alignItems(HorizontalAlign.Center)
+      .hoverEffect(HoverEffect.Highlight)
       .onClick((): void => {
         this.onOpenFeed('requests');
       })
 
-      Column({ space: 3 }) {
+      Column({ space: 4 }) {
         Text(this.getDnsCountText())
-          .fontSize(22)
+          .fontSize(TypeScale.TITLE_L)
           .fontWeight(FontWeight.Bold)
+          .fontFeature('"tnum" on')
           .fontColor(this.palette.onSurface)
         Text(I18n.t('dnsQueries', this.store.localeLang))
-          .fontSize(12)
+          .fontSize(TypeScale.CAPTION)
           .fontColor(this.palette.onSurfaceVariant)
       }
       .layoutWeight(1)
       .padding({ top: 10, bottom: 10 })
+      .borderRadius(Radius.L)
       .alignItems(HorizontalAlign.Center)
+      .hoverEffect(HoverEffect.Highlight)
       .onClick((): void => {
         this.onOpenFeed('dns');
       })
@@ -1637,7 +1680,7 @@ export struct MemoryInfoCardView {
           .fontSize(16)
           .fontColor([this.palette.onSurfaceVariant])
         Text(I18n.t('memoryInfo', this.store.localeLang))
-          .fontSize(15)
+          .fontSize(TypeScale.HEADLINE)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette.onSurface)
         Blank()
@@ -1669,19 +1712,20 @@ export struct MemoryInfoCardView {
 
       Row({ space: 4 }) {
         Text(this.getTotalMB())
-          .fontSize(24)
+          .fontSize(TypeScale.NUMBER)
           .fontWeight(FontWeight.Bold)
+          .fontFeature('"tnum" on')
           .fontColor(this.palette.onSurface)
         Text('MB')
-          .fontSize(13)
+          .fontSize(TypeScale.SUB)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.onSurfaceVariant)
-          .margin({ bottom: 3 })
+          .margin({ bottom: 4 })
       }
       .alignItems(VerticalAlign.Bottom)
       .margin({ top: 12, bottom: 14 })
 
-      Row({ space: 3 }) {
+      Row({ space: 4 }) {
         Row()
           .layoutWeight(this.getAppWeight())
           .height(8)
@@ -1708,12 +1752,13 @@ export struct MemoryInfoCardView {
           Circle({ width: 7, height: 7 })
             .fill(this.palette.primary)
           Text(I18n.t('app', this.store.localeLang))
-            .fontSize(12)
+            .fontSize(TypeScale.CAPTION)
             .fontColor(this.palette.onSurfaceVariant)
           Text(`${this.getAppMB()} MB`)
-            .fontSize(12)
-            .fontWeight(FontWeight.Bold)
+            .fontSize(TypeScale.CAPTION)
+            .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.onSurface)
+            .fontFeature('"tnum" on')
         }
         .alignItems(VerticalAlign.Center)
 
@@ -1721,12 +1766,13 @@ export struct MemoryInfoCardView {
           Circle({ width: 7, height: 7 })
             .fill(this.palette.series2)
           Text(I18n.t('core', this.store.localeLang))
-            .fontSize(12)
+            .fontSize(TypeScale.CAPTION)
             .fontColor(this.palette.onSurfaceVariant)
           Text(this.getCoreMB())
-            .fontSize(12)
-            .fontWeight(FontWeight.Bold)
+            .fontSize(TypeScale.CAPTION)
+            .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.onSurface)
+            .fontFeature('"tnum" on')
         }
         .alignItems(VerticalAlign.Center)
       }
@@ -1760,13 +1806,13 @@ export struct DashboardEditorView {
                 this.store.toggleDashboardWidget(wItem.id);
               })
 
-            Column({ space: 3 }) {
+            Column({ space: 4 }) {
               Text(I18n.t(wItem.titleKey, this.store.localeLang))
-                .fontSize(15)
+                .fontSize(TypeScale.HEADLINE)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.palette.onSurface)
               Text(wItem.descKey)
-                .fontSize(12)
+                .fontSize(TypeScale.CAPTION)
                 .fontColor(this.palette.onSurfaceVariant)
             }
             .alignItems(HorizontalAlign.Start)
@@ -1780,7 +1826,7 @@ export struct DashboardEditorView {
               }
               .width(32)
               .height(32)
-              .borderRadius(10)
+              .borderRadius(Radius.S)
               .backgroundColor(this.palette.block)
               .onClick((): void => {
                 this.store.moveDashboardWidget(index, -1);
@@ -1793,7 +1839,7 @@ export struct DashboardEditorView {
               }
               .width(32)
               .height(32)
-              .borderRadius(10)
+              .borderRadius(Radius.S)
               .backgroundColor(this.palette.block)
               .onClick((): void => {
                 this.store.moveDashboardWidget(index, 1);
@@ -1803,7 +1849,7 @@ export struct DashboardEditorView {
           .width('100%')
           .padding({ left: 16, right: 16, top: 14, bottom: 14 })
           .backgroundColor(this.palette.card)
-          .borderRadius(22)
+          .borderRadius(Radius.XL)
           .alignItems(VerticalAlign.Center)
         },
         (wItem: DashboardWidgetConfigItem, index: number): string => `${wItem.id}_${wItem.enabled}_${index}`

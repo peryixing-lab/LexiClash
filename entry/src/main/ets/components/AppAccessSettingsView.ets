@@ -1,6 +1,7 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { FlClashColorPalette, ThemeManager } from '../common/ThemeManager';
+import { Radius, TypeScale } from '../common/DesignTokens';
 import { AppAccessControl, LexiAppAccessMode } from '../core/AppAccessControl';
 import {
   AppAccessPresets,
@@ -251,12 +252,12 @@ export struct AppAccessSettingsView {
   @Builder
   presetCategoryChip(catId: LexiAppPresetCategoryId, zh: string, en: string) {
     Text(this.text(zh, en))
-      .fontSize(11)
-      .fontWeight(FontWeight.Bold)
+      .fontSize(TypeScale.CAPTION)
+      .fontWeight(FontWeight.Medium)
       .fontColor(this.presetCategory === catId ? this.palette.onPrimary : this.palette.onSurface)
       .padding({ left: 10, right: 10, top: 6, bottom: 6 })
       .backgroundColor(this.presetCategory === catId ? this.palette.primary : this.palette.block)
-      .borderRadius(12)
+      .borderRadius(Radius.M)
       .onClick((): void => {
         this.presetCategory = catId;
       })
@@ -267,9 +268,9 @@ export struct AppAccessSettingsView {
       Row({ space: 12 }) {
         Column({ space: 4 }) {
           Text(this.text('启用分应用代理', 'Enable app routing'))
-            .fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.palette.onSurface)
+            .fontSize(TypeScale.HEADLINE).fontWeight(FontWeight.Bold).fontColor(this.palette.onSurface)
           Text(this.text('关闭后，所有应用按 VPN 路由接管', 'When off, VPN routes apply to all apps.'))
-            .fontSize(12).fontColor(this.palette.onSurfaceVariant)
+            .fontSize(TypeScale.CAPTION).fontColor(this.palette.onSurfaceVariant)
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
         Toggle({ type: ToggleType.Switch, isOn: this.accessEnabled })
           .selectedColor(this.palette.primary)
@@ -279,17 +280,17 @@ export struct AppAccessSettingsView {
             this.feedback = '';
             this.syncSettings();
           })
-      }.width('100%').padding(16).backgroundColor(this.palette.card).borderRadius(22)
+      }.width('100%').padding(16).backgroundColor(this.palette.card).borderRadius(Radius.XL)
 
       Row({ space: 8 }) {
         Button(this.text('白名单模式', 'Allowlist'))
-          .fontSize(13).height(42).layoutWeight(1)
+          .fontSize(TypeScale.SUB).height(42).layoutWeight(1)
           .fontColor(this.accessMode === 'whitelist' ? this.palette.onPrimary : this.palette.onSurface)
           .backgroundColor(this.accessMode === 'whitelist' ? this.palette.primary : this.palette.card)
           .enabled(!this.busy)
           .onClick((): void => { this.changeMode('whitelist'); })
         Button(this.text('黑名单模式', 'Bypass list'))
-          .fontSize(13).height(42).layoutWeight(1)
+          .fontSize(TypeScale.SUB).height(42).layoutWeight(1)
           .fontColor(this.accessMode === 'blacklist' ? this.palette.onPrimary : this.palette.onSurface)
           .backgroundColor(this.accessMode === 'blacklist' ? this.palette.primary : this.palette.card)
           .enabled(!this.busy)
@@ -299,31 +300,31 @@ export struct AppAccessSettingsView {
       Column({ space: 8 }) {
         Text(this.text('白名单：只有勾选的应用进入 VPN，其他应用直连。',
           'Allowlist: only checked apps enter the VPN; other apps connect directly.'))
-          .fontSize(12).fontColor(this.palette.onSurfaceVariant)
+          .fontSize(TypeScale.CAPTION).fontColor(this.palette.onSurfaceVariant)
         Text(this.text('黑名单：勾选的应用直连，其余应用进入 VPN。',
           'Bypass list: checked apps connect directly; other apps enter the VPN.'))
-          .fontSize(12).fontColor(this.palette.onSurfaceVariant)
+          .fontSize(TypeScale.CAPTION).fontColor(this.palette.onSurfaceVariant)
         Text(this.text('进入 VPN 后仍按规则、全局或直连模式处理。黑名单留空表示不排除任何应用；白名单至少勾选一个应用。',
           'VPN traffic follows the current rule, global or direct mode. An empty bypass list excludes no apps. An allowlist needs at least one checked app.'))
-          .fontSize(12).fontColor(this.palette.onSurfaceVariant)
+          .fontSize(TypeScale.CAPTION).fontColor(this.palette.onSurfaceVariant)
       }.alignItems(HorizontalAlign.Start).width('100%').padding(16)
-      .backgroundColor(this.palette.card).borderRadius(22)
+      .backgroundColor(this.palette.card).borderRadius(Radius.XL)
 
       // Curated HarmonyOS App Presets Card
       Column({ space: 10 }) {
         Row({ space: 8 }) {
           Column({ space: 2 }) {
             Text(this.text('常用鸿蒙应用预设库', 'HarmonyOS App Presets'))
-              .fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.palette.onSurface)
+              .fontSize(TypeScale.HEADLINE).fontWeight(FontWeight.Bold).fontColor(this.palette.onSurface)
             Text(this.text('免手动查包名，轻触即可勾选加入分应用名单',
               'Tap to add & check common HarmonyOS apps without manual lookup'))
-              .fontSize(12).fontColor(this.palette.onSurfaceVariant)
+              .fontSize(TypeScale.CAPTION).fontColor(this.palette.onSurfaceVariant)
           }.alignItems(HorizontalAlign.Start).layoutWeight(1)
 
           Text(this.showPresets ? this.text('收起', 'Hide') : this.text('展开', 'Show'))
-            .fontSize(12).fontWeight(FontWeight.Bold).fontColor(this.palette.primary)
+            .fontSize(TypeScale.CAPTION).fontWeight(FontWeight.Medium).fontColor(this.palette.primaryText)
             .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-            .backgroundColor(this.palette.primarySoft).borderRadius(12)
+            .backgroundColor(this.palette.primarySoft).borderRadius(Radius.M)
             .onClick((): void => { this.showPresets = !this.showPresets; })
         }.width('100%').alignItems(VerticalAlign.Center)
 
@@ -345,21 +346,21 @@ export struct AppAccessSettingsView {
             ForEach(
               AppAccessPresets.listByCategory(this.presetCategory),
               (preset: LexiAppPresetItem) => {
-                Row({ space: 5 }) {
+                Row({ space: 4 }) {
                   if (this.isBundleSelected(preset.bundleName)) {
                     SymbolGlyph($r('sys.symbol.checkmark'))
                       .fontSize(11)
                       .fontColor([this.palette.onPrimary])
                   }
                   Text(AppAccessPresets.displayName(preset, this.english))
-                    .fontSize(12)
+                    .fontSize(TypeScale.CAPTION)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.isBundleSelected(preset.bundleName)
                       ? this.palette.onPrimary : this.palette.onSurface)
                 }
-                .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+                .padding({ left: 10, right: 10, top: 8, bottom: 8 })
                 .margin({ right: 6, bottom: 6 })
-                .borderRadius(14)
+                .borderRadius(Radius.M)
                 .backgroundColor(this.isBundleSelected(preset.bundleName)
                   ? this.palette.primary : this.palette.block)
                 .onClick((): void => { this.togglePreset(preset); })
@@ -369,34 +370,34 @@ export struct AppAccessSettingsView {
           }.width('100%')
 
           Button(this.text('一键勾选全部常用国内应用', 'Check all popular domestic apps'))
-            .width('100%').height(38).fontSize(12).fontWeight(FontWeight.Bold)
-            .fontColor(this.palette.primary).backgroundColor(this.palette.primarySoft)
+            .width('100%').height(38).fontSize(TypeScale.CAPTION).fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.primaryText).backgroundColor(this.palette.primarySoft)
             .enabled(!this.busy)
             .onClick((): void => { this.addPopularDomesticPresets(); })
 
           Text(this.text('预设包名仅供参考，若个别应用未命中可通过下方「从截图识别包名」核准。',
             'Presets are convenience references. Use screenshot extraction below to verify an exact bundle name.'))
-            .fontSize(11).fontColor(this.palette.onSurfaceVariant).width('100%')
+            .fontSize(TypeScale.CAPTION).fontColor(this.palette.onSurfaceVariant).width('100%')
         }
       }.alignItems(HorizontalAlign.Start).width('100%').padding(16)
-      .backgroundColor(this.palette.card).borderRadius(22)
+      .backgroundColor(this.palette.card).borderRadius(Radius.XL)
 
       // Manual + Screenshot + Clipboard Add Card
       Column({ space: 10 }) {
         Text(this.text('按应用包名添加', 'Add an app by bundle name'))
-          .fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.palette.onSurface)
+          .fontSize(TypeScale.HEADLINE).fontWeight(FontWeight.Bold).fontColor(this.palette.onSurface)
         Text(this.text('支持直接选取目标应用内截图自动提取包名，或从剪贴板识别单条/批量名单。',
           'Pick an in-app screenshot to auto-extract its bundle name, or import single/batch entries from clipboard.'))
-          .fontSize(12).fontColor(this.palette.onSurfaceVariant)
+          .fontSize(TypeScale.CAPTION).fontColor(this.palette.onSurfaceVariant)
 
         Row({ space: 8 }) {
           Button(this.text('从截图识别包名', 'From Screenshot'))
-            .layoutWeight(1).height(38).fontSize(12).fontWeight(FontWeight.Bold)
-            .fontColor(this.palette.primary).backgroundColor(this.palette.primarySoft)
+            .layoutWeight(1).height(38).fontSize(TypeScale.CAPTION).fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.primaryText).backgroundColor(this.palette.primarySoft)
             .enabled(!this.busy)
             .onClick((): void => { this.pickScreenshotForBundle(); })
           Button(this.text('剪贴板识别/导入', 'From Clipboard'))
-            .layoutWeight(1).height(38).fontSize(12).fontWeight(FontWeight.Bold)
+            .layoutWeight(1).height(38).fontSize(TypeScale.CAPTION).fontWeight(FontWeight.Medium)
             .fontColor(this.palette.onSurface).backgroundColor(this.palette.block)
             .enabled(!this.busy)
             .onClick((): void => { this.recognizeFromClipboard(); })
@@ -414,21 +415,21 @@ export struct AppAccessSettingsView {
           .enabled(!this.busy && this.bundleInput.trim().length > 0)
           .onClick((): void => { this.addApp(); })
         if (this.formError.length > 0) {
-          Text(this.formError).fontSize(12).fontColor(this.palette.error)
+          Text(this.formError).fontSize(TypeScale.CAPTION).fontColor(this.palette.error)
         }
       }.alignItems(HorizontalAlign.Start).width('100%').padding(16)
-      .backgroundColor(this.palette.card).borderRadius(22)
+      .backgroundColor(this.palette.card).borderRadius(Radius.XL)
 
       Row({ space: 8 }) {
         Text(this.text(`已勾选 ${this.selectedCount()} 个应用（最多 256 个）`,
           `${this.selectedCount()} apps checked (up to 256)`))
-          .fontSize(12).fontColor(this.palette.onSurfaceVariant).layoutWeight(1)
+          .fontSize(TypeScale.CAPTION).fontColor(this.palette.onSurfaceVariant).layoutWeight(1)
 
         if (this.appItems.length > 0) {
           Text(this.text('复制名单', 'Export'))
-            .fontSize(12).fontWeight(FontWeight.Bold).fontColor(this.palette.primary)
-            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-            .backgroundColor(this.palette.primarySoft).borderRadius(12)
+            .fontSize(TypeScale.CAPTION).fontWeight(FontWeight.Medium).fontColor(this.palette.primaryText)
+            .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+            .backgroundColor(this.palette.primarySoft).borderRadius(Radius.M)
             .onClick((): void => { this.exportListToClipboard(); })
         }
       }.width('100%').alignItems(VerticalAlign.Center)
@@ -438,17 +439,17 @@ export struct AppAccessSettingsView {
         .onChange((input: string): void => { this.searchInput = input; })
       if (this.appItems.length === 0) {
         Text(this.text('尚未添加应用', 'No apps added yet'))
-          .fontSize(13).fontColor(this.palette.onSurfaceVariant).padding(16)
+          .fontSize(TypeScale.SUB).fontColor(this.palette.onSurfaceVariant).padding(16)
       } else if (this.visibleApps().length === 0) {
         Text(this.text('没有匹配的应用', 'No matching apps'))
-          .fontSize(13).fontColor(this.palette.onSurfaceVariant).padding(16)
+          .fontSize(TypeScale.SUB).fontColor(this.palette.onSurfaceVariant).padding(16)
       }
       ForEach(this.visibleApps(), (app: AppAccessItem) => {
         Column({ space: 8 }) {
           Row({ space: 12 }) {
             Column({ space: 4 }) {
-              Text(app.appName).fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.palette.onSurface)
-              Text(app.bundleName).fontSize(11).fontColor(this.palette.onSurfaceVariant)
+              Text(app.appName).fontSize(TypeScale.HEADLINE).fontWeight(FontWeight.Bold).fontColor(this.palette.onSurface)
+              Text(app.bundleName).fontSize(TypeScale.CAPTION).fontColor(this.palette.onSurfaceVariant)
                 .copyOption(CopyOptions.LocalDevice)
             }.alignItems(HorizontalAlign.Start).layoutWeight(1)
             Toggle({ type: ToggleType.Checkbox, isOn: app.isSelected })
@@ -461,7 +462,7 @@ export struct AppAccessSettingsView {
               })
           }.width('100%')
           Button(this.text('移除', 'Remove'))
-            .fontSize(12).height(36).fontColor(this.palette.onSurfaceVariant)
+            .fontSize(TypeScale.CAPTION).height(36).fontColor(this.palette.onSurfaceVariant)
             .backgroundColor(this.palette.block).enabled(!this.busy)
             .onClick((): void => {
               this.store.removeAppAccessEntry(app.bundleName);
@@ -469,25 +470,25 @@ export struct AppAccessSettingsView {
               this.syncSettings();
             })
         }.alignItems(HorizontalAlign.Start).width('100%').padding(16)
-        .backgroundColor(this.palette.card).borderRadius(22)
+        .backgroundColor(this.palette.card).borderRadius(Radius.XL)
       }, (app: AppAccessItem): string => `${app.bundleName}_${app.isSelected}`)
 
       if (this.validationMessage.length > 0) {
-        Text(this.validationMessage).fontSize(13).fontColor(this.palette.error).width('100%')
+        Text(this.validationMessage).fontSize(TypeScale.SUB).fontColor(this.palette.error).width('100%')
       }
       Text(this.running
         ? (this.pendingChanges ? this.text('有未应用的修改，点击下方按钮将短暂断开并重连 VPN。',
           'Changes are pending. Applying briefly disconnects and reconnects the VPN.')
           : this.text('当前连接已使用这些分应用设置', 'The current connection uses these app-routing settings.'))
         : this.text('设置自动保存，下次连接时生效', 'Settings are saved automatically and apply on the next connection.'))
-        .fontSize(12).fontColor(this.palette.onSurfaceVariant).width('100%')
+        .fontSize(TypeScale.CAPTION).fontColor(this.palette.onSurfaceVariant).width('100%')
       Button(this.busy ? this.text('正在连接…', 'Connecting…')
         : (this.running ? this.text('应用并重连', 'Apply and reconnect') : this.text('保存设置', 'Save settings')))
         .width('100%').height(46).fontColor(this.palette.onPrimary).backgroundColor(this.palette.primary)
         .enabled(!this.busy && this.validationMessage.length === 0 && (!this.running || this.pendingChanges))
         .onClick((): void => { this.applySettings(); })
       if (this.feedback.length > 0) {
-        Text(this.feedback).fontSize(13).fontColor(this.palette.onSurface).width('100%')
+        Text(this.feedback).fontSize(TypeScale.SUB).fontColor(this.palette.onSurface).width('100%')
       }
     }.width('100%')
   }

@@ -1,4 +1,5 @@
 #include "napi/native_api.h"
+#include <hilog/log.h>
 #include <multimedia/player_framework/native_avsource.h>
 #include <multimedia/player_framework/native_avdemuxer.h>
 #include <multimedia/player_framework/native_avmuxer.h>
@@ -30,10 +31,12 @@ struct VideoJob {
     int sourceFd = -1;
     int targetFd = -1;
     bool probe = false;
+    bool hasAudio = false;
     int64_t startMs = 0;
     int64_t endMs = 0;
     int64_t durationMs = 0;
     int64_t actualStartMs = 0;
+    int64_t actualEndMs = 0;
     int width = 0;
     int height = 0;
     int rotation = 0;
@@ -43,6 +46,26 @@ struct VideoJob {
         if (targetFd >= 0) close(targetFd);
     }
 };
+
+int32_t ResolveBufferCapacity(int32_t mediaType, OH_AVFormat *metadata) {
+    int32_t maxInputSize = 0;
+    if (metadata && OH_AVFormat_GetIntValue(metadata, OH_MD_KEY_MAX_INPUT_SIZE, &maxInputSize) && maxInputSize > 0) {
+        int32_t padded = maxInputSize + (maxInputSize / 4);
+        if (mediaType == MEDIA_TYPE_VID) {
+            return std::clamp(padded, 4 * 1024 * 1024, 16 * 1024 * 1024);
+        }
+        return std::clamp(padded, 512 * 1024, 4 * 1024 * 1024);
+    }
+    return mediaType == MEDIA_TYPE_VID ? 8 * 1024 * 1024 : 1 * 1024 * 1024;
+}
+
+int32_t NormalizeRotation(int32_t rotation) {
+    int32_t normalized = ((rotation % 360) + 360) % 360;
+    if (normalized != 0 && normalized != 90 && normalized != 180 && normalized != 270) {
+        return 0;
+    }
+    return normalized;
+}
 
 struct Track {
     uint32_t input;
@@ -55,7 +78,7 @@ struct Track {
     bool ended = false;
     Track(uint32_t index, int32_t mediaType, OH_AVFormat *metadata)
         : input(index), type(mediaType), format(metadata, OH_AVFormat_Destroy),
-          buffer(OH_AVBuffer_Create(16 * 1024 * 1024), OH_AVBuffer_Destroy) {}
+          buffer(OH_AVBuffer_Create(ResolveBufferCapacity(mediaType, metadata)), OH_AVBuffer_Destroy) {}
 };
 
 void Check(OH_AVErrCode result, const char *operation) {
@@ -72,17 +95,31 @@ void ReadFrame(OH_AVDemuxer *demuxer, Track &track, int64_t minimumUs, int64_t e
     track.ready = false;
     while (!track.ended) {
         CheckCancelled();
-        Check(OH_AVDemuxer_ReadSampleBuffer(demuxer, track.input, track.buffer.get()), "读取视频帧失败");
+        OH_AVErrCode readRet = OH_AVDemuxer_ReadSampleBuffer(demuxer, track.input, track.buffer.get());
+        if (readRet != AV_ERR_OK) {
+            Check(readRet, "读取视频帧失败");
+        }
         Check(OH_AVBuffer_GetBufferAttr(track.buffer.get(), &track.sample), "读取帧信息失败");
         if ((track.sample.flags & AVCODEC_BUFFER_FLAGS_EOS) || track.sample.pts >= endUs) {
             track.ended = true;
             return;
         }
-        if (track.sample.size <= 0 || track.sample.pts < minimumUs ||
-            (track.sample.flags & AVCODEC_BUFFER_FLAGS_CODEC_DATA)) continue;
+        const bool codecDataOnly = (track.sample.flags & AVCODEC_BUFFER_FLAGS_CODEC_DATA) &&
+            !(track.sample.flags & AVCODEC_BUFFER_FLAGS_SYNC_FRAME);
+        if (track.sample.size <= 0 || track.sample.pts < minimumUs || codecDataOnly) continue;
         track.ready = true;
         return;
     }
+}
+
+bool FindVideoSyncFrame(OH_AVDemuxer *demuxer, Track &videoTrack, int64_t minimumUs, int64_t endUs) {
+    videoTrack.ended = false;
+    videoTrack.ready = false;
+    ReadFrame(demuxer, videoTrack, minimumUs, endUs);
+    while (videoTrack.ready && !(videoTrack.sample.flags & AVCODEC_BUFFER_FLAGS_SYNC_FRAME)) {
+        ReadFrame(demuxer, videoTrack, minimumUs, endUs);
+    }
+    return videoTrack.ready;
 }
 
 void ProcessVideo(VideoJob &job) {
@@ -90,6 +127,7 @@ void ProcessVideo(VideoJob &job) {
     if (fstat(job.sourceFd, &sourceStat) != 0 || sourceStat.st_size <= 0) {
         throw std::runtime_error("无法读取所选视频");
     }
+    lseek(job.sourceFd, 0, SEEK_SET);
     Source source(OH_AVSource_CreateWithFD(job.sourceFd, 0, sourceStat.st_size), OH_AVSource_Destroy);
     if (!source) throw std::runtime_error("不支持的视频文件");
     Format sourceFormat(OH_AVSource_GetSourceFormat(source.get()), OH_AVFormat_Destroy);
@@ -112,6 +150,7 @@ void ProcessVideo(VideoJob &job) {
             OH_AVFormat_GetIntValue(format.get(), OH_MD_KEY_WIDTH, &job.width);
             OH_AVFormat_GetIntValue(format.get(), OH_MD_KEY_HEIGHT, &job.height);
             OH_AVFormat_GetIntValue(format.get(), OH_MD_KEY_ROTATION, &job.rotation);
+            job.rotation = NormalizeRotation(job.rotation);
         } else if (type == MEDIA_TYPE_AUD && !foundAudio) {
             foundAudio = true;
         } else continue;
@@ -120,6 +159,7 @@ void ProcessVideo(VideoJob &job) {
             if (!tracks.back().buffer) throw std::runtime_error("视频处理内存不足");
         }
     }
+    job.hasAudio = foundAudio;
     if (!foundVideo || job.width <= 0 || job.height <= 0) throw std::runtime_error("请选择包含画面的视频文件");
     if (job.probe) return;
     CheckCancelled();
@@ -127,51 +167,96 @@ void ProcessVideo(VideoJob &job) {
     if (job.startMs < 0 || job.endMs <= job.startMs) throw std::runtime_error("裁剪时间范围无效");
     Demuxer demuxer(OH_AVDemuxer_CreateWithSource(source.get()), OH_AVDemuxer_Destroy);
     if (!demuxer) throw std::runtime_error("无法创建视频解封装器");
-    for (auto &track : tracks) Check(OH_AVDemuxer_SelectTrackByID(demuxer.get(), track.input), "选择媒体轨道失败");
-    // Never export frames preceding the user's selected start. Compressed-video
-    // cuts align to the next keyframe; the actual start is returned to the UI.
-    Check(OH_AVDemuxer_SeekToTime(demuxer.get(), job.startMs, SEEK_MODE_NEXT_SYNC), "所选区间内没有关键帧，请扩大裁剪范围");
-    const int64_t endUs = job.endMs * 1000;
-    int64_t baseUs = -1;
+    Track *videoTrack = nullptr;
     for (auto &track : tracks) {
-        if (track.type != MEDIA_TYPE_VID) continue;
-        ReadFrame(demuxer.get(), track, job.startMs * 1000, endUs);
-        while (track.ready && !(track.sample.flags & AVCODEC_BUFFER_FLAGS_SYNC_FRAME)) {
-            ReadFrame(demuxer.get(), track, job.startMs * 1000, endUs);
-        }
-        if (track.ready) baseUs = track.sample.pts;
+        Check(OH_AVDemuxer_SelectTrackByID(demuxer.get(), track.input), "选择媒体轨道失败");
+        if (track.type == MEDIA_TYPE_VID) videoTrack = &track;
     }
-    if (baseUs < 0) throw std::runtime_error("所选区间内没有完整关键帧，请扩大裁剪范围");
-    job.actualStartMs = baseUs / 1000;
+    if (!videoTrack) throw std::runtime_error("未找到有效视频轨道");
+
+    const int64_t startUs = job.startMs * 1000;
+    const int64_t endUs = job.endMs * 1000;
+    bool locatedSync = false;
+    if (job.startMs == 0) {
+        locatedSync = FindVideoSyncFrame(demuxer.get(), *videoTrack, 0, endUs);
+        if (!locatedSync && OH_AVDemuxer_SeekToTime(demuxer.get(), 0, SEEK_MODE_PREVIOUS_SYNC) == AV_ERR_OK) {
+            locatedSync = FindVideoSyncFrame(demuxer.get(), *videoTrack, 0, endUs);
+        }
+    } else {
+        if (OH_AVDemuxer_SeekToTime(demuxer.get(), job.startMs, SEEK_MODE_NEXT_SYNC) == AV_ERR_OK) {
+            locatedSync = FindVideoSyncFrame(demuxer.get(), *videoTrack, startUs, endUs);
+        }
+        // If no keyframe exists inside [startMs, endMs), fall back to the preceding
+        // keyframe so short clips or clips near the end of long-GOP videos still export.
+        if (!locatedSync && OH_AVDemuxer_SeekToTime(demuxer.get(), job.startMs, SEEK_MODE_PREVIOUS_SYNC) == AV_ERR_OK) {
+            locatedSync = FindVideoSyncFrame(demuxer.get(), *videoTrack, 0, endUs);
+        }
+    }
+    if (!locatedSync || !videoTrack->ready) {
+        throw std::runtime_error("所选区间内没有完整关键帧，请扩大裁剪范围");
+    }
+
+    const int64_t baseUs = videoTrack->sample.pts;
+    OH_LOG_Print(LOG_APP, LOG_INFO, 0xF1C1, "VideoEditor",
+        "Clip sync frame found: pts=%{public}lld flags=0x%{public}x size=%{public}d startMs=%{public}lld endMs=%{public}lld",
+        static_cast<long long>(videoTrack->sample.pts), videoTrack->sample.flags, videoTrack->sample.size,
+        static_cast<long long>(job.startMs), static_cast<long long>(job.endMs));
+    job.actualStartMs = std::max<int64_t>(0, baseUs / 1000);
+    job.actualEndMs = std::max(job.actualStartMs, job.endMs);
+    const int64_t clipDurationUs = std::max<int64_t>(1000, endUs - baseUs);
+
+    lseek(job.targetFd, 0, SEEK_SET);
     Muxer muxer(OH_AVMuxer_Create(job.targetFd, AV_OUTPUT_FORMAT_MPEG_4), OH_AVMuxer_Destroy);
     if (!muxer) throw std::runtime_error("无法创建 MP4 导出文件");
     Check(OH_AVMuxer_SetRotation(muxer.get(), job.rotation), "设置视频方向失败");
     for (auto &track : tracks) {
-        OH_AVFormat_SetLongValue(track.format.get(), OH_MD_KEY_DURATION, endUs - baseUs);
-        Check(OH_AVMuxer_AddTrack(muxer.get(), &track.output, track.format.get()), "该视频编码暂不支持裁剪导出");
-        if (track.type == MEDIA_TYPE_AUD) ReadFrame(demuxer.get(), track, baseUs, endUs);
+        OH_AVFormat_SetLongValue(track.format.get(), OH_MD_KEY_DURATION, clipDurationUs);
+        OH_AVErrCode addRet = OH_AVMuxer_AddTrack(muxer.get(), &track.output, track.format.get());
+        if (addRet != AV_ERR_OK) {
+            if (track.type == MEDIA_TYPE_VID) {
+                Check(addRet, "该视频编码暂不支持裁剪导出");
+            }
+            // Skip audio tracks whose codec cannot be muxed into MP4 rather than aborting video export.
+            track.output = -1;
+            track.ended = true;
+            track.ready = false;
+            job.hasAudio = false;
+            continue;
+        }
+        if (track.type == MEDIA_TYPE_AUD) {
+            ReadFrame(demuxer.get(), track, baseUs, endUs);
+        }
     }
     Check(OH_AVMuxer_Start(muxer.get()), "开始封装视频失败");
     size_t videoFrames = 0;
+    int lastPercent = 0;
     while (true) {
         CheckCancelled();
         Track *next = nullptr;
         for (auto &track : tracks) {
-            if (track.ready && (!next || track.sample.pts < next->sample.pts)) next = &track;
+            if (track.output >= 0 && track.ready && (!next || track.sample.pts < next->sample.pts)) {
+                next = &track;
+            }
         }
         if (!next) break;
         OH_AVCodecBufferAttr adjusted = next->sample;
-        adjusted.pts -= baseUs;
+        adjusted.pts = std::max<int64_t>(0, adjusted.pts - baseUs);
+        // Strip CODEC_DATA when paired with SYNC_FRAME so AVMuxer writes the IDR frame instead of treating it as extradata-only.
+        adjusted.flags &= ~static_cast<uint32_t>(AVCODEC_BUFFER_FLAGS_CODEC_DATA);
         Check(OH_AVBuffer_SetBufferAttr(next->buffer.get(), &adjusted), "设置视频时间戳失败");
         Format parameters(OH_AVBuffer_GetParameter(next->buffer.get()), OH_AVFormat_Destroy);
         int64_t dts = 0;
         if (parameters && OH_AVFormat_GetLongValue(parameters.get(), OH_MD_KEY_DECODING_TIMESTAMP, &dts)) {
             OH_AVFormat_SetLongValue(parameters.get(), OH_MD_KEY_DECODING_TIMESTAMP, dts - baseUs);
-            Check(OH_AVBuffer_SetParameter(next->buffer.get(), parameters.get()), "设置解码时间戳失败");
+            OH_AVBuffer_SetParameter(next->buffer.get(), parameters.get());
         }
         Check(OH_AVMuxer_WriteSampleBuffer(muxer.get(), next->output, next->buffer.get()), "写入裁剪视频失败");
         if (next->type == MEDIA_TYPE_VID) ++videoFrames;
-        clipProgress.store(std::clamp(static_cast<int>(adjusted.pts * 100 / (endUs - baseUs)), 0, 99));
+        int percent = std::clamp(static_cast<int>(adjusted.pts * 100 / clipDurationUs), 0, 99);
+        if (percent > lastPercent) {
+            lastPercent = percent;
+            clipProgress.store(percent);
+        }
         ReadFrame(demuxer.get(), *next, baseUs, endUs);
     }
     if (!videoFrames) throw std::runtime_error("所选区间没有可导出的画面");
@@ -188,6 +273,12 @@ void Execute(napi_env, void *data) {
 void SetNumber(napi_env env, napi_value object, const char *name, double number) {
     napi_value value;
     napi_create_double(env, number, &value);
+    napi_set_named_property(env, object, name, value);
+}
+
+void SetBool(napi_env env, napi_value object, const char *name, bool flag) {
+    napi_value value;
+    napi_get_boolean(env, flag, &value);
     napi_set_named_property(env, object, name, value);
 }
 
@@ -208,7 +299,8 @@ void Complete(napi_env env, napi_status status, void *data) {
         SetNumber(env, result, "height", job->height);
         SetNumber(env, result, "rotation", job->rotation);
         SetNumber(env, result, "actualStartMs", job->actualStartMs);
-        SetNumber(env, result, "actualEndMs", job->endMs);
+        SetNumber(env, result, "actualEndMs", job->actualEndMs);
+        SetBool(env, result, "hasAudio", job->hasAudio);
         napi_resolve_deferred(env, job->deferred, result);
     }
     napi_delete_async_work(env, job->work);

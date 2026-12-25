@@ -10,6 +10,20 @@ struct YueyingCompactCard {
   @LocalStorageProp('nodeName') nodeName: string = '未选择节点';
   @LocalStorageProp('trafficText') trafficText: string = '0 B';
   @LocalStorageProp('localeLang') localeLang: string = 'zh_CN';
+  @LocalStorageProp('accentHex') accentHex: string = '';
+  @LocalStorageProp('onAccentHex') onAccentHex: string = '';
+
+  private accent(): ResourceColor {
+    return this.accentHex.length === 7 ? this.accentHex : $r('app.color.widget_primary');
+  }
+
+  private accentSoft(): ResourceColor {
+    return this.accentHex.length === 7 ? ('#24' + this.accentHex.substring(1)) : $r('app.color.widget_primary_soft');
+  }
+
+  private onAccent(): ResourceColor {
+    return this.onAccentHex.length === 7 ? this.onAccentHex : '#FFFFFF';
+  }
 
   private isEnglish(): boolean {
     return this.localeLang === 'en_US';
@@ -56,10 +70,10 @@ struct YueyingCompactCard {
         Text(this.modeLabel)
           .fontSize(10)
           .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.widget_primary'))
+          .fontColor(this.accent())
           .padding({ left: 7, right: 7, top: 3, bottom: 3 })
           .borderRadius(10)
-          .backgroundColor($r('app.color.widget_primary_soft'))
+          .backgroundColor(this.accentSoft())
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
@@ -89,18 +103,18 @@ struct YueyingCompactCard {
         Row({ space: 5 }) {
           SymbolGlyph(this.isRunning ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
             .fontSize(13)
-            .fontColor([this.isRunning ? '#FFFFFF' : $r('app.color.widget_on_surface')])
+            .fontColor([this.isRunning ? this.onAccent() : $r('app.color.widget_on_surface')])
           Text(this.isTransitioning
             ? (this.isEnglish() ? 'Working…' : '切换中…')
             : (this.isRunning ? (this.isEnglish() ? 'Disconnect' : '断开连接') : (this.isEnglish() ? 'Connect' : '一键连接')))
             .fontSize(12)
             .fontWeight(FontWeight.Bold)
-            .fontColor(this.isRunning ? '#FFFFFF' : $r('app.color.widget_on_surface'))
+            .fontColor(this.isRunning ? this.onAccent() : $r('app.color.widget_on_surface'))
         }
       }
       .width('100%')
       .height(34)
-      .backgroundColor(this.isRunning ? $r('app.color.widget_primary') : $r('app.color.widget_block'))
+      .backgroundColor(this.isRunning ? this.accent() : $r('app.color.widget_block'))
       .onClick((): void => {
         this.triggerToggle();
       })

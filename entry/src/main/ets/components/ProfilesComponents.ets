@@ -1,15 +1,23 @@
 import { common } from '@kit.AbilityKit';
 import { unifiedDataChannel, uniformTypeDescriptor } from '@kit.ArkData';
 import { util } from '@kit.ArkTS';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { ImmersiveTitleStyle } from '../common/ImmersiveTitleStyle';
 import { ImportCoordinator, LexiIncomingImportIntent } from '../core/ImportCoordinator';
-// ProfilesComponents.ets — Mobile FlClash Profiles View with ImmersivePage & NullStatus on Install
+// ProfilesComponents.ets — FlClash Profiles View with Phone & Tablet/2in1 Workspace Support
 
 import { ImmersiveNavDestination, ImmersiveTitlePage } from './ImmersiveTitlePage';
 import { BackNavigationCoordinator, ImmersiveBackButton, ImmersivePageTransition } from './ImmersiveBackButton';
 import { ResponsiveLayout } from '../common/ResponsiveLayout';
+import { Radius, TypeScale } from '../common/DesignTokens';
+import {
+  PAGE_DECOR_HEIGHT,
+  WORKSPACE_MAX_WIDTH,
+  WORKSPACE_TOOL_MAX_WIDTH,
+  WorkspaceLayout
+} from '../common/WorkspaceLayout';
 import { FlClashColorPalette, I18n, ThemeManager } from '../common/ThemeManager';
 import {
   OverrideRuleItem,
@@ -30,8 +38,12 @@ export struct ProfilesMainView {
   @StorageProp('lexiTopInset') titleTopInset: number = 0;
   @StorageProp('lexiBottomInset') bottomInset: number = 0;
   @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
+  @StorageProp('lexiTitleButtonWidth') titleButtonWidth: number = 0;
+  @StorageProp('lexiDecorIntegrated') decorIntegrated: boolean = false;
+  @StorageProp('lexiLiquidGlass') liquidGlassEnabled: boolean = AppStateStore.getInstance().liquidGlass;
   @StorageProp('lexiScanImportTrigger') @Watch('onScanTriggerChanged') scanImportTrigger: number = 0;
   private lastScanTriggerHandled: number = 0;
+  @State profileSearchKeyword: string = '';
 
   @State @Watch('onSecondaryStateChange') activeModal: 'none' | 'add' | 'yamlEditor' | 'overrides' | 'proxiesEditor' = 'none';
   @State renderedModal: 'none' | 'add' | 'yamlEditor' | 'overrides' | 'proxiesEditor' = 'none';
@@ -270,7 +282,83 @@ export struct ProfilesMainView {
 
   private getProfilesReactive(): ProfileSubscriptionModel[] {
     const _tick: number = this.localTick + this.revisionTick;
-    return _tick >= 0 ? this.store.profiles : [];
+    if (_tick < 0) {
+      return [];
+    }
+    const kw: string = this.profileSearchKeyword.trim().toLowerCase();
+    if (kw.length === 0) {
+      return this.store.profiles;
+    }
+    return this.store.profiles.filter((prof: ProfileSubscriptionModel): boolean =>
+      prof.label.toLowerCase().includes(kw) || prof.url.toLowerCase().includes(kw)
+    );
+  }
+
+  private useWorkspace(): boolean {
+    return WorkspaceLayout.useWorkspace(this.windowWidthVp, deviceInfo.deviceType);
+  }
+
+  private railWidth(): number {
+    const wsWidth: number = WorkspaceLayout.railWidth(this.windowWidthVp, deviceInfo.deviceType);
+    if (wsWidth > 0) {
+      return wsWidth;
+    }
+    return ResponsiveLayout.isExpanded(this.windowWidthVp) ? 80 : 0;
+  }
+
+  private bodyWidth(): number {
+    return WorkspaceLayout.bodyWidth(this.windowWidthVp, this.railWidth());
+  }
+
+  private workspaceHeaderHeight(): number {
+    return WorkspaceLayout.headerHeight(this.useWorkspace(), this.titleButtonWidth);
+  }
+
+  private effectiveTopInset(): number {
+    return WorkspaceLayout.effectiveTopInset(
+      this.titleTopInset,
+      this.decorIntegrated,
+      this.titleButtonWidth,
+      deviceInfo.deviceType
+    );
+  }
+
+  private workspaceSidePadding(): number {
+    return WorkspaceLayout.sidePadding(this.windowWidthVp, this.railWidth());
+  }
+
+  private workspaceHeaderRightPadding(): number {
+    if (this.titleButtonWidth > 0) {
+      return Math.max(16, this.workspaceSidePadding() - this.titleButtonWidth);
+    }
+    return this.workspaceSidePadding();
+  }
+
+  private profilesSubtitle(): string {
+    const _tick: number = this.localTick + this.revisionTick;
+    if (_tick < 0) {
+      return '';
+    }
+    const isEn: boolean = this.store.localeLang === 'en_US';
+    if (this.store.profiles.length === 0) {
+      return isEn
+        ? 'Import URL subscriptions, local YAML files, or drop files here'
+        : '支持 URL 订阅、本地 YAML 与拖拽文件导入';
+    }
+    const current: ProfileSubscriptionModel | null = this.store.getCurrentProfile();
+    return isEn
+      ? `${this.store.profiles.length} profiles · active: ${current !== null ? current.label : '-'}`
+      : `${this.store.profiles.length} 份配置 · 当前：${current !== null ? current.label : '未选择'}`;
+  }
+
+  private openAddProfileModal(): void {
+    this.newProfileName = '';
+    this.newProfileUrl = '';
+    this.newProfileFileYaml = '';
+    this.submitErrorText = '';
+    this.newProfileSourceKind = 'url';
+    this.addProfileTab = 'url';
+    this.openModal('add');
   }
 
   private isCurrentProfileReactive(id: string): boolean {
@@ -509,86 +597,209 @@ export struct ProfilesMainView {
 
   @Builder
   mainHeader() {
-    Row({ space: 10 }) {
-      Text(I18n.t('profiles', this.store.localeLang))
-        .fontSize(26)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.palette.onSurface)
+    if (this.useWorkspace()) {
+      Row({ space: 10 }) {
+        Column({ space: 4 }) {
+          Text(I18n.t('profiles', this.store.localeLang))
+            .fontSize(TypeScale.NUMBER)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette.onSurface)
+            .maxLines(1)
+          Text(this.profilesSubtitle())
+            .fontSize(TypeScale.SUB)
+            .fontColor(this.palette.onSurfaceVariant)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
         .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
 
-      Stack({ alignContent: Alignment.Center }) {
-        SymbolGlyph($r('sys.symbol.line_viewfinder'))
-          .fontSize(17)
-          .fontColor([this.palette.onSurface])
+        if (this.hasProfilesReactive()) {
+          Row() {
+            SymbolGlyph($r('sys.symbol.magnifyingglass'))
+              .fontSize(16)
+              .fontColor([this.palette.onSurfaceVariant])
+              .margin({ left: 14, right: 8 })
+            TextInput({
+              placeholder: this.store.localeLang === 'en_US' ? 'Search profiles…' : '搜索配置名称或链接…',
+              text: this.profileSearchKeyword
+            })
+              .id('workspace-search-profiles')
+              .layoutWeight(1)
+              .height(42)
+              .fontSize(TypeScale.SUB)
+              .padding({ left: 0, right: 8 })
+              .fontColor(this.palette.onSurface)
+              .placeholderColor(this.palette.onSurfaceVariant)
+              .backgroundColor(Color.Transparent)
+              .cancelButton({ style: CancelButtonStyle.INPUT })
+              .onChange((val: string): void => {
+                this.profileSearchKeyword = val;
+              })
+          }
+          .width(WorkspaceLayout.searchWidth(this.bodyWidth(), this.titleButtonWidth))
+          .height(42)
+          .backgroundColor(this.palette.card)
+          .borderRadius(21)
+        }
+
+        if (deviceInfo.deviceType !== '2in1') {
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph($r('sys.symbol.line_viewfinder'))
+              .fontSize(17)
+              .fontColor([this.palette.onSurface])
+          }
+          .width(40)
+          .height(40)
+          .padding(0)
+          .backgroundColor(this.palette.card)
+          .hoverEffect(HoverEffect.Highlight)
+          .accessibilityText(this.store.localeLang === 'en_US' ? 'Scan QR Code' : '扫码导入')
+          .onClick((): void => {
+            this.scanQrToImportAsync(false);
+          })
+        }
+
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.folder'))
+            .fontSize(17)
+            .fontColor([this.palette.onSurface])
+        }
+        .width(40)
+        .height(40)
+        .padding(0)
+        .backgroundColor(this.palette.card)
+        .hoverEffect(HoverEffect.Highlight)
+        .accessibilityText(this.store.localeLang === 'en_US' ? 'Import Local File' : '选取本地文件')
+        .onClick((): void => {
+          this.pickLocalYamlFileAsync(false);
+        })
+
+        if (this.hasProfilesReactive()) {
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+              .fontSize(17)
+              .fontColor([this.palette.onSurface])
+          }
+          .width(40)
+          .height(40)
+          .padding(0)
+          .backgroundColor(this.palette.card)
+          .hoverEffect(HoverEffect.Highlight)
+          .accessibilityText(this.store.localeLang === 'en_US' ? 'Update All' : '更新全部订阅')
+          .onClick((): void => {
+            for (let i = 0; i < this.store.profiles.length; i++) {
+              if (this.store.profiles[i].sourceType === 'url') {
+                this.updateProfile(this.store.profiles[i].id);
+              }
+            }
+          })
+        }
+
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 6 }) {
+            SymbolGlyph($r('sys.symbol.plus'))
+              .fontSize(15)
+              .fontColor([this.palette.onPrimary])
+            Text(this.store.localeLang === 'en_US' ? 'Add Profile' : '添加配置')
+              .fontSize(TypeScale.SUB)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.onPrimary)
+          }
+          .padding({ left: 16, right: 16 })
+        }
+        .id('workspace-primary-action-2')
+        .height(42)
+        .borderRadius(21)
+        .backgroundColor(this.palette.primary)
+        .hoverEffect(HoverEffect.Highlight)
+        .onClick((): void => {
+          this.openAddProfileModal();
+        })
       }
-      .width(36)
-      .height(36)
-      .borderRadius(18)
-      .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.store.liquidGlass, false))
-      .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.store.liquidGlass, false))
-      .accessibilityText(this.store.localeLang === 'en_US' ? 'Scan QR Code' : '扫码导入')
-      .onClick((): void => {
-        this.scanQrToImportAsync(false);
+      .width('100%')
+      .height('100%')
+      .padding({
+        left: this.workspaceSidePadding(),
+        right: this.workspaceHeaderRightPadding()
       })
+      .alignItems(VerticalAlign.Center)
+    } else {
+      Row({ space: 10 }) {
+        Text(I18n.t('profiles', this.store.localeLang))
+          .fontSize(TypeScale.NUMBER)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette.onSurface)
+          .layoutWeight(1)
 
-      Stack({ alignContent: Alignment.Center }) {
-        SymbolGlyph($r('sys.symbol.folder'))
-          .fontSize(17)
-          .fontColor([this.palette.onSurface])
-      }
-      .width(36)
-      .height(36)
-      .borderRadius(18)
-      .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.store.liquidGlass, false))
-      .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.store.liquidGlass, false))
-      .accessibilityText(this.store.localeLang === 'en_US' ? 'Import Local File' : '选取本地文件')
-      .onClick((): void => {
-        this.pickLocalYamlFileAsync(false);
-      })
-
-      if (this.hasProfilesReactive()) {
         Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+          SymbolGlyph($r('sys.symbol.line_viewfinder'))
             .fontSize(17)
             .fontColor([this.palette.onSurface])
         }
         .width(36)
         .height(36)
         .borderRadius(18)
-        .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.store.liquidGlass, false))
-        .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.store.liquidGlass, false))
+        .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
+        .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, false))
+        .accessibilityText(this.store.localeLang === 'en_US' ? 'Scan QR Code' : '扫码导入')
         .onClick((): void => {
-          for (let i = 0; i < this.store.profiles.length; i++) {
-            if (this.store.profiles[i].sourceType === 'url') {
-              this.updateProfile(this.store.profiles[i].id);
-            }
-          }
+          this.scanQrToImportAsync(false);
         })
 
         Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.plus'))
+          SymbolGlyph($r('sys.symbol.folder'))
             .fontSize(17)
-            .fontColor([this.palette.primary])
+            .fontColor([this.palette.onSurface])
         }
         .width(36)
         .height(36)
         .borderRadius(18)
-        .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.store.liquidGlass, true))
-        .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.store.liquidGlass, true))
+        .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
+        .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, false))
+        .accessibilityText(this.store.localeLang === 'en_US' ? 'Import Local File' : '选取本地文件')
         .onClick((): void => {
-          this.newProfileName = '';
-          this.newProfileUrl = '';
-          this.newProfileFileYaml = '';
-          this.submitErrorText = '';
-          this.newProfileSourceKind = 'url';
-          this.addProfileTab = 'url';
-          this.openModal('add');
+          this.pickLocalYamlFileAsync(false);
         })
+
+        if (this.hasProfilesReactive()) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+              .fontSize(17)
+              .fontColor([this.palette.onSurface])
+          }
+          .width(36)
+          .height(36)
+          .borderRadius(18)
+          .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
+          .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, false))
+          .onClick((): void => {
+            for (let i = 0; i < this.store.profiles.length; i++) {
+              if (this.store.profiles[i].sourceType === 'url') {
+                this.updateProfile(this.store.profiles[i].id);
+              }
+            }
+          })
+
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.plus'))
+              .fontSize(17)
+              .fontColor([ImmersiveTitleStyle.foreground(this.palette, this.liquidGlassEnabled, true)])
+          }
+          .width(36)
+          .height(36)
+          .borderRadius(18)
+          .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, true))
+          .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, true))
+          .onClick((): void => {
+            this.openAddProfileModal();
+          })
+        }
       }
+      .width('100%')
+      .padding({ left: 18, right: 18 })
+      .alignItems(VerticalAlign.Center)
     }
-    .width('100%')
-    .padding({ left: 18, right: 18 })
-    .alignItems(VerticalAlign.Center)
   }
 
   @Builder
@@ -596,14 +807,14 @@ export struct ProfilesMainView {
     Row({ space: 10 }) {
       ImmersiveBackButton({
         palette: this.palette,
-        immersiveEnabled: this.store.liquidGlass,
+        immersiveEnabled: this.liquidGlassEnabled,
         onBack: (): void => {
           this.activeModal = 'none';
         }
       })
 
       Text(this.getActiveHeaderTitle(modalName))
-        .fontSize(26)
+        .fontSize(TypeScale.NUMBER)
         .fontWeight(FontWeight.Bold)
         .fontColor(this.palette.onSurface)
         .layoutWeight(1)
@@ -628,30 +839,30 @@ export struct ProfilesMainView {
         }
         .width(40)
         .height(40)
-        .borderRadius(14)
+        .borderRadius(Radius.M)
         .backgroundColor(this.isCurrentProfileReactive(prof.id) ? this.palette.primarySoft : this.palette.block)
 
-        Column({ space: 3 }) {
+        Column({ space: 4 }) {
           Row({ space: 6 }) {
             Text(prof.label)
-              .fontSize(16)
+              .fontSize(TypeScale.HEADLINE)
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette.onSurface)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
 
             Text(prof.sourceType === 'url' ? '远程' : prof.sourceType === 'custom' ? '自定义' : '本地')
-              .fontSize(10)
-              .fontWeight(FontWeight.Bold)
+              .fontSize(TypeScale.MICRO)
+              .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.onSurfaceVariant)
               .padding({ left: 6, right: 6, top: 2, bottom: 2 })
               .backgroundColor(this.palette.block)
-              .borderRadius(6)
+              .borderRadius(Radius.XS)
           }
           .alignItems(VerticalAlign.Center)
 
           Text(`${prof.lastUpdatedText} · ${this.getExpireDaysText(prof)}`)
-            .fontSize(12)
+            .fontSize(TypeScale.CAPTION)
             .fontColor(this.palette.onSurfaceVariant)
         }
         .alignItems(HorizontalAlign.Start)
@@ -676,12 +887,13 @@ export struct ProfilesMainView {
         Column({ space: 6 }) {
           Row() {
             Text(`${Math.round(this.getUsageRatio(prof) * 100)}% ${I18n.t('used', this.store.localeLang)}`)
-              .fontSize(13)
-              .fontWeight(FontWeight.Bold)
+              .fontSize(TypeScale.SUB)
+              .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.onSurface)
             Blank()
             Text(`${ThemeManager.formatBytes(prof.usedUploadBytes + prof.usedDownloadBytes)} / ${ThemeManager.formatBytes(prof.totalBytes)}`)
-              .fontSize(12)
+              .fontSize(TypeScale.CAPTION)
+              .fontFeature('"tnum" on')
               .fontColor(this.palette.onSurfaceVariant)
           }
           .width('100%')
@@ -699,33 +911,33 @@ export struct ProfilesMainView {
         Row({ space: 16 }) {
           Column({ space: 2 }) {
             Text(`${prof.groupsCount}`)
-              .fontSize(16)
+              .fontSize(TypeScale.HEADLINE)
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette.onSurface)
             Text(I18n.t('proxyGroup', this.store.localeLang))
-              .fontSize(11)
+              .fontSize(TypeScale.CAPTION)
               .fontColor(this.palette.onSurfaceVariant)
           }
           .alignItems(HorizontalAlign.Start)
 
           Column({ space: 2 }) {
             Text(`${prof.proxiesCount}`)
-              .fontSize(16)
+              .fontSize(TypeScale.HEADLINE)
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette.onSurface)
             Text(I18n.t('proxies', this.store.localeLang))
-              .fontSize(11)
+              .fontSize(TypeScale.CAPTION)
               .fontColor(this.palette.onSurfaceVariant)
           }
           .alignItems(HorizontalAlign.Start)
 
           Column({ space: 2 }) {
             Text(`${prof.rulesCount}`)
-              .fontSize(16)
+              .fontSize(TypeScale.HEADLINE)
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette.onSurface)
             Text(I18n.t('rule', this.store.localeLang))
-              .fontSize(11)
+              .fontSize(TypeScale.CAPTION)
               .fontColor(this.palette.onSurfaceVariant)
           }
           .alignItems(HorizontalAlign.Start)
@@ -733,24 +945,24 @@ export struct ProfilesMainView {
         .width('100%')
         .padding({ left: 12, right: 12, top: 8, bottom: 8 })
         .backgroundColor(this.palette.block)
-        .borderRadius(14)
+        .borderRadius(Radius.M)
       }
 
       if (prof.sourceType === 'url') {
         Row({ space: 6 }) {
           Text(`${this.updateChannelLabel(prof.updateChannel)} · ${this.autoUpdateBadgeLabel(prof)}`)
-            .fontSize(11)
+            .fontSize(TypeScale.CAPTION)
             .fontColor(this.palette.onSurfaceVariant)
             .layoutWeight(1)
           Text(this.expandedPolicyProfileId === prof.id
             ? (this.store.localeLang === 'en_US' ? 'Done' : '收起')
             : (this.store.localeLang === 'en_US' ? 'Sync Policy' : '更新策略'))
-            .fontSize(11)
+            .fontSize(TypeScale.CAPTION)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.primary)
-            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+            .fontColor(this.palette.primaryText)
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
             .backgroundColor(this.palette.primarySoft)
-            .borderRadius(9)
+            .borderRadius(Radius.S)
             .onClick((): void => {
               this.expandedPolicyProfileId = this.expandedPolicyProfileId === prof.id ? '' : prof.id;
             })
@@ -762,18 +974,18 @@ export struct ProfilesMainView {
           Column({ space: 8 }) {
             Row({ space: 6 }) {
               Text(this.store.localeLang === 'en_US' ? 'Channel' : '更新通道')
-                .fontSize(11)
+                .fontSize(TypeScale.CAPTION)
                 .fontColor(this.palette.onSurfaceVariant)
               ForEach(
                 ['auto', 'direct', 'proxy'],
                 (ch: string) => {
                   Text(this.updateChannelLabel(ch as SubscriptionUpdateChannel))
-                    .fontSize(11)
-                    .fontWeight(FontWeight.Bold)
+                    .fontSize(TypeScale.CAPTION)
+                    .fontWeight(FontWeight.Medium)
                     .fontColor((prof.updateChannel ?? 'auto') === ch ? this.palette.onPrimary : this.palette.onSurface)
                     .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                     .backgroundColor((prof.updateChannel ?? 'auto') === ch ? this.palette.primary : this.palette.block)
-                    .borderRadius(9)
+                    .borderRadius(Radius.S)
                     .onClick((): void => {
                       this.store.updateProfileSyncPolicy(
                         prof.id,
@@ -791,20 +1003,20 @@ export struct ProfilesMainView {
 
             Row({ space: 6 }) {
               Text(this.store.localeLang === 'en_US' ? 'Auto' : '自动刷新')
-                .fontSize(11)
+                .fontSize(TypeScale.CAPTION)
                 .fontColor(this.palette.onSurfaceVariant)
               ForEach(
                 [0, 720, 1440, 4320],
                 (mins: number) => {
                   Text(mins === 0 ? (this.store.localeLang === 'en_US' ? 'Off' : '关闭') : `${mins / 60}h`)
-                    .fontSize(11)
-                    .fontWeight(FontWeight.Bold)
+                    .fontSize(TypeScale.CAPTION)
+                    .fontWeight(FontWeight.Medium)
                     .fontColor((mins === 0 ? !prof.autoUpdate : (prof.autoUpdate && prof.autoUpdateIntervalMinutes === mins))
                       ? this.palette.onPrimary : this.palette.onSurface)
                     .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                     .backgroundColor((mins === 0 ? !prof.autoUpdate : (prof.autoUpdate && prof.autoUpdateIntervalMinutes === mins))
                       ? this.palette.primary : this.palette.block)
-                    .borderRadius(9)
+                    .borderRadius(Radius.S)
                     .onClick((): void => {
                       this.store.updateProfileSyncPolicy(
                         prof.id,
@@ -823,7 +1035,7 @@ export struct ProfilesMainView {
           .width('100%')
           .padding(10)
           .backgroundColor(this.palette.inset)
-          .borderRadius(14)
+          .borderRadius(Radius.M)
         }
       }
 
@@ -834,13 +1046,13 @@ export struct ProfilesMainView {
               .fontSize(12)
               .fontColor([this.palette.onSurface])
             Text(prof.isUpdating ? '...' : (this.store.localeLang === 'en_US' ? 'Sync' : '更新'))
-              .fontSize(11)
+              .fontSize(TypeScale.CAPTION)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.onSurface)
           }
           .padding({ left: 8, right: 8, top: 6, bottom: 6 })
           .backgroundColor(this.palette.block)
-          .borderRadius(12)
+          .borderRadius(Radius.M)
           .onClick((): void => {
             this.updateProfile(prof.id);
           })
@@ -851,13 +1063,13 @@ export struct ProfilesMainView {
             .fontSize(12)
             .fontColor([this.palette.primary])
           Text(this.store.localeLang === 'en_US' ? 'Nodes' : '编辑节点')
-            .fontSize(11)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette.primary)
+            .fontSize(TypeScale.CAPTION)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.primaryText)
         }
         .padding({ left: 8, right: 8, top: 6, bottom: 6 })
         .backgroundColor(this.palette.primarySoft)
-        .borderRadius(12)
+        .borderRadius(Radius.M)
         .onClick((): void => {
           this.openProxiesEditorFor(prof);
         })
@@ -867,13 +1079,13 @@ export struct ProfilesMainView {
             .fontSize(12)
             .fontColor([this.palette.onSurface])
           Text('YAML')
-            .fontSize(11)
+            .fontSize(TypeScale.CAPTION)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.onSurface)
         }
         .padding({ left: 8, right: 8, top: 6, bottom: 6 })
         .backgroundColor(this.palette.block)
-        .borderRadius(12)
+        .borderRadius(Radius.M)
         .onClick((): void => {
           this.openYamlEditorFor(prof);
         })
@@ -883,13 +1095,13 @@ export struct ProfilesMainView {
             .fontSize(12)
             .fontColor([this.palette.onSurface])
           Text(this.store.localeLang === 'en_US' ? 'Override' : '覆写')
-            .fontSize(11)
+            .fontSize(TypeScale.CAPTION)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.onSurface)
         }
         .padding({ left: 8, right: 8, top: 6, bottom: 6 })
         .backgroundColor(this.palette.block)
-        .borderRadius(12)
+        .borderRadius(Radius.M)
         .onClick((): void => {
           this.editingProfileId = prof.id;
           this.openModal('overrides');
@@ -917,7 +1129,12 @@ export struct ProfilesMainView {
     .width('100%')
     .padding(18)
     .backgroundColor(this.palette.card)
-    .borderRadius(28)
+    .borderRadius(this.useWorkspace() ? 24 : 28)
+    .border({
+      width: this.isCurrentProfileReactive(prof.id) ? 1.5 : 0,
+      color: this.isCurrentProfileReactive(prof.id) ? this.palette.primary : Color.Transparent
+    })
+    .hoverEffect(HoverEffect.Highlight)
     .onClick((): void => {
       this.store.selectProfile(prof.id);
       this.showOperationError(this.store.lastOperationError);
@@ -931,7 +1148,7 @@ export struct ProfilesMainView {
         Scroll() {
           Column({ space: 14 }) {
             Text(this.store.localeLang === 'en_US' ? 'Add Profile' : '添加配置')
-              .fontSize(18)
+              .fontSize(TypeScale.TITLE)
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette.onSurface)
 
@@ -947,12 +1164,12 @@ export struct ProfilesMainView {
                         : kind === 'node'
                           ? '单节点/SOCKS5'
                           : (this.store.localeLang === 'en_US' ? 'From Scratch' : '从零开始'))
-                      .fontSize(11)
-                      .fontWeight(FontWeight.Bold)
+                      .fontSize(TypeScale.CAPTION)
+                      .fontWeight(FontWeight.Medium)
                       .fontColor(this.addProfileTab === kind ? this.palette.onPrimary : this.palette.onSurface)
                       .padding({ left: 10, right: 10, top: 8, bottom: 8 })
                       .backgroundColor(this.addProfileTab === kind ? this.palette.primary : this.palette.block)
-                      .borderRadius(12)
+                      .borderRadius(Radius.M)
                       .onClick((): void => {
                         this.addProfileTab = kind as 'url' | 'file' | 'node' | 'custom';
                         this.newProfileSourceKind = kind === 'node' ? 'file' : (kind as ProfileSourceKind);
@@ -969,18 +1186,18 @@ export struct ProfilesMainView {
 
             Column({ space: 6 }) {
               Text(this.store.localeLang === 'en_US' ? 'Name (Optional)' : '名称（可选）')
-                .fontSize(13)
+                .fontSize(TypeScale.SUB)
                 .fontColor(this.palette.onSurfaceVariant)
               TextInput({
                 placeholder: this.store.localeLang === 'en_US' ? 'Enter profile name' : '请输入配置名称',
                 text: this.newProfileName
               })
                 .height(44)
-                .fontSize(14)
+                .fontSize(TypeScale.SUB)
                 .fontColor(this.palette.onSurface)
                 .placeholderColor(this.palette.onSurfaceVariant)
                 .backgroundColor(this.palette.block)
-                .borderRadius(14)
+                .borderRadius(Radius.M)
                 .onChange((v: string): void => {
                   this.newProfileName = v;
                 })
@@ -992,7 +1209,7 @@ export struct ProfilesMainView {
               Column({ space: 6 }) {
                 Row() {
                   Text('URL')
-                    .fontSize(13)
+                    .fontSize(TypeScale.SUB)
                     .fontColor(this.palette.onSurfaceVariant)
                   Blank()
                   Row({ space: 4 }) {
@@ -1000,12 +1217,12 @@ export struct ProfilesMainView {
                       .fontSize(12)
                       .fontColor([this.palette.primary])
                     Text(this.store.localeLang === 'en_US' ? 'Scan QR' : '扫码识别')
-                      .fontSize(11)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(this.palette.primary)
+                      .fontSize(TypeScale.CAPTION)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.primaryText)
                   }
                   .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                  .borderRadius(10)
+                  .borderRadius(Radius.S)
                   .backgroundColor(this.palette.primarySoft)
                   .onClick((): void => {
                     this.scanQrToImportAsync(true);
@@ -1018,11 +1235,11 @@ export struct ProfilesMainView {
                   text: this.newProfileUrl
                 })
                   .height(44)
-                  .fontSize(14)
+                  .fontSize(TypeScale.SUB)
                   .fontColor(this.palette.onSurface)
                   .placeholderColor(this.palette.onSurfaceVariant)
                   .backgroundColor(this.palette.block)
-                  .borderRadius(14)
+                  .borderRadius(Radius.M)
                   .onChange((v: string): void => {
                     this.newProfileUrl = v;
                   })
@@ -1033,7 +1250,7 @@ export struct ProfilesMainView {
               Column({ space: 6 }) {
                 Row() {
                   Text(this.store.localeLang === 'en_US' ? 'YAML / Base64 / Node URIs' : 'YAML 配置、Base64 或节点 URI')
-                    .fontSize(13)
+                    .fontSize(TypeScale.SUB)
                     .fontColor(this.palette.onSurfaceVariant)
                     .layoutWeight(1)
                   Row({ space: 4 }) {
@@ -1041,12 +1258,12 @@ export struct ProfilesMainView {
                       .fontSize(12)
                       .fontColor([this.palette.primary])
                     Text(this.store.localeLang === 'en_US' ? 'Pick File' : '选取文件')
-                      .fontSize(11)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(this.palette.primary)
+                      .fontSize(TypeScale.CAPTION)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.primaryText)
                   }
                   .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                  .borderRadius(10)
+                  .borderRadius(Radius.S)
                   .backgroundColor(this.palette.primarySoft)
                   .onClick((): void => {
                     this.pickLocalYamlFileAsync(true);
@@ -1059,12 +1276,12 @@ export struct ProfilesMainView {
                   text: this.newProfileFileYaml
                 })
                   .height(160)
-                  .fontSize(12)
+                  .fontSize(TypeScale.CAPTION)
                   .fontFamily('monospace')
                   .fontColor(this.palette.onSurface)
                   .placeholderColor(this.palette.onSurfaceVariant)
                   .backgroundColor(this.palette.block)
-                  .borderRadius(14)
+                  .borderRadius(Radius.M)
                   .onChange((v: string): void => {
                     this.newProfileFileYaml = v;
                   })
@@ -1084,7 +1301,7 @@ export struct ProfilesMainView {
 
             if (this.submitErrorText.length > 0) {
               Text(this.submitErrorText)
-                .fontSize(12)
+                .fontSize(TypeScale.CAPTION)
                 .fontColor(this.palette.error)
                 .width('100%')
             }
@@ -1093,14 +1310,14 @@ export struct ProfilesMainView {
               Row({ space: 10 }) {
                 Button() {
                   Text(this.store.localeLang === 'en_US' ? 'Cancel' : '取消')
-                    .fontSize(14)
-                    .fontWeight(FontWeight.Bold)
+                    .fontSize(TypeScale.BODY)
+                    .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.onSurface)
                 }
                 .layoutWeight(1)
                 .height(44)
                 .backgroundColor(this.palette.block)
-                .borderRadius(18)
+                .borderRadius(ResponsiveLayout.innerBlockRadius(this.windowWidthVp))
                 .onClick((): void => {
                   this.activeModal = 'none';
                 })
@@ -1109,14 +1326,14 @@ export struct ProfilesMainView {
                   Text(this.isSubmittingProfile
                     ? (this.store.localeLang === 'en_US' ? 'Loading…' : '加载中…')
                     : (this.store.localeLang === 'en_US' ? 'Submit' : '提交'))
-                    .fontSize(14)
-                    .fontWeight(FontWeight.Bold)
+                    .fontSize(TypeScale.BODY)
+                    .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.onPrimary)
                 }
                 .layoutWeight(2)
                 .height(44)
                 .backgroundColor(this.palette.primary)
-                .borderRadius(18)
+                .borderRadius(Radius.L)
                 .onClick((): void => {
                   this.submitAddProfile();
                 })
@@ -1126,42 +1343,49 @@ export struct ProfilesMainView {
             }
           }
           .width('100%')
+          .constraintSize({ maxWidth: this.useWorkspace() ? WORKSPACE_TOOL_MAX_WIDTH : '100%' })
           .padding(20)
           .backgroundColor(this.palette.card)
-          .borderRadius(28)
+          .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
         }
-        .contentStartOffset(64 + this.titleTopInset)
+        .contentStartOffset(PAGE_DECOR_HEIGHT + this.effectiveTopInset())
         .contentEndOffset(this.bottomInset)
-        .padding({ left: 18, right: 18, bottom: ResponsiveLayout.secondaryBottomPadding(this.bottomInset) })
+        .scrollBar(this.useWorkspace() ? BarState.Auto : BarState.Off)
+        .padding({
+          left: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 18,
+          right: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 18,
+          bottom: ResponsiveLayout.secondaryBottomPadding(this.bottomInset)
+        })
         .layoutWeight(1)
+        .width('100%')
         .align(Alignment.Top)
       } else if (modalName === 'proxiesEditor') {
         Scroll() {
           Column({ space: 12 }) {
             Row({ space: 8 }) {
               Text('编辑节点')
-                .fontSize(18)
+                .fontSize(TypeScale.TITLE)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.palette.onSurface)
                 .layoutWeight(1)
 
               Button('取消')
                 .height(34)
-                .fontSize(12)
+                .fontSize(TypeScale.CAPTION)
                 .fontColor(this.palette.onSurface)
                 .backgroundColor(this.palette.block)
-                .borderRadius(16)
+                .borderRadius(ResponsiveLayout.innerBlockRadius(this.windowWidthVp))
                 .onClick((): void => {
                   this.activeModal = 'none';
                 })
 
               Button('保存')
                 .height(34)
-                .fontSize(12)
-                .fontWeight(FontWeight.Bold)
+                .fontSize(TypeScale.CAPTION)
+                .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.onPrimary)
                 .backgroundColor(this.palette.primary)
-                .borderRadius(16)
+                .borderRadius(Radius.L)
                 .onClick((): void => {
                   this.saveProxiesEditor();
                 })
@@ -1180,23 +1404,23 @@ export struct ProfilesMainView {
             .width('100%')
             .padding(16)
             .backgroundColor(this.palette.card)
-            .borderRadius(22)
+            .borderRadius(Radius.XL)
 
             if (this.editorStatusMsg.length > 0) {
               Text(this.editorStatusMsg)
-                .fontSize(12)
-                .fontColor(this.palette.primary)
+                .fontSize(TypeScale.CAPTION)
+                .fontColor(this.palette.primaryText)
                 .width('100%')
             }
 
             TextInput({ placeholder: '搜索节点名称 / 协议', text: this.editorSearchText })
               .height(38)
               .width('100%')
-              .fontSize(12)
+              .fontSize(TypeScale.CAPTION)
               .fontColor(this.palette.onSurface)
               .placeholderColor(this.palette.onSurfaceVariant)
               .backgroundColor(this.palette.card)
-              .borderRadius(16)
+              .borderRadius(Radius.L)
               .onChange((val: string): void => {
                 this.editorSearchText = val;
               })
@@ -1204,29 +1428,29 @@ export struct ProfilesMainView {
             if (this.filteredPrependNodes().length > 0) {
               Column({ space: 6 }) {
                 Text(`前置节点 (${this.filteredPrependNodes().length})`)
-                  .fontSize(12)
-                  .fontWeight(FontWeight.Bold)
+                  .fontSize(TypeScale.CAPTION)
+                  .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ok)
                 ForEach(
                   this.filteredPrependNodes(),
                   (pNode: ClashProxyEntry, pIdx: number) => {
                     Row({ space: 8 }) {
                       Text('前置')
-                        .fontSize(10)
-                        .fontWeight(FontWeight.Bold)
+                        .fontSize(TypeScale.MICRO)
+                        .fontWeight(FontWeight.Medium)
                         .fontColor(this.palette.onOkContainer)
                         .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                         .backgroundColor(this.palette.okContainer)
-                        .borderRadius(6)
+                        .borderRadius(Radius.XS)
                       Column({ space: 2 }) {
                         Text(pNode.name)
-                          .fontSize(13)
-                          .fontWeight(FontWeight.Bold)
+                          .fontSize(TypeScale.SUB)
+                          .fontWeight(FontWeight.Medium)
                           .fontColor(this.palette.onSurface)
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
                         Text(`${pNode.type} · ${pNode.server}:${pNode.port}`)
-                          .fontSize(11)
+                          .fontSize(TypeScale.CAPTION)
                           .fontColor(this.palette.onSurfaceVariant)
                       }
                       .alignItems(HorizontalAlign.Start)
@@ -1263,7 +1487,7 @@ export struct ProfilesMainView {
                     .width('100%')
                     .padding(12)
                     .backgroundColor(this.palette.okContainer)
-                    .borderRadius(16)
+                    .borderRadius(Radius.L)
                   },
                   (pNode: ClashProxyEntry): string => `pre_${pNode.name}_${this.editorPrependNodes.indexOf(pNode)}`
                 )
@@ -1274,8 +1498,8 @@ export struct ProfilesMainView {
 
             Column({ space: 6 }) {
               Text(`原配置节点 (${this.filteredOriginalNodes().length})`)
-                .fontSize(12)
-                .fontWeight(FontWeight.Bold)
+                .fontSize(TypeScale.CAPTION)
+                .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.onSurfaceVariant)
               ForEach(
                 this.filteredOriginalNodes(),
@@ -1283,8 +1507,8 @@ export struct ProfilesMainView {
                   Row({ space: 8 }) {
                     Column({ space: 2 }) {
                       Text(oNode.name)
-                        .fontSize(13)
-                        .fontWeight(FontWeight.Bold)
+                        .fontSize(TypeScale.SUB)
+                        .fontWeight(FontWeight.Medium)
                         .fontColor(this.editorDeleteNames.includes(oNode.name) ? this.palette.error : this.palette.onSurface)
                         .decoration({
                           type: this.editorDeleteNames.includes(oNode.name) ? TextDecorationType.LineThrough : TextDecorationType.None
@@ -1292,7 +1516,7 @@ export struct ProfilesMainView {
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                       Text(oNode.protocol)
-                        .fontSize(11)
+                        .fontSize(TypeScale.CAPTION)
                         .fontColor(this.palette.onSurfaceVariant)
                     }
                     .alignItems(HorizontalAlign.Start)
@@ -1300,10 +1524,10 @@ export struct ProfilesMainView {
 
                     Button(this.editorDeleteNames.includes(oNode.name) ? '撤销' : '删除')
                       .height(30)
-                      .fontSize(11)
+                      .fontSize(TypeScale.CAPTION)
                       .fontColor(this.editorDeleteNames.includes(oNode.name) ? this.palette.onSurface : this.palette.error)
                       .backgroundColor(this.editorDeleteNames.includes(oNode.name) ? this.palette.block : this.palette.errorContainer)
-                      .borderRadius(10)
+                      .borderRadius(Radius.S)
                       .onClick((): void => {
                         this.toggleDeleteOriginalNode(oNode.name);
                       })
@@ -1311,7 +1535,7 @@ export struct ProfilesMainView {
                   .width('100%')
                   .padding(12)
                   .backgroundColor(this.editorDeleteNames.includes(oNode.name) ? this.palette.errorContainer : this.palette.card)
-                  .borderRadius(16)
+                  .borderRadius(Radius.L)
                 },
                 (oNode: ClashProfileProxyItem): string => `orig_${oNode.name}_${this.editorDeleteNames.includes(oNode.name)}`
               )
@@ -1322,29 +1546,29 @@ export struct ProfilesMainView {
             if (this.filteredAppendNodes().length > 0) {
               Column({ space: 6 }) {
                 Text(`后置节点 (${this.filteredAppendNodes().length})`)
-                  .fontSize(12)
-                  .fontWeight(FontWeight.Bold)
+                  .fontSize(TypeScale.CAPTION)
+                  .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ok)
                 ForEach(
                   this.filteredAppendNodes(),
                   (aNode: ClashProxyEntry, aIdx: number) => {
                     Row({ space: 8 }) {
                       Text('后置')
-                        .fontSize(10)
-                        .fontWeight(FontWeight.Bold)
+                        .fontSize(TypeScale.MICRO)
+                        .fontWeight(FontWeight.Medium)
                         .fontColor(this.palette.onOkContainer)
                         .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                         .backgroundColor(this.palette.okContainer)
-                        .borderRadius(6)
+                        .borderRadius(Radius.XS)
                       Column({ space: 2 }) {
                         Text(aNode.name)
-                          .fontSize(13)
-                          .fontWeight(FontWeight.Bold)
+                          .fontSize(TypeScale.SUB)
+                          .fontWeight(FontWeight.Medium)
                           .fontColor(this.palette.onSurface)
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
                         Text(`${aNode.type} · ${aNode.server}:${aNode.port}`)
-                          .fontSize(11)
+                          .fontSize(TypeScale.CAPTION)
                           .fontColor(this.palette.onSurfaceVariant)
                       }
                       .alignItems(HorizontalAlign.Start)
@@ -1381,7 +1605,7 @@ export struct ProfilesMainView {
                     .width('100%')
                     .padding(12)
                     .backgroundColor(this.palette.okContainer)
-                    .borderRadius(16)
+                    .borderRadius(Radius.L)
                   },
                   (aNode: ClashProxyEntry): string => `app_${aNode.name}_${this.editorAppendNodes.indexOf(aNode)}`
                 )
@@ -1391,11 +1615,18 @@ export struct ProfilesMainView {
             }
           }
           .width('100%')
-          .padding({ left: 18, right: 18, bottom: ResponsiveLayout.secondaryBottomPadding(this.bottomInset) })
+          .constraintSize({ maxWidth: this.useWorkspace() ? WORKSPACE_TOOL_MAX_WIDTH : '100%' })
+          .padding({
+            left: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 18,
+            right: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 18,
+            bottom: ResponsiveLayout.secondaryBottomPadding(this.bottomInset)
+          })
         }
-        .contentStartOffset(64 + this.titleTopInset)
+        .contentStartOffset(PAGE_DECOR_HEIGHT + this.effectiveTopInset())
         .contentEndOffset(this.bottomInset)
+        .scrollBar(this.useWorkspace() ? BarState.Auto : BarState.Off)
         .layoutWeight(1)
+        .width('100%')
         .align(Alignment.Top)
       } else if (modalName === 'yamlEditor') {
         Column({ space: 10 }) {
@@ -1403,15 +1634,15 @@ export struct ProfilesMainView {
             Circle({ width: 8, height: 8 })
               .fill(this.yamlIsValid ? this.palette.ok : this.palette.error)
             Text(this.yamlValidationMsg)
-              .fontSize(12)
+              .fontSize(TypeScale.CAPTION)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.yamlIsValid ? this.palette.onSurfaceVariant : this.palette.error)
               .layoutWeight(1)
 
             Button() {
               Text(this.store.localeLang === 'en_US' ? 'Save' : '保存')
-                .fontSize(12)
-                .fontWeight(FontWeight.Bold)
+                .fontSize(TypeScale.CAPTION)
+                .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.onPrimary)
             }
             .height(32)
@@ -1429,17 +1660,22 @@ export struct ProfilesMainView {
             })
           }
           .width('100%')
-          .padding({ left: 18, right: 18 })
+          .constraintSize({ maxWidth: this.useWorkspace() ? WORKSPACE_TOOL_MAX_WIDTH : '100%' })
+          .padding({
+            left: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 18,
+            right: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 18
+          })
           .alignItems(VerticalAlign.Center)
 
           TextArea({ text: this.yamlDraftText })
             .layoutWeight(1)
-            .width('92%')
-            .fontSize(12)
+            .width(this.useWorkspace() ? '100%' : '92%')
+            .constraintSize({ maxWidth: this.useWorkspace() ? WORKSPACE_TOOL_MAX_WIDTH : '100%' })
+            .fontSize(TypeScale.CAPTION)
             .fontFamily('monospace')
             .fontColor(this.palette.onSurface)
             .backgroundColor(this.palette.card)
-            .borderRadius(22)
+            .borderRadius(Radius.XL)
             .padding(14)
             .onChange((val: string): void => {
               this.yamlDraftText = val;
@@ -1452,36 +1688,40 @@ export struct ProfilesMainView {
         }
         .layoutWeight(1)
         .width('100%')
-        .padding({ bottom: ResponsiveLayout.secondaryBottomPadding(this.bottomInset) })
+        .padding({
+          left: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 0,
+          right: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 0,
+          bottom: ResponsiveLayout.secondaryBottomPadding(this.bottomInset)
+        })
       } else if (modalName === 'overrides') {
         Scroll() {
           Column({ space: 14 }) {
             Column({ space: 10 }) {
               Text(this.store.localeLang === 'en_US' ? 'Quick Actions' : '快捷操作')
-                .fontSize(15)
+                .fontSize(TypeScale.HEADLINE)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.palette.onSurface)
 
               Flex({ wrap: FlexWrap.Wrap }) {
                 Text('屏蔽 QUIC')
-                  .fontSize(12)
+                  .fontSize(TypeScale.CAPTION)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.primary)
+                  .fontColor(this.palette.primaryText)
                   .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                   .backgroundColor(this.palette.primarySoft)
-                  .borderRadius(12)
+                  .borderRadius(Radius.M)
                   .margin({ right: 8, bottom: 8 })
                   .onClick((): void => {
                     this.addPresetRule('AND', '((NETWORK,UDP),(DST-PORT,443))', 'REJECT');
                   })
 
                 Text('屏蔽 STUN')
-                  .fontSize(12)
+                  .fontSize(TypeScale.CAPTION)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.primary)
+                  .fontColor(this.palette.primaryText)
                   .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                   .backgroundColor(this.palette.primarySoft)
-                  .borderRadius(12)
+                  .borderRadius(Radius.M)
                   .margin({ right: 8, bottom: 8 })
                   .onClick((): void => {
                     this.store.blockStun = true;
@@ -1489,24 +1729,24 @@ export struct ProfilesMainView {
                   })
 
                 Text('Apple 与 Microsoft 直连')
-                  .fontSize(12)
+                  .fontSize(TypeScale.CAPTION)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.primary)
+                  .fontColor(this.palette.primaryText)
                   .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                   .backgroundColor(this.palette.primarySoft)
-                  .borderRadius(12)
+                  .borderRadius(Radius.M)
                   .margin({ right: 8, bottom: 8 })
                   .onClick((): void => {
                     this.addPresetRule('GEOSITE', 'apple,microsoft', 'DIRECT');
                   })
 
                 Text('局域网直连')
-                  .fontSize(12)
+                  .fontSize(TypeScale.CAPTION)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.primary)
+                  .fontColor(this.palette.primaryText)
                   .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                   .backgroundColor(this.palette.primarySoft)
-                  .borderRadius(12)
+                  .borderRadius(Radius.M)
                   .margin({ right: 8, bottom: 8 })
                   .onClick((): void => {
                     this.addPresetRule('GEOIP', 'PRIVATE', 'DIRECT');
@@ -1515,14 +1755,14 @@ export struct ProfilesMainView {
               .width('100%')
             }
             .width('100%')
-            .padding(18)
+            .padding(ResponsiveLayout.cardPadding(this.windowWidthVp))
             .backgroundColor(this.palette.card)
-            .borderRadius(26)
+            .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
             .alignItems(HorizontalAlign.Start)
 
             Column({ space: 10 }) {
               Text(this.store.localeLang === 'en_US' ? 'Add Rule' : '添加规则')
-                .fontSize(15)
+                .fontSize(TypeScale.HEADLINE)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.palette.onSurface)
 
@@ -1531,12 +1771,12 @@ export struct ProfilesMainView {
                   ['DOMAIN-SUFFIX', 'DOMAIN-KEYWORD', 'IP-CIDR', 'GEOIP'],
                   (rt: string) => {
                     Text(rt)
-                      .fontSize(11)
-                      .fontWeight(FontWeight.Bold)
+                      .fontSize(TypeScale.CAPTION)
+                      .fontWeight(FontWeight.Medium)
                       .fontColor(this.newRuleType === rt ? this.palette.onPrimary : this.palette.onSurface)
                       .padding({ left: 8, right: 8, top: 6, bottom: 6 })
                       .backgroundColor(this.newRuleType === rt ? this.palette.primary : this.palette.block)
-                      .borderRadius(10)
+                      .borderRadius(Radius.S)
                       .onClick((): void => {
                         this.newRuleType = rt;
                       })
@@ -1553,25 +1793,25 @@ export struct ProfilesMainView {
                 })
                   .layoutWeight(1)
                   .height(40)
-                  .fontSize(13)
+                  .fontSize(TypeScale.SUB)
                   .fontColor(this.palette.onSurface)
                   .placeholderColor(this.palette.onSurfaceVariant)
                   .backgroundColor(this.palette.block)
-                  .borderRadius(12)
+                  .borderRadius(Radius.M)
                   .onChange((val: string): void => {
                     this.newRulePayload = val;
                   })
 
                 Button() {
                   Text(this.store.localeLang === 'en_US' ? 'Add' : '添加')
-                    .fontSize(13)
-                    .fontWeight(FontWeight.Bold)
+                    .fontSize(TypeScale.SUB)
+                    .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.onPrimary)
                 }
                 .height(40)
                 .padding({ left: 16, right: 16 })
                 .backgroundColor(this.palette.primary)
-                .borderRadius(12)
+                .borderRadius(Radius.M)
                 .onClick((): void => {
                   if (this.newRulePayload.trim().length > 0) {
                     this.addPresetRule(this.newRuleType, this.newRulePayload.trim(), this.newRuleTarget);
@@ -1582,14 +1822,14 @@ export struct ProfilesMainView {
               .width('100%')
             }
             .width('100%')
-            .padding(18)
+            .padding(ResponsiveLayout.cardPadding(this.windowWidthVp))
             .backgroundColor(this.palette.card)
-            .borderRadius(26)
+            .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
             .alignItems(HorizontalAlign.Start)
 
             if (this.store.overrideRules.length === 0) {
               Text('暂无附加规则')
-                .fontSize(13)
+                .fontSize(TypeScale.SUB)
                 .fontColor(this.palette.onSurfaceVariant)
                 .padding({ top: 16 })
             } else {
@@ -1598,23 +1838,23 @@ export struct ProfilesMainView {
                   this.store.overrideRules,
                   (rItem: OverrideRuleItem) => {
                     Row({ space: 10 }) {
-                      Column({ space: 3 }) {
+                      Column({ space: 4 }) {
                         Row({ space: 6 }) {
                           Text(rItem.ruleType)
-                            .fontSize(11)
-                            .fontWeight(FontWeight.Bold)
-                            .fontColor(this.palette.primary)
+                            .fontSize(TypeScale.CAPTION)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(this.palette.primaryText)
                             .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                             .backgroundColor(this.palette.primarySoft)
-                            .borderRadius(6)
+                            .borderRadius(Radius.XS)
 
                           Text(rItem.payload)
-                            .fontSize(14)
-                            .fontWeight(FontWeight.Bold)
+                            .fontSize(TypeScale.BODY)
+                            .fontWeight(FontWeight.Medium)
                             .fontColor(this.palette.onSurface)
                         }
                         Text(`→ ${rItem.targetGroup}`)
-                          .fontSize(12)
+                          .fontSize(TypeScale.CAPTION)
                           .fontColor(this.palette.onSurfaceVariant)
                       }
                       .alignItems(HorizontalAlign.Start)
@@ -1630,7 +1870,7 @@ export struct ProfilesMainView {
                     .width('100%')
                     .padding({ left: 16, right: 16, top: 12, bottom: 12 })
                     .backgroundColor(this.palette.card)
-                    .borderRadius(20)
+                    .borderRadius(Radius.XL)
                     .alignItems(VerticalAlign.Center)
                   },
                   (rItem: OverrideRuleItem): string => `${rItem.id}_${rItem.enabled}`
@@ -1639,11 +1879,19 @@ export struct ProfilesMainView {
               .width('100%')
             }
           }
-          .padding({ left: 18, right: 18, bottom: ResponsiveLayout.secondaryBottomPadding(this.bottomInset) })
+          .width('100%')
+          .constraintSize({ maxWidth: this.useWorkspace() ? WORKSPACE_TOOL_MAX_WIDTH : '100%' })
+          .padding({
+            left: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 18,
+            right: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 18,
+            bottom: ResponsiveLayout.secondaryBottomPadding(this.bottomInset)
+          })
         }
-        .contentStartOffset(64 + this.titleTopInset)
+        .contentStartOffset(PAGE_DECOR_HEIGHT + this.effectiveTopInset())
         .contentEndOffset(this.bottomInset)
+        .scrollBar(this.useWorkspace() ? BarState.Auto : BarState.Off)
         .layoutWeight(1)
+        .width('100%')
         .align(Alignment.Top)
       }
     }
@@ -1663,18 +1911,18 @@ export struct ProfilesMainView {
           }
           .width(76)
           .height(76)
-          .borderRadius(28)
+          .borderRadius(Radius.SHEET)
           .backgroundColor(this.palette.card)
 
           Text(this.store.localeLang === 'en_US' ? 'No Profiles' : '暂无配置')
-            .fontSize(18)
+            .fontSize(TypeScale.TITLE)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.palette.onSurface)
 
           Text(this.store.localeLang === 'en_US'
             ? 'Add a profile to get started'
             : '添加一个配置文件后即可开始使用')
-            .fontSize(13)
+            .fontSize(TypeScale.SUB)
             .fontColor(this.palette.onSurfaceVariant)
 
           Button() {
@@ -1683,8 +1931,8 @@ export struct ProfilesMainView {
                 .fontSize(15)
                 .fontColor([this.palette.onPrimary])
               Text(this.store.localeLang === 'en_US' ? 'Add Profile' : '添加配置')
-                .fontSize(14)
-                .fontWeight(FontWeight.Bold)
+                .fontSize(TypeScale.BODY)
+                .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.onPrimary)
             }
           }
@@ -1705,12 +1953,12 @@ export struct ProfilesMainView {
 
           Row({ space: 10 }) {
             Button() {
-              Row({ space: 5 }) {
+              Row({ space: 4 }) {
                 SymbolGlyph($r('sys.symbol.line_viewfinder'))
                   .fontSize(14)
                   .fontColor([this.palette.onSurface])
                 Text(this.store.localeLang === 'en_US' ? 'Scan QR' : '扫码导入')
-                  .fontSize(13)
+                  .fontSize(TypeScale.SUB)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.onSurface)
               }
@@ -1724,12 +1972,12 @@ export struct ProfilesMainView {
             })
 
             Button() {
-              Row({ space: 5 }) {
+              Row({ space: 4 }) {
                 SymbolGlyph($r('sys.symbol.folder'))
                   .fontSize(14)
                   .fontColor([this.palette.onSurface])
                 Text(this.store.localeLang === 'en_US' ? 'Local File' : '本地文件')
-                  .fontSize(13)
+                  .fontSize(TypeScale.SUB)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.onSurface)
               }
@@ -1751,8 +1999,52 @@ export struct ProfilesMainView {
         .padding({ bottom: 80 })
       } else {
         Scroll() {
-          Column() {
-            if (this.windowWidthVp >= 720) {
+          Column({ space: 16 }) {
+            if (this.getProfilesReactive().length === 0 && this.profileSearchKeyword.trim().length > 0) {
+              Column({ space: 10 }) {
+                Text(this.store.localeLang === 'en_US' ? 'No matching profiles' : '没有匹配的配置')
+                  .fontSize(TypeScale.BODY)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.onSurface)
+                Text(this.store.localeLang === 'en_US' ? 'Try another keyword' : '换个关键词试试')
+                  .fontSize(TypeScale.CAPTION)
+                  .fontColor(this.palette.onSurfaceVariant)
+              }
+              .width('100%')
+              .padding(32)
+              .backgroundColor(this.palette.card)
+              .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
+            } else if (this.useWorkspace()) {
+              Grid() {
+                ForEach(
+                  this.getProfilesReactive(),
+                  (prof: ProfileSubscriptionModel) => {
+                    GridItem() {
+                      this.profileCardItem(prof)
+                    }
+                  },
+                  (prof: ProfileSubscriptionModel): string => `${prof.id}_${this.isCurrentProfileReactive(prof.id)}_${prof.lastUpdatedText}_${prof.isUpdating}_${prof.proxiesCount}_${prof.groupsCount}_${prof.updateChannel ?? 'auto'}_${prof.autoUpdate}_${prof.autoUpdateIntervalMinutes}_${this.expandedPolicyProfileId === prof.id}`
+                )
+              }
+              .columnsTemplate(WorkspaceLayout.profileColumnsTemplate(this.bodyWidth()))
+              .columnsGap(16)
+              .rowsGap(16)
+              .width('100%')
+
+              Row({ space: 8 }) {
+                SymbolGlyph($r('sys.symbol.folder'))
+                  .fontSize(14)
+                  .fontColor([this.palette.onSurfaceVariant])
+                Text(this.store.localeLang === 'en_US'
+                  ? 'Tip: drag and drop a .yaml / .yml profile directly onto this window to import.'
+                  : '提示：支持直接将 .yaml / .yml 配置文件拖入当前窗口快速导入')
+                  .fontSize(TypeScale.CAPTION)
+                  .fontColor(this.palette.onSurfaceVariant)
+              }
+              .width('100%')
+              .justifyContent(FlexAlign.Center)
+              .padding({ top: 6, bottom: 8 })
+            } else if (this.windowWidthVp >= 720) {
               Grid() {
                 ForEach(
                   this.getProfilesReactive(),
@@ -1782,15 +2074,27 @@ export struct ProfilesMainView {
             }
           }
           .width('100%')
-          .constraintSize({ maxWidth: ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
+          .constraintSize({
+            maxWidth: this.useWorkspace()
+              ? WORKSPACE_MAX_WIDTH
+              : ResponsiveLayout.contentMaxWidth(this.windowWidthVp)
+          })
           .padding({
-            left: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-            right: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-            bottom: ResponsiveLayout.bottomContentPadding(this.windowWidthVp, this.bottomInset)
+            left: this.useWorkspace()
+              ? WorkspaceLayout.padding(this.windowWidthVp)
+              : ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+            right: this.useWorkspace()
+              ? WorkspaceLayout.padding(this.windowWidthVp)
+              : ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+            top: this.useWorkspace() ? 8 : 0,
+            bottom: this.railWidth() > 0
+              ? 32 + this.bottomInset
+              : ResponsiveLayout.bottomContentPadding(this.windowWidthVp, this.bottomInset)
           })
         }
-        .contentStartOffset(64 + this.titleTopInset)
+        .contentStartOffset(this.workspaceHeaderHeight() + this.effectiveTopInset())
         .contentEndOffset(this.bottomInset)
+        .scrollBar(this.useWorkspace() ? BarState.Auto : BarState.Off)
         .layoutWeight(1)
         .width('100%')
         .align(Alignment.Top)
@@ -1804,7 +2108,7 @@ export struct ProfilesMainView {
   profilesNavDestination(name: string) {
     ImmersiveNavDestination({
       palette: this.palette,
-      immersiveEnabled: this.store.liquidGlass,
+      immersiveEnabled: this.liquidGlassEnabled,
       scrollUnderTitle: name !== 'yamlEditor',
       revisionTick: this.revisionTick,
       header: (): void => { this.modalHeader(name); },
@@ -1885,8 +2189,9 @@ export struct ProfilesMainView {
     Column() {
       ImmersiveTitlePage({
         palette: this.palette,
-        immersiveEnabled: this.store.liquidGlass,
+        immersiveEnabled: this.liquidGlassEnabled,
         scrollUnderTitle: true,
+        headerHeight: this.workspaceHeaderHeight(),
         revisionTick: this.revisionTick,
         navPathStack: this.profilesNavStack,
         header: (): void => { this.mainHeader(); },

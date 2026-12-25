@@ -1,5 +1,6 @@
 // AppStateStore.ets — Application state and runtime persistence.
 
+import { connection } from '@kit.NetworkKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { VERSION_NAME } from 'BuildProfile';
 import {
@@ -44,6 +45,10 @@ import { ParsedYamlSummary, YamlProfileParser } from '../core/YamlProfileParser'
 import { ClashProxyEntry, ClashSeqEditResult, ClashUriBatchResult, ClashUriParser } from '../core/ClashUriParser';
 import { LexiChainBuildResult, ProxyChainConfig } from '../core/ProxyChainConfig';
 import {
+  LexiSpecialScenarioActivationResult,
+  LexiSpecialScenarioState
+} from '../core/BackgroundKeepAlive';
+import {
   LexiControllerTraffic,
   LexiDnsQueryResponse,
   LexiVpnRuntimeStatus,
@@ -55,10 +60,16 @@ import { AppAccessControl, LexiAppAccessMode, LexiAppAccessPolicy } from '../cor
 import { AppAccessPresets, LexiAppPresetItem } from '../core/AppAccessPresets';
 import { BackupSyncService, LexiBackupDecodeResult, LexiWebdavConfig } from '../core/BackupSyncService';
 import { GeoDataAssets, LexiGeoAssetInfo } from '../core/GeoDataAssets';
+import {
+  IpPurityService,
+  LexiIpPurityChannel,
+  LexiIpPurityReport
+} from '../core/IpPurityService';
 import { LexiRuleEntry, LexiRuleMatchResult, RuleMatcher } from '../core/RuleMatcher';
 import { LexiDiagnosticSummary, RuntimeDiagnostics } from '../core/RuntimeDiagnostics';
 import { LexiTunSettings, LexiTunStack, TunConfig } from '../core/TunConfig';
 import { LexiWidgetSnapshot, WidgetStateBridge } from '../core/WidgetStateBridge';
+import { FlClashColorPalette, ThemeManager } from '../common/ThemeManager';
 
 export interface LexiQuickRuleResult {
   ok: boolean;
@@ -105,6 +116,9 @@ interface LexiPersistedState {
   webdavRemoteDir?: string;
   webdavUseProxy?: boolean;
   autoRun: boolean;
+  unifiedDelay?: boolean;
+  tcpConcurrent?: boolean;
+  autoCloseConnections?: boolean;
   chainWarningAcknowledged?: boolean;
 }
 
@@ -124,6 +138,7 @@ interface LexiRuntimeConfiguration {
 export type StateChangeListener = () => void;
 
 export class AppStateStore {
+  static readonly DEFAULT_TEST_URL: string = 'https://www.gstatic.com/generate_204';
   private static instance: AppStateStore | null = null;
   private listeners: StateChangeListener[] = [];
   private liveStatsListeners: StateChangeListener[] = [];
@@ -171,7 +186,7 @@ export class AppStateStore {
   redirPort: number = 7892;
   tproxyPort: number = 7893;
   ipv6Enabled: boolean = false;
-  tcpConcurrent: boolean = false;
+  tcpConcurrent: boolean = true;
   unifiedDelay: boolean = true;
   appendSystemDns: boolean = false;
   blockStun: boolean = true;
@@ -201,9 +216,9 @@ export class AppStateStore {
   developerMode: boolean = false;
   disclaimerAccepted: boolean = true;
 
-  // Theme & UI preferences (mobile default)
+  // Theme & UI preferences (follow system by default)
   localeLang: string = 'zh_CN';
-  themeMode: ThemeModeKind = 'dark';
+  themeMode: ThemeModeKind = 'auto';
   seedColorId: string = 'amber';
   colorStyle: ColorStyleKind = 'vivid';
   pureBlack: boolean = false;
@@ -394,6 +409,9 @@ export class AppStateStore {
     const prof: ProfileSubscriptionModel | null = this.getCurrentProfile();
     const profLabel: string = prof !== null ? prof.label : (isEn ? 'No profile' : '未添加配置');
     const trafficText: string = WidgetStateBridge.formatCompactBytes(this.totalUploadBytes + this.totalDownloadBytes);
+    const wp: FlClashColorPalette = ThemeManager.resolvePalette('light', this.seedColorId, this.colorStyle, false);
+    const accentHex: string = this.colorStyle === 'monochrome' ? '' : wp.primary;
+    const onAccentHex: string = this.colorStyle === 'monochrome' ? '' : wp.onPrimary;
     const snapshot: LexiWidgetSnapshot = {
       running: this.isRunning,
       transitioning: this.isVpnTransitioning,
@@ -404,10 +422,12 @@ export class AppStateStore {
       profileName: profLabel,
       trafficText: trafficText,
       localeLang: this.localeLang,
+      accentHex: accentHex,
+      onAccentHex: onAccentHex,
       updatedAt: Date.now()
     };
     const coreSignature: string =
-      `${snapshot.running}|${snapshot.transitioning}|${snapshot.mode}|${snapshot.nodeName}|${snapshot.profileName}|${snapshot.localeLang}`;
+      `${snapshot.running}|${snapshot.transitioning}|${snapshot.mode}|${snapshot.nodeName}|${snapshot.profileName}|${snapshot.localeLang}|${snapshot.accentHex}`;
     const now: number = Date.now();
     const shouldPush: boolean = forcePush ||
       coreSignature !== this.lastWidgetSignature ||
@@ -447,6 +467,7 @@ export class AppStateStore {
     this.vpnManager.enableBackgroundWatchdog();
     const raw: string = this.repository.initialize(filesDir, VpnRuntimeManager.BUNDLE_NAME);
     if (raw.length === 0) {
+      this.seedDefaultSampleProfile();
       this.adoptWidgetPendingMode();
       this.syncWidgetSnapshot(true);
       this.refreshIntranetIpAsync();
@@ -500,8 +521,13 @@ export class AppStateStore {
         this.dnsEnhancedMode = settings.enhancedMode;
         this.dnsNameserver = settings.nameservers.join(', ');
         this.dnsFallback = settings.fallback.join(', ');
+        if (typeof settings.unifiedDelay === 'boolean') { this.unifiedDelay = settings.unifiedDelay; }
+        if (typeof settings.tcpConcurrent === 'boolean') { this.tcpConcurrent = settings.tcpConcurrent; }
       }
       this.autoRun = saved.autoRun ?? false;
+      if (typeof saved.unifiedDelay === 'boolean') { this.unifiedDelay = saved.unifiedDelay; }
+      if (typeof saved.tcpConcurrent === 'boolean') { this.tcpConcurrent = saved.tcpConcurrent; }
+      if (typeof saved.autoCloseConnections === 'boolean') { this.autoCloseConnections = saved.autoCloseConnections; }
       this.chainWarningAcknowledged = saved.chainWarningAcknowledged ?? false;
       let repairedSavedProfiles: boolean = false;
       for (let i: number = 0; i < this.profiles.length; i++) {
@@ -566,7 +592,11 @@ export class AppStateStore {
       webdavUser: this.webdavUser,
       webdavRemoteDir: this.webdavRemoteDir,
       webdavUseProxy: this.webdavUseProxy,
-      autoRun: this.autoRun, chainWarningAcknowledged: this.chainWarningAcknowledged
+      autoRun: this.autoRun,
+      unifiedDelay: this.unifiedDelay,
+      tcpConcurrent: this.tcpConcurrent,
+      autoCloseConnections: this.autoCloseConnections,
+      chainWarningAcknowledged: this.chainWarningAcknowledged
     };
     this.repository.save(JSON.stringify(state));
     if (this.repository.errorMessage.length > 0) { this.lastOperationError = this.repository.errorMessage; }
@@ -601,6 +631,9 @@ export class AppStateStore {
       overrideRules: this.overrideRules,
       favoriteNodeNames: this.favoriteNodeNames,
       autoRun: this.autoRun,
+      unifiedDelay: this.unifiedDelay,
+      tcpConcurrent: this.tcpConcurrent,
+      autoCloseConnections: this.autoCloseConnections,
       chainWarningAcknowledged: this.chainWarningAcknowledged
     };
     return JSON.stringify(snapshot);
@@ -725,8 +758,13 @@ export class AppStateStore {
       this.dnsEnhancedMode = settings.enhancedMode;
       this.dnsNameserver = settings.nameservers.join(', ');
       this.dnsFallback = settings.fallback.join(', ');
+      if (typeof settings.unifiedDelay === 'boolean') { this.unifiedDelay = settings.unifiedDelay; }
+      if (typeof settings.tcpConcurrent === 'boolean') { this.tcpConcurrent = settings.tcpConcurrent; }
     }
     this.autoRun = parsed.autoRun === true;
+    if (typeof parsed.unifiedDelay === 'boolean') { this.unifiedDelay = parsed.unifiedDelay; }
+    if (typeof parsed.tcpConcurrent === 'boolean') { this.tcpConcurrent = parsed.tcpConcurrent; }
+    if (typeof parsed.autoCloseConnections === 'boolean') { this.autoCloseConnections = parsed.autoCloseConnections; }
     this.chainWarningAcknowledged = parsed.chainWarningAcknowledged === true;
 
     const activeProf: ProfileSubscriptionModel | null = this.getCurrentProfile();
@@ -741,6 +779,7 @@ export class AppStateStore {
       }
     } else {
       this.currentProfileId = '';
+      this.liveRules = [];
       this.proxyNodes = [];
       this.proxyGroups = [];
       this.currentGroupId = '';
@@ -874,8 +913,40 @@ export class AppStateStore {
       blockStun: this.blockStun, sniffer: this.snifferEnabled, forceDnsMapping: this.forceDnsMapping,
       parsePureIp: this.parsePureIp, enhancedMode: this.dnsEnhancedMode,
       nameservers: RuntimeConfig.servers(this.dnsNameserver), fallback: RuntimeConfig.servers(this.dnsFallback), rules: rules,
-      selections: {}
+      selections: {},
+      unifiedDelay: this.unifiedDelay,
+      tcpConcurrent: this.tcpConcurrent
     };
+  }
+
+  setTestUrl(rawUrl: string): boolean {
+    const trimmed: string = rawUrl.trim();
+    if (!/^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(trimmed)) {
+      return false;
+    }
+    if (this.testUrl !== trimmed) {
+      this.testUrl = trimmed;
+      this.notify();
+    }
+    return true;
+  }
+
+  resetTestUrl(): string {
+    if (this.testUrl !== AppStateStore.DEFAULT_TEST_URL) {
+      this.testUrl = AppStateStore.DEFAULT_TEST_URL;
+      this.notify();
+    }
+    return this.testUrl;
+  }
+
+  private resolveGroupTestUrl(grp: ProxyGroupItem): string {
+    const custom: string = this.testUrl.trim();
+    if (custom.length > 0 && custom !== AppStateStore.DEFAULT_TEST_URL) {
+      return custom;
+    }
+    return grp.testUrl && grp.testUrl.trim().length > 0
+      ? grp.testUrl.trim()
+      : (custom.length > 0 ? custom : AppStateStore.DEFAULT_TEST_URL);
   }
 
   applyNetworkSettings(): void {
@@ -1069,7 +1140,7 @@ export class AppStateStore {
     this.vpnEnabled = true;
     this.coreStatus = 'connected';
     this.core.setVpnTunnelActive(true);
-    this.core.setRuntimeProxyPort(this.mixedPort);
+    await this.syncLiveRuntimeProxyPortAsync();
     const startedAt: number = this.vpnManager.getSessionStartedAt();
     this.runTimeSeconds = startedAt > 0 ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : 0;
     this.lastTrafficSampleAt = 0;
@@ -1163,16 +1234,17 @@ export class AppStateStore {
           hidden: false
         });
       }
+      const headerSummary: ParsedYamlSummary = YamlProfileParser.parseYaml(rawContent);
       return {
         valid: nodes.length > 0 || groups.length > 0,
         errorMessage: '',
-        mixedPort: 7890,
-        allowLan: false,
+        mixedPort: headerSummary.mixedPort > 0 ? headerSummary.mixedPort : this.mixedPort,
+        allowLan: headerSummary.allowLan,
         mode: this.outboundMode,
-        ipv6: false,
+        ipv6: headerSummary.ipv6,
         proxiesCount: nodes.length,
         groupsCount: groups.length,
-        rulesCount: 1,
+        rulesCount: Math.max(1, headerSummary.rulesCount),
         parsedNodes: nodes,
         parsedGroups: groups
       };
@@ -1576,7 +1648,7 @@ export class AppStateStore {
         this.managedRuntime = true;
         this.coreStatus = 'connected';
         this.core.setVpnTunnelActive(true);
-        this.core.setRuntimeProxyPort(this.mixedPort);
+        await this.syncLiveRuntimeProxyPortAsync();
         const startedAt: number = this.vpnManager.getSessionStartedAt();
         this.runTimeSeconds = startedAt > 0 ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : 0;
         this.lastTrafficSampleAt = 0;
@@ -1693,7 +1765,14 @@ export class AppStateStore {
       const profile: ProfileSubscriptionModel | null = this.getCurrentProfile();
       if (profile === null) { throw new Error('当前配置不存在'); }
       const yaml: string = this.buildVpnRuntimeYaml(profile.yamlContent);
-      await this.vpnManager.reloadRuntimeConfig(yaml, this.buildSelectedMap(yaml, profile.id), mode);
+      await this.vpnManager.reloadRuntimeConfig(
+        yaml,
+        this.buildSelectedMap(yaml, profile.id),
+        mode,
+        '',
+        '',
+        this.autoCloseConnections
+      );
       if (mode === 'global') {
         const globalTarget: string = this.resolvePreferredGlobalTarget();
         if (globalTarget.length > 0) {
@@ -1701,12 +1780,14 @@ export class AppStateStore {
           this.rememberProxySelection('GLOBAL', globalTarget);
         }
       }
-      try {
-        await this.vpnManager.closeAllConnections();
-      } catch (_closeErr) {
-        // ignore benign close errors
+      if (this.autoCloseConnections) {
+        try {
+          await this.vpnManager.closeAllConnections();
+        } catch (_closeErr) {
+          // ignore benign close errors
+        }
+        this.liveConnections = [];
       }
-      this.liveConnections = [];
       this.notify();
       this.refreshOutboundAndServices();
     } catch (err) {
@@ -1760,6 +1841,9 @@ export class AppStateStore {
     this.outboundProbeFailed = false;
     this.notify();
 
+    if (this.isRunning && this.hasManagedRuntime()) {
+      await this.syncLiveRuntimeProxyPortAsync();
+    }
     const info: OutboundIpModel | null = this.isRunning ? await this.core.probeOutboundIpInfo() : null;
     if (seq !== this.outboundProbeSeq) {
       return;
@@ -1802,6 +1886,105 @@ export class AppStateStore {
     }
   }
 
+  getActiveExitNodeLabel(): string {
+    if (this.chainConnected && this.connectedChainNames.length > 0) {
+      return this.connectedChainNames.join(' → ');
+    }
+    const activeNode: ProxyNodeItem | null = this.getActiveSelectedProxyNode();
+    return activeNode !== null ? activeNode.name : '';
+  }
+
+  getKeepAliveStatus(): string {
+    return this.vpnManager.getKeepAliveStatus();
+  }
+
+  inspectSpecialScenarioKeepAliveAsync(): Promise<LexiSpecialScenarioState> {
+    return this.vpnManager.inspectSpecialScenarioKeepAliveAsync();
+  }
+
+  async activateSpecialScenarioKeepAliveAsync(): Promise<LexiSpecialScenarioActivationResult> {
+    const res: LexiSpecialScenarioActivationResult =
+      await this.vpnManager.activateSpecialScenarioKeepAliveAsync(this.isRunning && this.hasManagedRuntime());
+    this.appendLog(
+      res.ok ? 'info' : 'warning',
+      'VPN',
+      'KeepAlive',
+      this.localeLang === 'en_US' ? res.messageEn : res.messageZh
+    );
+    this.notify(false);
+    return res;
+  }
+
+  openKeepAliveSystemSettingsAsync(): Promise<boolean> {
+    return this.vpnManager.openKeepAliveSystemSettingsAsync();
+  }
+
+  isSelfCoveredByVpn(): boolean {
+    if (!this.isRunning || !this.hasManagedRuntime()) {
+      return false;
+    }
+    const applied: LexiAppAccessPolicy = this.vpnManager.getRuntimeStatus().accessControl ?? this.getAppAccessPolicy();
+    if (!applied.enabled) {
+      return true;
+    }
+    const selfBundle: string = 'com.lovexjy.lexiclash';
+    if (applied.mode === 'whitelist') {
+      return applied.bundleNames.includes(selfBundle);
+    }
+    return !applied.bundleNames.includes(selfBundle);
+  }
+
+  private async syncLiveRuntimeProxyPortAsync(): Promise<number> {
+    if (!this.isRunning || !this.hasManagedRuntime()) {
+      this.core.setSystemTunFallbackAllowed(false);
+      return this.mixedPort;
+    }
+    this.core.setSystemTunFallbackAllowed(this.isSelfCoveredByVpn());
+    const livePort: number = await this.vpnManager.getLiveProxyPort();
+    if (livePort >= 1024 && livePort <= 65535) {
+      this.mixedPort = livePort;
+    }
+    this.core.setRuntimeProxyPort(this.mixedPort);
+    return this.mixedPort;
+  }
+
+  async runIpPurityCheckAsync(
+    channel: LexiIpPurityChannel = 'auto',
+    customIp: string = ''
+  ): Promise<LexiIpPurityReport> {
+    const activePort: number = (this.isRunning && this.hasManagedRuntime())
+      ? await this.syncLiveRuntimeProxyPortAsync()
+      : this.mixedPort;
+    const report: LexiIpPurityReport = await IpPurityService.getInstance().runFullCheckAsync({
+      channel: channel,
+      customIp: customIp,
+      isVpnRunning: this.isRunning,
+      mixedPort: activePort,
+      activeNodeName: this.getActiveExitNodeLabel(),
+      canFallbackToSystemTun: this.isSelfCoveredByVpn()
+    });
+    if (report.phase === 'completed' && report.usedProxy && this.isRunning && report.targetIp.length > 0) {
+      const mappedQuality: 'good' | 'normal' | 'risky' =
+        (report.purityGrade === 'excellent' || report.purityGrade === 'clean')
+          ? 'good'
+          : (report.purityGrade === 'high_risk' ? 'risky' : 'normal');
+      this.outboundIpInfo = {
+        ip: report.targetIp,
+        countryCode: report.countryCode || this.outboundIpInfo.countryCode,
+        countryName: report.countryName || this.outboundIpInfo.countryName,
+        ipType: report.lineType || this.outboundIpInfo.ipType,
+        qualityLevel: mappedQuality,
+        qualityScore: report.purityScore,
+        organization: report.organization || report.isp || this.outboundIpInfo.organization,
+        asn: report.asn || this.outboundIpInfo.asn,
+        timezone: report.timezone || this.outboundIpInfo.timezone
+      };
+      this.outboundProbeFailed = false;
+      this.notify(false);
+    }
+    return report;
+  }
+
   async recheckAllServices(): Promise<void> {
     const requested: string[] = [];
     for (let i: number = 0; i < this.serviceProbes.length; i++) {
@@ -1809,6 +1992,9 @@ export class AppStateStore {
       if (item.enabled) { item.status = 'checking'; requested.push(item.id.substring(4)); }
     }
     this.notify(false);
+    if (this.isRunning && this.hasManagedRuntime()) {
+      await this.syncLiveRuntimeProxyPortAsync();
+    }
     const results: LexiServiceCheckResult[] = this.isRunning
       ? await this.core.probeServiceAvailability(requested) : [];
     for (let i: number = 0; i < this.serviceProbes.length; i++) {
@@ -2058,7 +2244,7 @@ export class AppStateStore {
     this.notify();
   }
 
-  private async restartVpnAfterConfigChangeAsync(): Promise<void> {
+  private async restartVpnAfterConfigChangeAsync(closeConnections: boolean = true): Promise<void> {
     if (!this.isRunning || !this.hasManagedRuntime()) {
       return;
     }
@@ -2075,8 +2261,17 @@ export class AppStateStore {
       const selectedMap: Record<string, string> = this.buildSelectedMap(yamlToRun, profile.id);
       try {
         if (await this.vpnManager.isSessionHealthy()) {
-          await this.vpnManager.reloadRuntimeConfig(yamlToRun, selectedMap, this.outboundMode);
-          this.liveConnections = [];
+          await this.vpnManager.reloadRuntimeConfig(
+            yamlToRun,
+            selectedMap,
+            this.outboundMode,
+            '',
+            '',
+            closeConnections
+          );
+          if (closeConnections) {
+            this.liveConnections = [];
+          }
           this.refreshOutboundIp();
           return;
         }
@@ -2452,13 +2647,15 @@ export class AppStateStore {
           this.rememberProxySelection('GLOBAL', resolvedLeaf);
         }
       }
-      try {
-        await this.vpnManager.closeAllConnections();
-      } catch (_closeErr) {
-        // ignore benign close errors
+      if (this.autoCloseConnections) {
+        try {
+          await this.vpnManager.closeAllConnections();
+        } catch (_closeErr) {
+          // ignore benign close errors
+        }
+        this.liveConnections = [];
       }
-      this.liveConnections = [];
-      await this.restartVpnAfterConfigChangeAsync();
+      await this.restartVpnAfterConfigChangeAsync(this.autoCloseConnections);
       this.refreshOutboundAndServices();
     } catch (err) {
       this.lastOperationError = err instanceof Error ? err.message : String(err);
@@ -2553,11 +2750,12 @@ export class AppStateStore {
       return;
     }
     grp.isTestingGroup = true;
+    const profileId: string = this.currentProfileId;
     const targets: string[] = [];
     for (let i = 0; i < grp.nodeNames.length; i++) {
       const memberName: string = grp.nodeNames[i];
       const node: ProxyNodeItem = this.storeNodeOrEnsure(memberName);
-      node.isTesting = true;
+      node.isTesting = memberName !== 'REJECT';
       if (memberName !== 'REJECT' && !targets.includes(memberName)) {
         targets.push(memberName);
       }
@@ -2592,10 +2790,10 @@ export class AppStateStore {
       const workerCount: number = Math.min(16, targets.length);
       for (let w: number = 0; w < workerCount; w++) {
         workers.push((async (): Promise<void> => {
-          while (cursor < targets.length) {
+          while (cursor < targets.length && this.currentProfileId === profileId) {
             const name: string = targets[cursor++];
             const node: ProxyNodeItem = this.storeNodeOrEnsure(name);
-            node.delayMs = await this.vpnManager.testProxyDelay(name, grp.testUrl || this.testUrl, 3500, 0);
+            node.delayMs = await this.vpnManager.testProxyDelay(name, this.resolveGroupTestUrl(grp), 3500, 0);
             node.isTesting = false;
             scheduleNotify();
           }
@@ -2611,7 +2809,7 @@ export class AppStateStore {
       if (prof !== null && targets.length > 0) {
         const jobId: string = this.core.beginOfflineDelayJobNative(prof.yamlContent, targets);
         if (jobId.length > 0) {
-          while (true) {
+          while (this.currentProfileId === profileId) {
             const rawSnap: string = this.core.pollOfflineDelayJobNative(jobId);
             const snap: Record<string, Object> = JSON.parse(rawSnap) as Record<string, Object>;
             const results: Array<Record<string, Object>> = Array.isArray(snap['results'])
@@ -2635,15 +2833,16 @@ export class AppStateStore {
           }
         }
       }
+      if (this.currentProfileId !== profileId) { return; }
       for (let i: number = 0; i < grp.nodeNames.length; i++) {
-        const node: ProxyNodeItem = this.storeNodeOrEnsure(grp.nodeNames[i]);
-        node.isTesting = false;
+        const node: ProxyNodeItem | null = this.getNodeByName(grp.nodeNames[i]);
+        if (node !== null) { node.isTesting = false; }
       }
     } else {
       const tasks: Promise<void>[] = [];
       for (let i = 0; i < grp.nodeNames.length; i++) {
         const node: ProxyNodeItem = this.storeNodeOrEnsure(grp.nodeNames[i]);
-        const task: Promise<void> = this.core.testNodeDelay(node.name, node.regionCode, grp.testUrl, 5000)
+        const task: Promise<void> = this.core.testNodeDelay(node.name, node.regionCode, this.resolveGroupTestUrl(grp), 5000)
           .then((ms: number): void => {
             node.delayMs = ms;
             node.isTesting = false;
@@ -2987,6 +3186,41 @@ export class AppStateStore {
     return '';
   }
 
+  private seedDefaultSampleProfile(): void {
+    if (this.profiles.length > 0) {
+      return;
+    }
+    const yamlContent: string = YamlProfileParser.getDirectSampleYaml();
+    const summary: ParsedYamlSummary = YamlProfileParser.parseYaml(yamlContent);
+    const id: string = 'prof_default_sample';
+    const sampleProf: ProfileSubscriptionModel = {
+      id: id,
+      label: this.localeLang === 'en_US' ? 'Sample Profile' : '示例配置',
+      sourceType: 'custom',
+      url: '',
+      usedUploadBytes: 0,
+      usedDownloadBytes: 0,
+      totalBytes: 0,
+      expireTimestamp: 0,
+      lastUpdatedText: this.localeLang === 'en_US' ? 'Built-in' : '默认内置',
+      lastUpdatedTimestamp: Date.now(),
+      updateChannel: 'auto',
+      autoUpdate: false,
+      autoUpdateIntervalMinutes: 1440,
+      isUpdating: false,
+      groupsCount: summary.groupsCount,
+      proxiesCount: summary.proxiesCount,
+      rulesCount: summary.rulesCount,
+      yamlContent: yamlContent
+    };
+    this.profiles = [sampleProf];
+    this.currentProfileId = id;
+    if (summary.valid) {
+      this.applyParsedProfileToRuntime(summary);
+    }
+    this.persistState();
+  }
+
   async addNewProfile(label: string, url: string, sourceType: ProfileSourceKind, customYaml: string): Promise<string> {
     const id: string = 'prof_' + Date.now() + '_' + Math.floor(Math.random() * 1000000);
     let yamlContent: string = customYaml;
@@ -3197,6 +3431,11 @@ export class AppStateStore {
 
   deleteProfile(profileId: string): void {
     this.lastOperationError = '';
+    if (!this.profiles.some((p: ProfileSubscriptionModel): boolean => p.id === profileId)) { return; }
+    if (this.currentProfileId === profileId && this.isVpnTransitioning) {
+      this.lastOperationError = this.localeLang === 'en_US' ? 'Wait for VPN to finish switching' : '请等待 VPN 状态切换完成后再删除';
+      return;
+    }
     const deletingCurrentRunning: boolean = this.currentProfileId === profileId && this.isRunning;
     if (deletingCurrentRunning && !this.hasManagedRuntime() && !this.toggleRunning()) { return; }
     const next: ProfileSubscriptionModel[] = [];
@@ -3210,6 +3449,7 @@ export class AppStateStore {
     this.selections = this.selections.filter((saved: LexiSavedProxySelection): boolean => saved.profileId !== profileId);
     if (this.profiles.length === 0) {
       this.currentProfileId = '';
+      this.liveRules = [];
       this.proxyNodes = [];
       this.proxyGroups = [];
       this.currentGroupId = '';
@@ -3223,7 +3463,8 @@ export class AppStateStore {
     } else if (this.currentProfileId === profileId) {
       this.selectProfile(this.profiles[0].id);
     }
-    this.notify();
+    this.persistState();
+    this.notify(false);
   }
 
   closeConnectionById(connId: string): void {
@@ -3293,9 +3534,14 @@ export class AppStateStore {
     return false;
   }
 
+  canQuerySystemDns(): boolean {
+    return !this.isRunning && !this.hasManagedRuntime() && !this.isVpnTransitioning;
+  }
+
   async runDnsDiagnosticQueryAsync(
     rawDomain: string,
-    qtype: 'A' | 'AAAA' | 'HTTPS' | 'CNAME' = 'A'
+    qtype: 'A' | 'AAAA' | 'HTTPS' | 'CNAME' = 'A',
+    useSystem: boolean = false
   ): Promise<DnsQueryRecordItem> {
     const cleanDomain: string = rawDomain
       .trim()
@@ -3306,6 +3552,24 @@ export class AppStateStore {
       .toLowerCase();
     if (cleanDomain.length === 0 || cleanDomain.includes(' ') || !cleanDomain.includes('.')) {
       throw new Error(this.localeLang === 'en_US' ? 'Please enter a valid domain name' : '请输入有效的域名（如 github.com）');
+    }
+    // System lookup is an explicit user action, never a fallback after a VPN resolver error.
+    if (useSystem && this.canQuerySystemDns() && (qtype === 'A' || qtype === 'AAAA')) {
+      const started: number = Date.now();
+      let addresses: connection.NetAddress[];
+      try {
+        addresses = await connection.getAddressesByNameWithOptions(cleanDomain, {
+          family: qtype === 'A' ? connection.FamilyType.FAMILY_TYPE_IPV4 : connection.FamilyType.FAMILY_TYPE_IPV6
+        });
+      } catch (_err) {
+        throw new Error(this.localeLang === 'en_US'
+          ? 'System DNS lookup failed. Check the network, domain and record type.'
+          : '系统 DNS 查询失败，请检查网络、域名与记录类型');
+      }
+      const answer: string = addresses.map((item: connection.NetAddress): string => item.address).join(', ');
+      return this.recordDnsResult(cleanDomain, qtype,
+        answer || (this.localeLang === 'en_US' ? 'No addresses returned' : '未返回匹配地址'),
+        this.localeLang === 'en_US' ? 'System DNS' : '系统 DNS', Date.now() - started, 'app');
     }
     if (!this.isRunning || !this.hasManagedRuntime()) {
       throw new Error(this.localeLang === 'en_US'
@@ -3326,6 +3590,12 @@ export class AppStateStore {
     const upstreamLabel: string = hasFakeIp
       ? `mihomo DNS · Fake-IP (${rcodeText})`
       : `mihomo DNS (${rcodeText})`;
+    return this.recordDnsResult(cleanDomain, qtype, answerText, upstreamLabel, resp.durationMs,
+      this.outboundMode === 'direct' ? 'direct' : 'proxy');
+  }
+
+  private recordDnsResult(cleanDomain: string, qtype: 'A' | 'AAAA' | 'HTTPS' | 'CNAME',
+    answerText: string, upstreamLabel: string, durationMs: number, initiator: 'app' | 'direct' | 'proxy'): DnsQueryRecordItem {
     const now: Date = new Date();
     const hh: string = now.getHours() < 10 ? `0${now.getHours()}` : `${now.getHours()}`;
     const mm: string = now.getMinutes() < 10 ? `0${now.getMinutes()}` : `${now.getMinutes()}`;
@@ -3336,14 +3606,14 @@ export class AppStateStore {
       qtype: qtype,
       answerText: answerText,
       upstreamServer: upstreamLabel,
-      durationMs: resp.durationMs,
+      durationMs: durationMs,
       cacheHit: false,
-      initiator: this.outboundMode === 'direct' ? 'direct' : 'proxy',
+      initiator: initiator,
       timeText: `${hh}:${mm}:${ss}`
     };
     this.dnsQueries = [record].concat(this.dnsQueries).slice(0, 100);
     this.dnsQueriesCount = this.dnsQueries.length;
-    this.appendLog('info', 'DNS', qtype, `${cleanDomain} -> ${answerText} (${resp.durationMs} ms)`);
+    this.appendLog('info', 'DNS', qtype, `${cleanDomain} -> ${answerText} (${durationMs} ms)`);
     this.notify(false);
     return record;
   }

@@ -1,3 +1,4 @@
+import { PrivacyGate } from './PrivacyGate';
 import { ImmersiveWindowController } from '../common/ImmersiveWindowController';
 import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -13,6 +14,7 @@ const DOMAIN = 0xF1C1;
 const TAG = 'YueyingUI';
 
 export default class EntryAbility extends UIAbility {
+  private readonly privacy = new PrivacyGate();
   private extractActionFromWant(want?: Want): string {
     const params: Record<string, Object> | undefined = want?.parameters;
     if (params === undefined) {
@@ -66,6 +68,10 @@ export default class EntryAbility extends UIAbility {
   }
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    this.privacy.start(this.context, (): void => this.startApplication(want, launchParam));
+  }
+
+  private startApplication(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     RuntimeDiagnostics.watch(this.context.filesDir, 'ui');
     RuntimeDiagnostics.record(`UI created: lastExitReason=${launchParam.lastExitReason} lastExitMessage=${launchParam.lastExitMessage} detail=${JSON.stringify(launchParam.lastExitDetailInfo)}`);
     const store: AppStateStore = AppStateStore.getInstance();
@@ -87,12 +93,24 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    if (this.privacy.waiting) { return; }
     VideoEditorService.getInstance().cancel('应用已关闭，导出已取消');
     BackgroundKeepAlive.setAbilityContext(null);
     hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onDestroy');
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
+    if (this.privacy.waiting) {
+      this.privacy.show(this.context, windowStage, (): void => {
+        this.loadHome(windowStage);
+        this.onForeground();
+      });
+      return;
+    }
+    this.loadHome(windowStage);
+  }
+
+  private loadHome(windowStage: window.WindowStage): void {
     // Main window is created, set main page for this ability
     hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onWindowStageCreate');
 
@@ -107,28 +125,45 @@ export default class EntryAbility extends UIAbility {
     });
 
     try {
-      this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
+      const savedMode = AppStateStore.getInstance().themeMode;
+      const appColorMode: ConfigurationConstant.ColorMode = savedMode === 'dark'
+        ? ConfigurationConstant.ColorMode.COLOR_MODE_DARK
+        : (savedMode === 'light'
+          ? ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT
+          : ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
+      this.context.getApplicationContext().setColorMode(appColorMode);
     } catch (err) {
       hilog.error(DOMAIN, TAG, 'Failed to set colorMode. Cause: %{public}s', JSON.stringify(err));
     }
   }
 
   onWindowStageDestroy(): void {
+    this.privacy.detach(this.context);
+    if (this.privacy.waiting) { return; }
     ImmersiveWindowController.detach();
     // Main window is destroyed, release UI related resources
     hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onWindowStageDestroy');
   }
 
   onConfigurationUpdate(config: Configuration): void {
-    AppStorage.setOrCreate<boolean>('lexiSystemDark',
-      config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
+    if (config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK ||
+      config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT) {
+      AppStorage.setOrCreate<boolean>('lexiSystemDark',
+        config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
+    }
+    ImmersiveWindowController.onConfigurationUpdate(config);
   }
 
-  onNewWant(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+  onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    if (this.privacy.waiting) {
+      this.privacy.start(this.context, (): void => this.startApplication(want, launchParam));
+      return;
+    }
     this.dispatchWantAction(want);
   }
 
   onForeground(): void {
+    if (this.privacy.waiting) { return; }
     RuntimeDiagnostics.replayRecent();
     RuntimeDiagnostics.record(`UI foreground: keepAlive=${BackgroundKeepAlive.getLastStatus()}`);
     AppStateStore.getInstance().setAppInForeground(true);
@@ -137,6 +172,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onBackground(): void {
+    if (this.privacy.waiting) { return; }
     VideoEditorService.getInstance().onAppBackground();
     RuntimeDiagnostics.record(`UI background: keepAlive=${BackgroundKeepAlive.getLastStatus()} active=${BackgroundKeepAlive.isActive()}`);
     AppStateStore.getInstance().setAppInForeground(false);

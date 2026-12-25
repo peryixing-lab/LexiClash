@@ -5,6 +5,7 @@ export interface LexiVideoMetadata {
   rotation: number;
   actualStartMs: number;
   actualEndMs: number;
+  hasAudio?: boolean;
 }
 
 export const probeVideo: (sourceFd: number) => Promise<LexiVideoMetadata>;

@@ -112,7 +112,7 @@ function runtime({
     http: {
       RequestMethod: { GET: 'GET', HEAD: 'HEAD', PATCH: 'PATCH', PUT: 'PUT', POST: 'POST', DELETE: 'DELETE' },
       HttpDataType: { STRING: 0, ARRAY_BUFFER: 2 },
-      AddressFamily: { ONLY_V4: 1 },
+      AddressFamily: { DEFAULT: 0, ONLY_V4: 1, ONLY_V6: 2 },
       createHttp: () => ({
         request: async (url, options) => {
           httpState.requests.push({ url, options });
@@ -122,6 +122,33 @@ function runtime({
         },
         destroy: () => { httpState.destroyed++; },
       })
+    },
+    socket: {
+      constructTCPSocketInstance: () => {
+        const handlers = {};
+        return {
+          on: (ev, cb) => { handlers[ev] = cb; },
+          connect: async opts => {
+            if (vpnHooks.tcpConnect) {
+              const banner = await vpnHooks.tcpConnect(opts);
+              if (banner && handlers.message) {
+                handlers.message({ message: Uint8Array.from(Buffer.from(banner, 'utf8')).buffer });
+              }
+            } else if (handlers.error) {
+              handlers.error(new Error('mock socket closed'));
+            }
+          },
+          send: async opts => {
+            if (vpnHooks.tcpSend) {
+              const reply = await vpnHooks.tcpSend(opts);
+              if (reply && handlers.message) {
+                handlers.message({ message: Uint8Array.from(Buffer.from(reply, 'utf8')).buffer });
+              }
+            }
+          },
+          close: async () => {}
+        };
+      }
     },
     vpnExtension: {
       startVpnExtensionAbility: async want => {
@@ -165,6 +192,8 @@ function runtime({
       }
     },
     connection: {
+      FamilyType: { FAMILY_TYPE_IPV4: 1, FAMILY_TYPE_IPV6: 2 },
+      getAddressesByNameWithOptions: async (host, options) => vpnHooks.lookup(host, options),
       NetCap: { NET_CAPABILITY_INTERNET: 12, NET_CAPABILITY_NOT_VPN: 15 },
       NetBearType: { BEARER_WIFI: 1, BEARER_VPN: 4 },
       getDefaultNet: async () => ({ netId: vpnState.physicalNetId }),
@@ -487,12 +516,13 @@ function runtime({
   const { ImportCoordinator } = load(path.join(root, 'entry/src/main/ets/core/ImportCoordinator.ets'));
   const { BackupSyncService } = load(path.join(root, 'entry/src/main/ets/core/BackupSyncService.ets'));
   const { RuntimeConfig } = load(path.join(root, 'entry/src/main/ets/core/RuntimeConfig.ets'));
+  const { IpPurityService } = load(path.join(root, 'entry/src/main/ets/core/IpPurityService.ets'));
   const { WidgetStateBridge } = load(path.join(root, 'entry/src/main/ets/core/WidgetStateBridge.ets'));
   const EntryFormAbility = load(path.join(root, 'entry/src/main/ets/formextensionability/EntryFormAbility.ets')).default;
   const LexiVpnExtension = load(path.join(root, 'entry/src/main/ets/vpnextension/LexiVpnExtension.ets')).default;
   const store = AppStateStore.getInstance();
   store.initialize('/sandbox');
-  return { chain: ProxyChainConfig, uriParser: ClashUriParser, parser: YamlProfileParser, ThemeManager, ResponsiveLayout, BackgroundKeepAlive, RuntimeDiagnostics, GeoDataAssets, RuleMatcher, ImportCoordinator, BackupSyncService, RuntimeConfig, WidgetStateBridge, EntryFormAbility, AppAccessPresets, store, AppStateStore, controller: CoreController.getInstance(), VpnAuthorization, AppAccessControl, TunConfig, LexiVpnExtension, vpnState, calls, disk, httpState, dispose };
+  return { chain: ProxyChainConfig, uriParser: ClashUriParser, parser: YamlProfileParser, ThemeManager, ResponsiveLayout, BackgroundKeepAlive, RuntimeDiagnostics, GeoDataAssets, RuleMatcher, ImportCoordinator, BackupSyncService, RuntimeConfig, IpPurityService, WidgetStateBridge, EntryFormAbility, AppAccessPresets, store, AppStateStore, controller: CoreController.getInstance(), VpnAuthorization, AppAccessControl, TunConfig, LexiVpnExtension, vpnState, calls, disk, httpState, dispose };
 }
 
 const fixture = `mixed-port: 7890
@@ -713,7 +743,7 @@ test('Persistence: profiles, drafts, order and selection survive cold store relo
   r.AppStateStore.instance = null;
   const restored = r.AppStateStore.getInstance(); restored.initialize('/sandbox');
   assert.equal(restored.currentProfileId, savedId);
-  assert.equal(restored.profiles.length, 1);
+  assert.equal(restored.profiles.length, 2);
   assert.deepEqual(Array.from(restored.getProxyChainDraft().nodeNames), ['出口 B', '入口, A']);
   assert.equal(restored.proxyGroups[0].selectedName, 'C');
   assert.equal(restored.themeMode, 'light'); assert.equal(restored.chainConnected, false);
@@ -733,10 +763,88 @@ test('Persistence: upgrades the previous state filename without losing saved dat
   const restored = r.AppStateStore.getInstance();
   restored.initialize('/sandbox');
   assert.equal(restored.localeLang, 'en_US');
-  assert.equal(restored.profiles.length, 1);
+  assert.equal(restored.profiles.length, 2);
   assert.equal(r.disk.get(currentPath), saved);
   assert.equal(r.disk.has(legacyPath), false);
 });
+test('Profiles: deleting the last scratch profile leaves no selected group, even after relaunch', async () => {
+  const r = runtime();
+  try {
+    const s = r.store;
+    s.deleteProfile(s.currentProfileId);
+    for (let i = 0; i < 3; i++) {
+      assert.equal(await s.addNewProfile('', '', 'custom', ''), '');
+      const id = s.currentProfileId;
+      assert.ok(s.getGroupById(s.currentGroupId));
+      s.deleteProfile(id);
+      s.deleteProfile(id);
+      assert.equal(s.currentProfileId, '');
+      assert.equal(s.getCurrentProfile(), null);
+      assert.equal(s.currentGroupId, '');
+      assert.equal(s.getGroupById(''), null);
+      assert.equal(s.proxyNodes.length + s.proxyGroups.length, 0);
+      assert.equal(s.getEffectiveRules().length, 0);
+    }
+    s.persistState();
+    r.AppStateStore.instance = null;
+    const restored = r.AppStateStore.getInstance();
+    restored.initialize('/sandbox');
+    assert.equal(restored.getCurrentProfile(), null);
+    assert.equal(restored.proxyGroups.length, 0);
+  } finally { r.dispose(); }
+});
+
+test('Profiles: default sample is seeded on fresh install, supports node edits, and stays deleted across restart', () => {
+  const r = runtime();
+  try {
+    const s = r.store;
+    assert.equal(s.hasProfiles(), true);
+    assert.equal(s.profiles.length, 1);
+    const prof = s.getCurrentProfile();
+    assert.equal(prof.label, '示例配置');
+    assert.equal(prof.url, '');
+    assert.equal(prof.autoUpdate, false);
+    assert.equal(s.isRunning, false);
+    assert.equal(r.httpState.requests.length, 0);
+    assert.equal(r.vpnState.startCalls.length, 0);
+    assert.deepEqual(Array.from(s.proxyGroups).map(g => g.name), ['默认策略', '广告拦截', '漏网之鱼']);
+    assert.equal(s.proxyGroups[0].selectedName, 'DIRECT');
+    assert.equal(s.proxyGroups[1].selectedName, 'REJECT');
+    assert.equal(s.proxyGroups[2].selectedName, '默认策略');
+    assert.equal(s.testRuleMatch('example.invalid').rule.targetProxy, '广告拦截');
+    assert.equal(s.testRuleMatch('192.168.1.1').rule.ruleType, 'IP-CIDR');
+    assert.equal(s.testRuleMatch('example.com').rule.targetProxy, '漏网之鱼');
+    assert.equal(s.importUriTextToProfile(prof.id, 'prepend', 'socks5://alice:pw@exit.local:1080#LocalNode'), '');
+    assert.equal(s.proxyGroups[0].nodeNames[0], 'LocalNode');
+    s.deleteProfile(prof.id);
+    assert.equal(s.hasProfiles(), false);
+    r.AppStateStore.instance = null;
+    const restored = r.AppStateStore.getInstance();
+    restored.initialize('/sandbox');
+    assert.equal(restored.hasProfiles(), false);
+  } finally { r.dispose(); }
+});
+
+test('Tools: system DNS is explicit, family-specific and never a VPN fallback', async () => {
+  const queries = [];
+  const r = runtime({ vpnHooks: { lookup: (host, opts) => {
+    queries.push([host, opts.family]);
+    return [{ address: opts.family === 1 ? '192.0.2.1' : '2001:db8::1' }];
+  } } });
+  try {
+    const s = r.store;
+    assert.equal((await s.runDnsDiagnosticQueryAsync('www.huawei.com', 'A', true)).answerText, '192.0.2.1');
+    assert.equal((await s.runDnsDiagnosticQueryAsync('www.huawei.com', 'AAAA', true)).answerText, '2001:db8::1');
+    assert.equal(s.dnsQueriesCount, 2);
+    assert.equal(s.dnsQueries[0].initiator, 'app');
+    await assert.rejects(s.runDnsDiagnosticQueryAsync('www.huawei.com', 'CNAME', true));
+    s.isRunning = s.vpnEnabled = true;
+    s.vpnManager.queryDns = async () => { throw Error('resolver unavailable'); };
+    await assert.rejects(s.runDnsDiagnosticQueryAsync('www.huawei.com', 'A', true), /resolver unavailable/);
+    assert.deepEqual(queries, [['www.huawei.com', 1], ['www.huawei.com', 2]]);
+  } finally { r.dispose(); }
+});
+
 test('Profiles: switching and deleting isolate chain drafts', async () => {
   const r = await imported(); pair(r); const first = r.store.currentProfileId;
   await r.store.addNewProfile('第二个', '', 'file', fixture);
@@ -895,7 +1003,7 @@ test('Profiles: base64 YAML and share-link URIs convert to complete YAML while i
   assert.ok(convertedYaml.includes('proxy-groups:'));
   assert.equal(r.store.proxyNodes.some(n => n.name === 'HK-SOCKS5' && n.protocol === 'SOCKS5'), true);
   assert.notEqual(await r.store.addNewProfile('baduri', '', 'file', 'ftp://unsupported.invalid:21#Bad'), '');
-  assert.equal(r.store.profiles.length, 2);
+  assert.equal(r.store.profiles.length, 3);
 });
 test('HTTP: subscription requests destroy resources on success and failure', async () => {
   const r = runtime(); r.httpState.response.result = fixture;
@@ -3266,9 +3374,9 @@ test('P2 External Resources & CSPRNG: validates downloaded GeoData before replac
 test('P3 Release Hygiene: version metadata, en/base string parity, and ArkGuard keep-rules stay aligned', () => {
   const entryPkg = JSON.parse(fs.readFileSync(path.join(root, 'entry/oh-package.json5'), 'utf8'));
   const entryBuild = JSON.parse(fs.readFileSync(path.join(root, 'entry/build-profile.json5'), 'utf8'));
-  assert.equal(appJson.app.versionName, '1.3.1');
-  assert.equal(appJson.app.versionCode, 200612084);
-  assert.equal(appJson.app.buildVersion, '4');
+  assert.equal(appJson.app.versionName, '1.5.0');
+  assert.equal(appJson.app.versionCode, 200612085);
+  assert.equal(appJson.app.buildVersion, '5');
   assert.equal(entryPkg.version, appJson.app.versionName);
 
   const checkParity = (baseRel, enRel) => {
@@ -3375,11 +3483,13 @@ test('P0 BackupSyncService: round-trips plain & AES-256-GCM backups, rejects bad
     assert.match(wrongPassErr, /解密失败/);
 
     // Mutate state, then restore cleanly from encrypted backup.
-    r.store.deleteProfile(r.store.profiles[0].id);
+    while (r.store.profiles.length > 0) {
+      r.store.deleteProfile(r.store.profiles[0].id);
+    }
     assert.equal(r.store.profiles.length, 0);
     const restoreErr = await r.store.restoreBackupContentAsync(encrypted, 'passphrase-123');
     assert.equal(restoreErr, '');
-    assert.equal(r.store.profiles.length, 1);
+    assert.equal(r.store.profiles.length, 2);
     assert.equal(r.store.isNodeFavorite('出口 B'), true);
     assert.ok(r.store.overrideRules.some(rule => rule.payload === 'backup.test'));
 
@@ -3391,9 +3501,11 @@ test('P0 BackupSyncService: round-trips plain & AES-256-GCM backups, rejects bad
     assert.equal(list.length, 1);
     assert.ok(list[0].endsWith('.yybackup'));
 
-    r.store.deleteProfile(r.store.profiles[0].id);
+    while (r.store.profiles.length > 0) {
+      r.store.deleteProfile(r.store.profiles[0].id);
+    }
     assert.equal(await r.store.restoreBackupFromWebdavAsync(list[0], 'cloud-key'), '');
-    assert.equal(r.store.profiles.length, 1);
+    assert.equal(r.store.profiles.length, 2);
     assert.ok(davMethods.some(m => m.startsWith('PROPFIND ')) && davMethods.some(m => m.startsWith('MKCOL ')) && davMethods.some(m => m.startsWith('PUT ')) && davMethods.some(m => m.startsWith('GET ')));
   } finally { r.dispose(); }
 });
@@ -3461,7 +3573,7 @@ test('P0 Subscription Auto-Update & Dual-Channel: falls back from direct to loca
     assert.deepEqual(seenProxies, [false, true], 'Auto channel must try direct first then fall back to local proxy');
 
     // Scheduled auto-update skips fresh profiles and updates overdue profiles silently.
-    const prof = r.store.profiles[0];
+    const prof = r.store.getCurrentProfile();
     r.store.updateProfileSyncPolicy(prof.id, 'auto', true, 720);
     assert.equal(await r.store.checkAndRunAutoUpdateProfilesAsync(Date.now()), 0, 'Fresh profile should not auto-update');
 
@@ -3471,6 +3583,933 @@ test('P0 Subscription Auto-Update & Dual-Channel: falls back from direct to loca
     assert.equal(updatedCount, 1);
     assert.ok(prof.yamlContent.includes('出口 AutoUpdated'));
     assert.equal(prof.lastUpdatedText, '刚刚（代理）');
+  } finally { r.dispose(); }
+});
+
+test('General Settings: unifiedDelay, tcpConcurrent, autoCloseConnections, and testUrl persist and wire into runtime', async () => {
+  const closedEvents = [];
+  const reloadedPayloads = [];
+  const delayUrls = [];
+  const r = runtime({
+    loaded: true,
+    vpnHooks: {
+      httpHandler: async (url, options) => {
+        if (url.endsWith('/connections') && options?.method === 'DELETE') {
+          closedEvents.push(url);
+          return { responseCode: 204, result: '' };
+        }
+        if (url.includes('/configs?force=true') && options?.method === 'PUT') {
+          const body = JSON.parse(String(options.extraData || '{}'));
+          reloadedPayloads.push(String(body.payload || ''));
+          return { responseCode: 204, result: '' };
+        }
+        if (url.includes('/proxies/') && url.includes('/delay?')) {
+          delayUrls.push(url);
+          return { responseCode: 200, result: JSON.stringify({ delay: 42 }) };
+        }
+        return { responseCode: 200, result: JSON.stringify({ ok: true }) };
+      }
+    }
+  });
+  try {
+    assert.equal(await r.store.addNewProfile('常规设置测试', '', 'custom', fixture), '');
+    r.store.unifiedDelay = false;
+    r.store.tcpConcurrent = false;
+    r.store.autoCloseConnections = false;
+    assert.equal(r.store.setTestUrl('not-a-url'), false);
+    assert.equal(r.store.setTestUrl('https://cp.cloudflare.com/generate_204'), true);
+    r.store.persistState();
+
+    // Runtime YAML reflects unified-delay & tcp-concurrent flags idempotently.
+    const compiled = r.store.buildVpnRuntimeYaml(fixture);
+    assert.ok(/^unified-delay:\s*false$/m.test(compiled));
+    assert.ok(/^tcp-concurrent:\s*false$/m.test(compiled));
+    assert.equal(r.store.buildVpnRuntimeYaml(compiled), compiled);
+
+    // Switching mode with autoCloseConnections=false keeps existing connections alive.
+    r.disk.set('/sandbox/vpn-status.json', JSON.stringify({
+      sessionId: 'sess-gen-1', status: 'running', error: '', updatedAt: Date.now(), cleanupComplete: false
+    }));
+    r.store.isRunning = true;
+    r.store.vpnEnabled = true;
+    r.store.setOutboundMode('global');
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.equal(closedEvents.length, 0, 'Must not close connections when autoCloseConnections is false');
+    assert.ok(reloadedPayloads.length > 0 && reloadedPayloads[reloadedPayloads.length - 1].includes('tcp-concurrent: false'));
+
+    // Switching mode with autoCloseConnections=true closes existing connections.
+    r.store.autoCloseConnections = true;
+    r.store.setOutboundMode('rule');
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.ok(closedEvents.length > 0, 'Must close connections when autoCloseConnections is true');
+
+    // Group delay test uses customized testUrl.
+    const grp = r.store.proxyGroups[0];
+    await r.store.testGroupDelays(grp.id);
+    assert.ok(delayUrls.some(u => u.includes(encodeURIComponent('https://cp.cloudflare.com/generate_204'))));
+
+    // Persistence across cold store reload preserves all General Settings.
+    r.store.autoCloseConnections = false;
+    r.store.persistState();
+    const restored = new r.AppStateStore();
+    restored.initialize('/sandbox');
+    assert.equal(restored.unifiedDelay, false);
+    assert.equal(restored.tcpConcurrent, false);
+    assert.equal(restored.autoCloseConnections, false);
+    assert.equal(restored.testUrl, 'https://cp.cloudflare.com/generate_204');
+  } finally { r.dispose(); }
+});
+
+test('IpPurityService parses Scamalytics, native/broadcast, DNSBL, unlocks, DNS leaks and syncs AppStateStore', async () => {
+  const scamHtml = `
+    <div class="score">Fraud Score: 12</div>
+    <pre>"ip":"203.0.113.88","score":"12","risk":"low","is_blacklisted_external": false</pre>
+    <table>
+      <tr><th>Country Code</th><td>SG</td></tr>
+      <tr><th>ASN</th><td><a>4773</a></td></tr>
+      <tr><th>ISP Name</th><td>Singtel Fibre Broadband</td></tr>
+      <tr><th>VPN</th><td><div class="risk no">No</div></td></tr>
+      <tr><th>Tor Exit Node</th><td><div class="risk no">No</div></td></tr>
+      <tr><th>Server</th><td><div class="risk no">No</div></td></tr>
+      <tr><th>Public Proxy</th><td><div class="risk no">No</div></td></tr>
+      <tr><th>Web Proxy</th><td><div class="risk no">No</div></td></tr>
+      <tr><th>Search Engine Robot</th><td><div class="risk no">No</div></td></tr>
+      <tr><th>Firehol</th><td><div class="risk no">No</div></td></tr>
+      <tr><th>Spamhaus</th><td><div class="risk no">No</div></td></tr>
+      <tr><th>X4Bnet Spambot</th><td><div class="risk no">No</div></td></tr>
+    </table>
+  `;
+
+  const r = runtime({
+    loaded: true,
+    realTimers: true,
+    vpnHooks: {
+      tcpConnect: async () => 'HTTP/1.1 200 Connection established\r\n\r\n',
+      tcpSend: async opts => (String(opts?.data || '').startsWith('CONNECT ') ? '220 mx.google.com ESMTP ready\r\n' : ''),
+      httpHandler: async (url, options) => {
+        if (url.includes('1.0.0.1/cdn-cgi/trace')) {
+          return { responseCode: 200, result: 'ip=203.0.113.88\nloc=SG\ncolo=SIN\n' };
+        }
+        if (url.includes('2606:4700:4700::1111') || url.includes('6.ipw.cn')) {
+          throw new Error('IPv6 disabled');
+        }
+        if (url.includes('myip.ipip.net/json')) {
+          return { responseCode: 200, result: JSON.stringify({ ret: 'ok', data: { ip: '114.114.114.114', location: ['中国', '江苏', '南京', '', '电信'] } }) };
+        }
+        if (url.includes('edns.ip-api.com/json')) {
+          return { responseCode: 200, result: JSON.stringify({ dns: { ip: '172.253.1.1', geo: 'Singapore - Google LLC' } }) };
+        }
+        if (url.includes('ip-api.com/json')) {
+          const isDnsIp = url.includes('172.253.1.1');
+          return {
+            responseCode: 200,
+            result: JSON.stringify({
+              status: 'success',
+              query: isDnsIp ? '172.253.1.1' : '203.0.113.88',
+              country: 'Singapore',
+              countryCode: 'SG',
+              regionName: 'Central Singapore',
+              city: 'Singapore',
+              timezone: 'Asia/Singapore',
+              isp: isDnsIp ? 'Google LLC' : 'Singtel Fibre Broadband',
+              org: isDnsIp ? 'Google Public DNS' : 'Singtel Fibre',
+              as: isDnsIp ? 'AS15169 Google LLC' : 'AS4773 Singtel',
+              reverse: 'bb-203-0-113-88.singnet.com.sg',
+              mobile: false,
+              proxy: false,
+              hosting: false
+            })
+          };
+        }
+        if (url.includes('scamalytics.com/ip/')) {
+          return { responseCode: 200, result: scamHtml };
+        }
+        if (url.includes('rdap.apnic.net/ip/')) {
+          return { responseCode: 200, result: JSON.stringify({ country: 'SG', name: 'SINGNET-SG' }) };
+        }
+        if (url.includes('ipwho.is/')) {
+          return {
+            responseCode: 200,
+            result: JSON.stringify({
+              success: true,
+              ip: '203.0.113.88',
+              country: 'Singapore',
+              country_code: 'SG',
+              city: 'Singapore',
+              connection: { asn: 4773, isp: 'Singtel Fibre', org: 'Singtel' },
+              timezone: { id: 'Asia/Singapore' }
+            })
+          };
+        }
+        if (url.includes('api.ip.sb/geoip')) {
+          return {
+            responseCode: 200,
+            result: JSON.stringify({
+              ip: '203.0.113.88',
+              country_code: 'SG',
+              country: 'Singapore',
+              asn: 4773,
+              isp: 'Singtel Fibre',
+              asn_organization: 'Singtel'
+            })
+          };
+        }
+        if (url.includes('api.ipapi.is')) {
+          return {
+            responseCode: 200,
+            result: JSON.stringify({
+              ip: '203.0.113.88',
+              company: { name: 'Singtel', type: 'isp', abuser_score: '0.0012 (Very Low)' },
+              asn: { asn: 4773, org: 'Singtel', type: 'isp', country: 'SG' },
+              location: { country_code: 'SG', country: 'Singapore', city: 'Singapore', timezone: 'Asia/Singapore' },
+              is_datacenter: false,
+              is_proxy: false,
+              is_vpn: false,
+              is_tor: false,
+              is_abuser: false
+            })
+          };
+        }
+        if (url.includes('ipleak.net') || url.includes('bash.ws')) {
+          return { responseCode: 200, result: '{}' };
+        }
+        if (url.includes('cloudflare-dns.com/dns-query') || url.includes('dns.alidns.com/resolve')) {
+          if (url.includes('type=MX') || url.includes('type=15')) {
+            return { responseCode: 200, result: JSON.stringify({ Status: 0, Answer: [{ type: 15, data: '5 gmail-smtp-in.l.google.com.' }] }) };
+          }
+          // Simulate SpamCop hit only for 198.51.100.99 (99.100.51.198.bl.spamcop.net)
+          if (url.includes('99.100.51.198.bl.spamcop.net')) {
+            return { responseCode: 200, result: JSON.stringify({ Status: 0, Answer: [{ type: 1, data: '127.0.0.2' }] }) };
+          }
+          return { responseCode: 200, result: JSON.stringify({ Status: 3, Answer: [] }) };
+        }
+        if (url.includes('chatgpt.com/cdn-cgi/trace')) {
+          return { responseCode: 200, result: 'loc=SG\nip=203.0.113.88\n' };
+        }
+        if (url.includes('netflix.com/title/')) {
+          return { responseCode: 200, result: '<html>"id":"SG","countryName":"Singapore"</html>' };
+        }
+        if (url.includes('youtube.com/premium')) {
+          return { responseCode: 200, result: '<html>"contentRegion":"SG" ad-free</html>' };
+        }
+        if (url.includes('tiktok.com')) {
+          return { responseCode: 200, result: '<html>"region":"SG"</html>' };
+        }
+        if (url.includes('primevideo.com')) {
+          return { responseCode: 200, result: '<html>"currentTerritory":"SG"</html>' };
+        }
+        return { responseCode: 200, result: '<html>OK</html>' };
+      }
+    }
+  });
+
+  try {
+    const Svc = r.IpPurityService;
+    // 1. Unit validation & helpers
+    assert.equal(Svc.isPublicIp('8.8.8.8'), true);
+    assert.equal(Svc.isPublicIp('192.168.1.1'), false);
+    assert.equal(Svc.isPublicIp('100.64.0.1'), false);
+    assert.equal(Svc.isPublicIp('2606:4700:4700::1111'), true);
+    assert.equal(Svc.isPublicIp('fe80::1'), false);
+    assert.equal(Svc.reverseIpv4ForDnsbl('203.0.113.88'), '88.113.0.203');
+    assert.equal(Svc.maskIpAddress('203.0.113.88', true), '203.0.*.*');
+    assert.equal(Svc.classifyDnsblAnswers(0, ['127.255.255.254']), '', 'Open-resolver refusal must not count as blacklist hit');
+    assert.equal(Svc.classifyDnsblAnswers(0, ['127.0.0.2']), '127.0.0.2');
+
+    // Native vs Broadcast detection
+    assert.equal(Svc.evaluateNativeStatus('SG', 'SG', ['SG', 'SG']).nativeKind, 'native');
+    assert.equal(Svc.evaluateNativeStatus('HK', 'US', ['HK', 'HK']).nativeKind, 'broadcast');
+
+    // DNS leak detection
+    const leaked = Svc.evaluateDnsLeak(true, 'SG', [
+      { ip: '223.5.5.5', countryCode: 'CN', countryName: 'China', asn: 'AS37963', isp: 'AliDNS', providerName: 'EDNS', isDomestic: true }
+    ]);
+    assert.equal(leaked.status, 'leaked');
+
+    // 2. Full proxy-tunnel purity run & AppStateStore sync
+    assert.equal(await r.store.addNewProfile('纯净度测试', '', 'custom', fixture), '');
+    r.store.isRunning = true;
+    r.store.mixedPort = 7890;
+    const report = await r.store.runIpPurityCheckAsync('auto');
+    assert.equal(report.phase, 'completed');
+    assert.equal(report.usedProxy, true);
+    assert.equal(report.targetIp, '203.0.113.88');
+    assert.equal(report.countryCode, 'SG');
+    assert.equal(report.nativeKind, 'native');
+    assert.equal(report.lineType, 'Residential');
+    assert.equal(report.fraudScore, 12);
+    assert.ok(report.purityScore >= 85, `Expected high purity score, got ${report.purityScore}`);
+    assert.equal(report.purityGrade, 'excellent');
+    assert.equal(report.dnsLeak.status, 'safe');
+    assert.equal(report.reputation.dnsblListed, 0);
+    assert.equal(report.domesticDirectExit.ip, '114.114.114.114');
+
+    // Verify proxy routing was honored on target queries while domestic comparison used direct (usingProxy: false)
+    const ipApiReq = r.httpState.requests.find(req => req.url.includes('ip-api.com/json/203.0.113.88'));
+    assert.equal(ipApiReq.options.usingProxy.host, '127.0.0.1');
+    assert.equal(ipApiReq.options.usingProxy.port, 7890);
+    const domesticReq = r.httpState.requests.find(req => req.url.includes('myip.ipip.net/json'));
+    assert.equal(domesticReq.options.usingProxy, false);
+
+    // Verify Dashboard outboundIpInfo synced automatically
+    assert.equal(r.store.outboundIpInfo.ip, '203.0.113.88');
+    assert.equal(r.store.outboundIpInfo.qualityScore, report.purityScore);
+    assert.equal(r.store.outboundIpInfo.qualityLevel, 'good');
+
+    // Verify masked share report hides full IP and includes reference-only disclaimer
+    const md = Svc.buildShareReportText(report, 'zh_CN', true);
+    assert.ok(md.includes('203.0.*.*'));
+    assert.ok(!md.includes('203.0.113.88'));
+    assert.ok(md.includes('仅供参考'));
+
+    // 3. Custom IP DNSBL hit check
+    const customRep = await r.store.runIpPurityCheckAsync('custom', '198.51.100.99');
+    assert.equal(customRep.phase, 'completed');
+    assert.equal(customRep.reputation.dnsblListed, 1);
+    assert.equal(customRep.reputation.listedZones[0].label, 'SpamCop');
+  } finally { r.dispose(); }
+});
+
+test('IpPurityService hard-aborts stalled HTTP/TCP endpoints and never hangs at 24%', async () => {
+  const progressLog = [];
+  const r = runtime({
+    loaded: true,
+    realTimers: true,
+    vpnHooks: {
+      // Simulate blackholed TCP sockets that never resolve or emit error
+      tcpConnect: () => new Promise(() => {}),
+      httpHandler: (url) => {
+        // Fast primary exit discovery
+        if (url.includes('1.0.0.1/cdn-cgi/trace')) {
+          return Promise.resolve({ responseCode: 200, result: 'ip=198.51.100.42\nloc=US\ncolo=LAX\n' });
+        }
+        if (url.includes('ip-api.com/json/198.51.100.42')) {
+          return Promise.resolve({
+            responseCode: 200,
+            result: JSON.stringify({
+              status: 'success', query: '198.51.100.42', country: 'United States', countryCode: 'US',
+              regionName: 'California', city: 'Los Angeles', isp: 'CloudHost LLC', org: 'CloudHost',
+              as: 'AS64500 CloudHost', mobile: false, proxy: false, hosting: true
+            })
+          });
+        }
+        // Simulate completely hung / blackholed endpoints (RDAP, Scamalytics, IPv6, Netflix, etc.)
+        return new Promise(() => {});
+      }
+    }
+  });
+  try {
+    r.IpPurityService.timeoutScale = 0.08;
+    r.store.isRunning = true;
+    r.store.mixedPort = 7890;
+    const svc = r.IpPurityService.getInstance();
+    const onProgress = rep => { progressLog.push(rep.progressPercent); };
+    svc.subscribe(onProgress);
+    const rep = await r.store.runIpPurityCheckAsync('auto');
+    svc.unsubscribe(onProgress);
+    assert.equal(rep.phase, 'completed');
+    assert.equal(rep.progressPercent, 100);
+    assert.equal(rep.targetIp, '198.51.100.42');
+    assert.equal(rep.lineType, 'DataCenter');
+    assert.ok(progressLog.length >= 10, 'Progress must advance incrementally per probe without stalling');
+  } finally {
+    r.IpPurityService.timeoutScale = 1;
+    r.dispose();
+  }
+});
+
+test('IpPurityService & CoreController extract unified-delay TTFB RTT via performanceTiming instead of multi-MB download time', async () => {
+  const netflixUrls = [];
+  const r = runtime({
+    loaded: true,
+    realTimers: true,
+    vpnHooks: {
+      tcpConnect: () => Promise.resolve('HTTP/1.1 200 Connection established\r\n220 mx.example ESMTP\r\n'),
+      httpHandler: async (url) => {
+        if (url.includes('1.0.0.1/cdn-cgi/trace')) {
+          return {
+            responseCode: 200,
+            result: 'ip=203.0.113.88\nloc=SG\ncolo=SIN\n',
+            performanceTiming: { firstSendTiming: 410.2, firstReceiveTiming: 498.4, totalFinishTiming: 505.0 }
+          };
+        }
+        if (url.includes('chatgpt.com/cdn-cgi/trace')) {
+          return {
+            responseCode: 200,
+            result: 'loc=SG\nip=203.0.113.88\n',
+            performanceTiming: { firstSendTiming: 580.0, firstReceiveTiming: 672.3, totalFinishTiming: 680.0 }
+          };
+        }
+        if (url.includes('claude.ai/cdn-cgi/trace')) {
+          return {
+            responseCode: 200,
+            result: 'loc=SG\n',
+            performanceTiming: { firstSendTiming: 600.0, firstReceiveTiming: 704.1, totalFinishTiming: 710.0 }
+          };
+        }
+        if (url.includes('netflix.com/title/')) {
+          netflixUrls.push(url);
+          return {
+            responseCode: 200,
+            result: '<html>"id":"SG","countryName":"Singapore"</html>',
+            performanceTiming: { firstSendTiming: 710.5, firstReceiveTiming: 825.4, totalFinishTiming: 2480.0 }
+          };
+        }
+        if (url.includes('youtube.com/premium')) {
+          return {
+            responseCode: 200,
+            result: '<html>"contentRegion":"SG" ad-free</html>',
+            performanceTiming: { firstSendTiming: 690.0, firstReceiveTiming: 798.2, totalFinishTiming: 2310.0 }
+          };
+        }
+        return {
+          responseCode: 200,
+          result: '{}',
+          performanceTiming: { firstSendTiming: 500.0, firstReceiveTiming: 590.0, totalFinishTiming: 1400.0 }
+        };
+      }
+    }
+  });
+  try {
+    assert.equal(
+      r.IpPurityService.extractHttpRttMs({ firstSendTiming: 640.2, firstReceiveTiming: 752.4, totalFinishTiming: 2150.0 }, 2160),
+      112
+    );
+    r.store.isRunning = true;
+    r.store.mixedPort = 7890;
+    r.controller.setVpnTunnelActive(true);
+    r.controller.setRuntimeProxyPort(7890);
+
+    const rep = await r.store.runIpPurityCheckAsync('auto');
+    assert.equal(rep.phase, 'completed');
+    const chatgpt = rep.mediaUnlocks.find(m => m.id === 'chatgpt');
+    const claude = rep.mediaUnlocks.find(m => m.id === 'claude');
+    const netflix = rep.mediaUnlocks.find(m => m.id === 'netflix');
+    const youtube = rep.mediaUnlocks.find(m => m.id === 'youtube');
+    assert.equal(chatgpt.delayMs, 92, 'ChatGPT should report trace post-handshake RTT (92ms), not Promise.all wall-clock');
+    assert.equal(claude.delayMs, 104, 'Claude should report trace post-handshake RTT (104ms)');
+    assert.equal(netflix.delayMs, 115, 'Netflix should report post-handshake TTFB (115ms), not 2480ms HTML body download');
+    assert.equal(youtube.delayMs, 108, 'YouTube should report post-handshake TTFB (108ms), not 2310ms HTML body download');
+    assert.equal(netflixUrls.length, 1, 'Netflix full-unlock fast path should skip second 900KB request');
+
+    const srvProbe = await r.controller.probeSingleServiceUrl('youtube', 'https://www.youtube.com');
+    assert.equal(srvProbe.delay, 90, 'Dashboard service probe should also report post-handshake RTT');
+  } finally { r.dispose(); }
+});
+
+test('KeepAlive specialScenario: falls back from unsupported dialog to banner auth and supports live upgrade from dataTransfer', async () => {
+  let extension;
+  let dialogAuthOutcome = 0; // NOT_SUPPORTED (e.g. CreateUIExtension unavailable during VPN dialog transition)
+  let bannerAuthOutcome = 1; // NOT_DETERMINED initially
+  let storedAuthState = 1;
+  const r = runtime({
+    loaded: true,
+    realTimers: true,
+    vpnHooks: {
+      specialScenarioPermission: true,
+      checkSpecialScenarioAuthResult: () => storedAuthState,
+      requestAuthFromUserByDialog: (_ctx, cb) => {
+        cb(dialogAuthOutcome);
+      },
+      requestAuthFromUser: (_ctx, cb) => {
+        cb(bannerAuthOutcome);
+      },
+      onStartAbility: () => { extension = new r.LexiVpnExtension(); extension.onCreate(); },
+      onStopAbility: () => { if (extension) extension.onDestroy(); }
+    }
+  });
+  try {
+    await r.store.addNewProfile('特殊场景升级测试', '', 'file', fixture);
+    r.httpState.response.result = JSON.stringify({ version: 'mihomo-test', mode: 'rule', uploadTotal: 2048, downloadTotal: 4096, connections: [] });
+
+    // 1. Idle preflight activation when dialog returns NOT_SUPPORTED (0) but banner grants GRANTED_ALWAYS (4)
+    bannerAuthOutcome = 4;
+    const preflightRes = await r.store.activateSpecialScenarioKeepAliveAsync();
+    assert.equal(preflightRes.ok, true);
+    assert.deepEqual(Array.from(r.vpnState.authPrompts), ['dialog', 'banner']);
+    assert.equal(r.vpnState.keepAliveStarts.length, 1);
+    assert.equal(r.vpnState.keepAliveStarts[0].combinedTaskNotification, false);
+    assert.equal(r.vpnState.keepAliveStarts[0].continuousTaskId, -1);
+    assert.deepEqual(r.vpnState.keepAliveStoppedIds, [92], 'Idle preflight must stop temporary verification task immediately');
+
+    // 2. Simulate VPN initially falling back to dataTransfer (when neither dialog nor banner confirmed yet),
+    //    then user taps "授权并切换为特殊场景保活" while VPN is running -> must live-upgrade to specialScenario!
+    r.vpnState.authPrompts.length = 0;
+    storedAuthState = 1;
+    bannerAuthOutcome = 1;
+    assert.equal(await r.store.toggleRunningAsync(), true);
+    assert.equal(r.BackgroundKeepAlive.getActiveMode(), 'dataTransfer');
+    assert.equal(r.BackgroundKeepAlive.getLastStatus(), 'running:dataTransfer');
+
+    // User now grants via banner on manual activation button
+    bannerAuthOutcome = 4;
+    storedAuthState = 1;
+    const upgradeRes = await r.store.activateSpecialScenarioKeepAliveAsync();
+    assert.equal(upgradeRes.ok, true);
+    assert.equal(upgradeRes.activeMode, 'specialScenario');
+    assert.equal(r.BackgroundKeepAlive.getActiveMode(), 'specialScenario');
+    assert.equal(r.BackgroundKeepAlive.getLastStatus(), 'running:specialScenario');
+    assert.ok(r.vpnState.keepAliveStoppedIds.includes(91), 'Old dataTransfer continuous task must be stopped on upgrade');
+
+    await r.store.toggleRunningAsync();
+    assert.equal(r.BackgroundKeepAlive.getActiveMode(), 'none');
+  } finally { r.dispose(); }
+});
+
+test('False-timeout resilience: realistic SSR readTimeouts, 32-char EDNS, OpenAI iOS mobile API, Claude JA3 403 tolerance, mixed-port precedence, and HEAD->GET / system-TUN fallback', async () => {
+  const ednsUrls = [];
+  const ssrReadTimeouts = {};
+  let sawOpenAiMobileStatusUrl = false;
+  let transientGeminiFailures = 0;
+
+  const r = runtime({
+    loaded: true,
+    realTimers: true,
+    vpnHooks: {
+      tcpConnect: () => Promise.resolve('220 mx.example ESMTP\r\n'),
+      httpHandler: async (url, options) => {
+        // Simulate stale/unreachable local HTTP proxy port 7899 while system VPN TUN (usingProxy === false) works
+        if (options && options.usingProxy && typeof options.usingProxy === 'object' && options.usingProxy.port === 7899) {
+          throw new Error('ECONNREFUSED 127.0.0.1:7899');
+        }
+        // Simulate CDN dropping HEAD requests while accepting GET
+        if (options && options.method === 'HEAD' && url.includes('netflix.com')) {
+          throw new Error('HEAD reset by CDN');
+        }
+        if (url.includes('.edns.ip-api.com/json')) {
+          ednsUrls.push(url);
+          const subMatch = url.match(/^https?:\/\/([a-z0-9]+)\.edns\.ip-api\.com\/json$/);
+          if (!subMatch || subMatch[1].length !== 32) {
+            return { responseCode: 404, result: 'Not Found' };
+          }
+          return {
+            responseCode: 200,
+            result: JSON.stringify({ dns: { ip: '172.253.2.1', geo: 'United States - Google' } })
+          };
+        }
+        if (url.includes('1.0.0.1/cdn-cgi/trace')) {
+          return {
+            responseCode: 200,
+            result: 'ip=203.0.113.77\nloc=US\ncolo=SJC\n',
+            performanceTiming: { firstSendTiming: 200, firstReceiveTiming: 285, totalFinishTiming: 295 }
+          };
+        }
+        if (url.includes('ip-api.com/json')) {
+          return {
+            responseCode: 200,
+            result: JSON.stringify({
+              status: 'success', query: '203.0.113.77', country: 'United States', countryCode: 'US',
+              regionName: 'California', city: 'San Jose', isp: 'ISP Corp', org: 'ISP Corp',
+              as: 'AS64511 ISP Corp', mobile: false, proxy: false, hosting: false
+            }),
+            performanceTiming: { firstSendTiming: 210, firstReceiveTiming: 300, totalFinishTiming: 320 }
+          };
+        }
+        if (url.includes('chatgpt.com/cdn-cgi/trace')) {
+          return {
+            responseCode: 200,
+            result: 'loc=US\nip=203.0.113.77\n',
+            performanceTiming: { firstSendTiming: 300, firstReceiveTiming: 388, totalFinishTiming: 395 }
+          };
+        }
+        if (url.includes('api.openai.com/compliance/cookie_requirements')) {
+          return { responseCode: 200, result: '{"needs_cookie_consent":false}' };
+        }
+        if (url.includes('ios.chat.openai.com/public-api/mobile/server_status/v1')) {
+          sawOpenAiMobileStatusUrl = true;
+          return { responseCode: 200, result: '{"status":"normal"}' };
+        }
+        if (url.includes('claude.ai/cdn-cgi/trace')) {
+          return {
+            responseCode: 200,
+            result: 'loc=US\n',
+            performanceTiming: { firstSendTiming: 310, firstReceiveTiming: 402, totalFinishTiming: 410 }
+          };
+        }
+        if (url === 'https://claude.ai/') {
+          // Simulate Cloudflare non-browser JA3 403 challenge without region ban
+          return { responseCode: 403, result: '<html><title>Just a moment...</title></html>' };
+        }
+        if (url.includes('gemini.google.com')) {
+          ssrReadTimeouts.gemini = options.readTimeout;
+          if (transientGeminiFailures === 0) {
+            transientGeminiFailures += 1;
+            throw new Error('Transient TLS reset');
+          }
+          return {
+            responseCode: 200,
+            result: '<html>["US","en"]</html>',
+            performanceTiming: { firstSendTiming: 400, firstReceiveTiming: 495, totalFinishTiming: 3400 }
+          };
+        }
+        if (url.includes('netflix.com/title/')) {
+          ssrReadTimeouts.netflix = options.readTimeout;
+          return {
+            responseCode: 200,
+            result: '<html>"id":"US","countryName":"United States"</html>',
+            performanceTiming: { firstSendTiming: 500, firstReceiveTiming: 610, totalFinishTiming: 3900 }
+          };
+        }
+        if (url.includes('disneyplus.com')) {
+          ssrReadTimeouts.disney = options.readTimeout;
+          return {
+            responseCode: 200,
+            result: '<html><link rel="manifest" href="https://www.disneyplus.com/manifest.json"/><a href="https://www.disneyplus.com/en-us">Home</a><!-- asset_unavailable_fallback --></html>',
+            performanceTiming: { firstSendTiming: 450, firstReceiveTiming: 560, totalFinishTiming: 3800 }
+          };
+        }
+        if (url.includes('youtube.com/premium')) {
+          ssrReadTimeouts.youtube = options.readTimeout;
+          return {
+            responseCode: 200,
+            result: '<html>"contentRegion":"US" ad-free</html>',
+            performanceTiming: { firstSendTiming: 420, firstReceiveTiming: 515, totalFinishTiming: 3250 }
+          };
+        }
+        if (url.includes('primevideo.com')) {
+          ssrReadTimeouts.primevideo = options.readTimeout;
+          return {
+            responseCode: 200,
+            result: '<html>"currentTerritory":"US"</html>',
+            performanceTiming: { firstSendTiming: 480, firstReceiveTiming: 590, totalFinishTiming: 5100 }
+          };
+        }
+        if (url.includes('open.spotify.com')) {
+          ssrReadTimeouts.spotify = options.readTimeout;
+          return {
+            responseCode: 200,
+            result: '<html>{"userCountry":"US"}</html>',
+            performanceTiming: { firstSendTiming: 390, firstReceiveTiming: 480, totalFinishTiming: 2800 }
+          };
+        }
+        if (url.includes('tiktok.com')) {
+          ssrReadTimeouts.tiktok = options.readTimeout;
+          return {
+            responseCode: 200,
+            result: '<html>{"region":"US"}</html>',
+            performanceTiming: { firstSendTiming: 410, firstReceiveTiming: 505, totalFinishTiming: 3100 }
+          };
+        }
+        if (url.includes('reddit.com')) {
+          return {
+            responseCode: 200,
+            result: '<shreddit-app country="US"></shreddit-app>',
+            performanceTiming: { firstSendTiming: 360, firstReceiveTiming: 450, totalFinishTiming: 2700 }
+          };
+        }
+        return {
+          responseCode: 200,
+          result: '{}',
+          performanceTiming: { firstSendTiming: 300, firstReceiveTiming: 380, totalFinishTiming: 900 }
+        };
+      }
+    }
+  });
+  try {
+    // 1. mixed-port must never be clobbered by a later top-level port:
+    const parsedPorts = r.parser.parseYaml(
+      'mixed-port: 10808\nport: 7890\nproxies:\n  - { name: US, type: ss, server: 1.2.3.4, port: 443, cipher: aes-128-gcm, password: pwd }\n'
+    );
+    assert.equal(parsedPorts.valid, true);
+    assert.equal(parsedPorts.mixedPort, 10808);
+
+    // 2. Run full IP purity check when configured port 7899 fails -> must seamlessly fall back to system VPN TUN (usingProxy: false)
+    r.controller.setVpnTunnelActive(true);
+    r.controller.setRuntimeProxyPort(7899);
+    r.controller.setSystemTunFallbackAllowed(true);
+    const rep = await r.IpPurityService.getInstance().runFullCheckAsync({
+      channel: 'proxy',
+      isVpnRunning: true,
+      mixedPort: 7899,
+      activeNodeName: 'US-Node',
+      canFallbackToSystemTun: true
+    });
+    assert.equal(rep.phase, 'completed');
+    assert.equal(rep.targetIp, '203.0.113.77');
+
+    // Verify every media service succeeded as unlocked (no false timeouts, no manifest/JA3 false positives)
+    for (const id of ['chatgpt', 'claude', 'gemini', 'google_captcha', 'netflix', 'youtube', 'tiktok', 'disney', 'primevideo', 'spotify', 'reddit']) {
+      const item = rep.mediaUnlocks.find(m => m.id === id);
+      assert.equal(item.status, 'unlocked', `Expected ${id} to be unlocked, got ${item.status} (${item.detailCode})`);
+    }
+    assert.equal(sawOpenAiMobileStatusUrl, true, 'ChatGPT check must probe /public-api/mobile/server_status/v1');
+    assert.equal(rep.mediaUnlocks.find(m => m.id === 'disney').regionCode, 'US', 'Disney+ must parse /en-us instead of /manifest');
+    assert.equal(rep.mediaUnlocks.find(m => m.id === 'gemini').delayMs, 95, 'Gemini retry must preserve accurate TTFB RTT');
+
+    // Verify SSR readTimeouts are >= 9500ms so 3-5.3s HTML downloads are never killed by CURLOPT_TIMEOUT_MS
+    for (const [srv, rt] of Object.entries(ssrReadTimeouts)) {
+      assert.ok(rt >= 9500, `Expected ${srv} readTimeout >= 9500ms, got ${rt}ms`);
+    }
+
+    // Verify edns.ip-api.com subdomain length is strictly 32 chars and DNS leak succeeded
+    assert.ok(ednsUrls.length >= 2);
+    for (const u of ednsUrls) {
+      assert.match(u, /^https?:\/\/[a-z0-9]{32}\.edns\.ip-api\.com\/json$/);
+    }
+    assert.equal(rep.dnsLeak.resolvers.length, 1);
+    assert.equal(rep.dnsLeak.resolvers[0].ip, '172.253.2.1');
+
+    // 3. Dashboard service probe & outbound IP probe must also recover via HEAD->GET + system-TUN fallback
+    const netflixProbe = await r.controller.probeSingleServiceUrl('netflix', 'https://www.netflix.com/favicon.ico');
+    assert.equal(netflixProbe.status, 'available');
+    const outboundIp = await r.controller.probeOutboundIpInfo();
+    assert.equal(outboundIp.ip, '203.0.113.77');
+  } finally { r.dispose(); }
+});
+
+test('Attribution & Risk Factors: ARIN RDAP vCard parsing, ip.guide fallback, ipquery/proxycheck/IPPure, IP.SB browser UA, and stripped ipapi.is handling', async () => {
+  const seenIpSbUserAgents = [];
+  let scamAvailable = false;
+  let rdapReturnsNoCountry = false;
+  let ipPureIp = '128.241.19.124';
+
+  const r = runtime({
+    loaded: true,
+    realTimers: true,
+    vpnHooks: {
+      tcpConnect: () => Promise.resolve('220 mx.example ESMTP\r\n'),
+      httpHandler: async (url, options) => {
+        if (url.includes('1.0.0.1/cdn-cgi/trace')) {
+          return { responseCode: 200, result: 'ip=128.241.19.124\nloc=US\ncolo=LAX\n' };
+        }
+        if (url.includes('ip-api.com/json/128.241.19.124')) {
+          return {
+            responseCode: 200,
+            result: JSON.stringify({
+              status: 'success', query: '128.241.19.124', country: 'United States', countryCode: 'US',
+              regionName: 'California', city: 'Los Angeles', isp: 'NTT America, Inc.', org: 'NTT America',
+              as: 'AS2914 NTT America, Inc.', mobile: false, proxy: false, hosting: false
+            })
+          };
+        }
+        if (url.includes('api.ip.sb/geoip')) {
+          const ua = String(options?.header?.['User-Agent'] ?? '');
+          seenIpSbUserAgents.push(ua);
+          if (ua.toLowerCase().includes('curl/')) {
+            return { responseCode: 403, result: '<html>403 Forbidden</html>' };
+          }
+          return {
+            responseCode: 200,
+            result: JSON.stringify({
+              ip: '128.241.19.124', country_code: 'US', country: 'United States',
+              asn: 2914, isp: 'NTT America', asn_organization: 'NTT America, Inc.'
+            })
+          };
+        }
+        if (url.includes('api.ipapi.is/?q=')) {
+          // Simulate current stripped free-tier response (no risk booleans, no location.country_code)
+          return {
+            responseCode: 200,
+            result: JSON.stringify({
+              ip: '128.241.19.124',
+              hostname: null,
+              is_bogon: false,
+              company: 'NTT America, Inc.',
+              asn: 'AS2914 NTT America, Inc.',
+              city: 'Los Angeles',
+              region: 'California',
+              country: 'United States',
+              docs: 'https://ipapi.is/free-tier.html?ref=api'
+            })
+          };
+        }
+        if (url.includes('api.ipquery.io/128.241.19.124')) {
+          return {
+            responseCode: 200,
+            result: JSON.stringify({
+              ip: '128.241.19.124',
+              isp: { asn: 'AS2914', org: 'NTT America, Inc.', isp: 'NTT America, Inc.' },
+              location: { country: 'United States', country_code: 'US', city: 'Los Angeles', state: 'California', timezone: 'America/Los_Angeles' },
+              risk: { is_mobile: false, is_vpn: false, is_tor: false, is_proxy: true, is_datacenter: false, risk_score: 42 }
+            })
+          };
+        }
+        if (url.includes('proxycheck.io/v2/128.241.19.124')) {
+          return {
+            responseCode: 200,
+            result: JSON.stringify({
+              status: 'ok',
+              '128.241.19.124': {
+                asn: 'AS2914', provider: 'NTT America, Inc.', organisation: 'NTT Communications',
+                country: 'United States', isocode: 'US', region: 'California', city: 'Los Angeles',
+                proxy: 'no', type: 'Residential', risk: 15
+              }
+            })
+          };
+        }
+        if (url.includes('my.ippure.com/v1/info')) {
+          return {
+            responseCode: 200,
+            result: JSON.stringify({
+              ip: ipPureIp, asn: 2914, asOrganization: 'NTT DATA',
+              country: 'United States', countryCode: 'US', region: 'California', city: 'Los Angeles',
+              fraudScore: 28, isResidential: false, isBroadcast: false
+            })
+          };
+        }
+        if (url.includes('scamalytics.com/ip/128.241.19.124')) {
+          if (!scamAvailable) {
+            return { responseCode: 503, result: 'Service Unavailable' };
+          }
+          return {
+            responseCode: 200,
+            result: '<html><pre>{"score":"11","is_blacklisted_external":false}</pre><table>' +
+              '<tr><th>Country Code</th><td>US</td></tr>' +
+              '<tr><th>ASN</th><td><a>2914</a></td></tr>' +
+              '<tr><th>Datacenter</th><td><div class="risk yes">Yes</div></td></tr>' +
+              '<tr><th>IPsum</th><td><div class="risk yes">Yes</div></td></tr>' +
+              '<tr><th>Residential Proxy</th><td><div class="risk no">No</div></td></tr>' +
+              '<tr><th>Anonymizing VPN</th><td><div class="risk no">No</div></td></tr>' +
+              '<tr><th>Tor Exit Node</th><td><div class="risk no">No</div></td></tr>' +
+              '<tr><th>Search Engine Robot</th><td><div class="risk no">No</div></td></tr>' +
+              '<tr><th>Firehol</th><td><div class="risk no">No</div></td></tr>' +
+              '<tr><th>IP2ProxyLite</th><td><div class="risk no">No</div></td></tr>' +
+              '<tr><th>Spamhaus</th><td><div class="risk no">No</div></td></tr>' +
+              '<tr><th>X4Bnet Spambot</th><td><div class="risk no">No</div></td></tr>' +
+              '</table></html>'
+          };
+        }
+        if (url.includes('rdap.arin.net/registry/ip/128.241.19.124')) {
+          if (rdapReturnsNoCountry) {
+            return { responseCode: 200, result: JSON.stringify({ name: 'NO-COUNTRY-NET' }) };
+          }
+          return {
+            responseCode: 200,
+            result: JSON.stringify({
+              name: 'NTTA-128-241',
+              entities: [
+                {
+                  roles: ['registrant'],
+                  vcardArray: ['vcard', [
+                    ['adr', { label: '15809 Bear Creek Pkwy\nRedmond\nWA\n98052\nUnited States' }, 'text', ['', '', '', '', '', '', '']]
+                  ]]
+                }
+              ]
+            })
+          };
+        }
+        if (url.includes('rdap.apnic.net') || url.includes('rdap.db.ripe.net')) {
+          return { responseCode: 404, result: '{}' };
+        }
+        if (url.includes('ip.guide/128.241.19.124')) {
+          return {
+            responseCode: 200,
+            result: JSON.stringify({
+              network: { autonomous_system: { asn: 2914, country: 'HK', rir: 'APNIC' } }
+            })
+          };
+        }
+        if (url.includes('ipwho.is/128.241.19.124')) {
+          return {
+            responseCode: 200,
+            result: JSON.stringify({
+              success: true, ip: '128.241.19.124', country: 'United States', country_code: 'US',
+              connection: { asn: 2914, isp: 'NTT America, Inc.', org: 'NTT America, Inc.', type: 'isp', rir: 'arin' }
+            })
+          };
+        }
+        return { responseCode: 200, result: '{}' };
+      }
+    }
+  });
+
+  try {
+    const Svc = r.IpPurityService;
+    // Unit checks for new RDAP / country helpers
+    assert.equal(Svc.countryNameToIso('United States of America'), 'US');
+    assert.equal(Svc.countryNameToIso('Hong Kong SAR'), 'HK');
+    assert.equal(Svc.countryNameToIso('de'), 'DE');
+    assert.equal(Svc.parseRdapCountry({
+      entities: [{ roles: ['registrant'], vcardArray: ['vcard', [['adr', { label: '1600 Amphitheatre\nMountain View\nCA\nUnited States' }, 'text', ['', '', '', '', '', '', '']]]] }]
+    }), 'US');
+    assert.equal(Svc.evaluateNativeStatus('US', '', ['US', 'US'], 'broadcast').nativeKind, 'broadcast');
+    assert.equal(Svc.evaluateNativeStatus('US', '', ['US', 'US'], 'native').nativeKind, 'native');
+
+    // Run 1: Scamalytics down, ARIN RDAP omits top-level country (uses registrant vCard!)
+    const rep1 = await Svc.getInstance().runFullCheckAsync({
+      channel: 'direct', isVpnRunning: false, mixedPort: 0, activeNodeName: ''
+    });
+    assert.equal(rep1.phase, 'completed');
+    assert.equal(rep1.registeredCountryCode, 'US');
+    assert.equal(rep1.netblockName, 'NTTA-128-241');
+    assert.equal(rep1.nativeKind, 'native');
+    assert.equal(rep1.factorProxy, true, 'ipquery.io is_proxy=true must trigger Proxy risk factor');
+    assert.equal(rep1.factorServer, true, 'IPPure isResidential=false must flag server/IDC');
+    assert.equal(rep1.fraudScore, 28, 'IPPure fraudScore should populate hero bar when Scamalytics is unavailable');
+    assert.equal(rep1.fraudScoreSource, 'IPPure');
+    assert.ok(seenIpSbUserAgents.length > 0 && seenIpSbUserAgents.every(ua => !ua.toLowerCase().includes('curl/')), 'api.ip.sb must use browser UA to avoid 403');
+    assert.ok(rep1.sourceMatrix.some(row => row.sourceName === 'MaxMind (IP.SB)'), 'MaxMind (IP.SB) row must succeed');
+    assert.ok(rep1.sourceMatrix.some(row => row.sourceName === 'ipquery.io' && row.proxy === 'yes'));
+    assert.ok(rep1.sourceMatrix.some(row => row.sourceName === 'proxycheck.io' && row.proxy === 'no'));
+    assert.ok(rep1.sourceMatrix.some(row => row.sourceName === 'IPPure' && row.server === 'yes'));
+    assert.ok(!rep1.sourceMatrix.some(row => row.sourceName === 'ipapi.is'), 'Stripped free-tier ipapi.is row must be omitted when rich risk DBs respond');
+
+    // Run 2: Scamalytics recovers (Datacenter + IPsum), RDAP lacks country (falls back to ip.guide -> HK vs US = broadcast), mismatched IPPure ignored
+    scamAvailable = true;
+    rdapReturnsNoCountry = true;
+    ipPureIp = '9.9.9.9';
+    const rep2 = await Svc.getInstance().runFullCheckAsync({
+      channel: 'direct', isVpnRunning: false, mixedPort: 0, activeNodeName: ''
+    });
+    assert.equal(rep2.fraudScore, 11);
+    assert.equal(rep2.fraudScoreSource, 'Scamalytics');
+    assert.equal(rep2.factorAbuser, true, 'Scamalytics IPsum=Yes must trigger Abuse risk factor');
+    assert.ok(rep2.reputation.listedZones.some(z => z.zone === 'ipsum.stamparm'));
+    assert.equal(rep2.registeredCountryCode, 'HK', 'ip.guide fallback must supply AS country when RDAP omits country');
+    assert.equal(rep2.nativeKind, 'broadcast');
+    assert.ok(!rep2.sourceMatrix.some(row => row.sourceName === 'IPPure'), 'Mismatched IPPure exit IP must never pollute report');
+  } finally { r.dispose(); }
+});
+
+test('Real-device polish: deduplicated region/city, Disney+ skypeuripreview false-positive fix, SMTP close fail-fast, and IPIP Chinese country code', async () => {
+  const closeRegistered = [];
+  const r = runtime({
+    loaded: true,
+    realTimers: true,
+    vpnHooks: {
+      httpHandler: async (url) => {
+        if (url.includes('ip-api.com/json/')) {
+          return {
+            responseCode: 200,
+            result: JSON.stringify({
+              status: 'success', query: '128.241.19.124', country: 'United States', countryCode: 'US',
+              regionName: 'California', city: 'Los Angeles', isp: 'NTT America, Inc.', org: 'NTT America',
+              as: 'AS2914 NTT America, Inc.', mobile: false, proxy: false, hosting: false
+            })
+          };
+        }
+        if (url.includes('myip.ipip.net/json')) {
+          return {
+            responseCode: 200,
+            result: JSON.stringify({ ret: 'ok', data: { ip: '128.241.19.124', location: ['美国', '加利福尼亚州', '洛杉矶', '', 'ntt.com'] } })
+          };
+        }
+        if (url.includes('disneyplus.com')) {
+          // Real Disney+ HTML snippet containing "skypeuripreview" and "region":"us"
+          return {
+            responseCode: 200,
+            result: '<html><script>const bots={teamsbot:"skypeuripreview"};const cfg={"region":"us"};</script></html>'
+          };
+        }
+        return { responseCode: 200, result: '{}' };
+      },
+      tcpConnect: () => {
+        closeRegistered.push(true);
+        return Promise.reject(new Error('peer closed'));
+      }
+    }
+  });
+  try {
+    const rep = await r.IpPurityService.getInstance().runFullCheckAsync({
+      channel: 'proxy', isVpnRunning: true, mixedPort: 7890, activeNodeName: 'US-Node'
+    });
+    assert.equal(rep.region, 'California', 'Region seed must not fold city into region string');
+    assert.equal(rep.city, 'Los Angeles');
+    assert.equal(rep.domesticDirectExit.countryCode, 'US', 'IPIP.net Chinese country name must map to ISO code');
+    const disney = rep.mediaUnlocks.find(m => m.id === 'disney');
+    assert.equal(disney.status, 'unlocked', 'skypeuripreview must never trigger Disney+ preview_region');
+    assert.equal(disney.regionCode, 'US', 'Disney+ must extract "region":"us"');
+    assert.ok(closeRegistered.length >= 6, 'SMTP sockets must probe cleanly');
   } finally { r.dispose(); }
 });
 

@@ -37,6 +37,46 @@ interface TempProxyGroupFields {
 }
 
 export class YamlProfileParser {
+  static getDirectSampleYaml(): string {
+    return `mixed-port: 7890
+allow-lan: false
+mode: rule
+log-level: info
+ipv6: false
+unified-delay: true
+tcp-concurrent: true
+
+proxies: []
+
+proxy-groups:
+  - name: 默认策略
+    type: select
+    proxies:
+      - DIRECT
+      - REJECT
+  - name: 广告拦截
+    type: select
+    proxies:
+      - REJECT
+      - DIRECT
+  - name: 漏网之鱼
+    type: select
+    proxies:
+      - 默认策略
+      - DIRECT
+      - REJECT
+
+rules:
+  - DOMAIN-SUFFIX,example.invalid,广告拦截
+  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
+  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+  - GEOIP,CN,DIRECT
+  - MATCH,漏网之鱼
+`;
+  }
+
   static getBlankCustomYaml(): string {
     return `mixed-port: 7890
 allow-lan: false
@@ -278,6 +318,7 @@ rules:
 
     // 2. Parse Clash / mihomo YAML sections
     let currentSection: string = '';
+    let hasExplicitMixedPort: boolean = false;
     let currentNode: TempProxyNodeFields | null = null;
     let currentGroup: TempProxyGroupFields | null = null;
     const rawGroups: TempProxyGroupFields[] = [];
@@ -333,7 +374,13 @@ rules:
         const val: string = trimmed.substring(colonIdx + 1).trim();
         currentSection = key;
 
-        if (key === 'mixed-port' || key === 'port') {
+        if (key === 'mixed-port') {
+          const p: number = parseInt(val, 10);
+          if (!isNaN(p) && p > 0 && p < 65536) {
+            result.mixedPort = p;
+            hasExplicitMixedPort = true;
+          }
+        } else if (key === 'port' && !hasExplicitMixedPort) {
           const p: number = parseInt(val, 10);
           if (!isNaN(p) && p > 0 && p < 65536) {
             result.mixedPort = p;

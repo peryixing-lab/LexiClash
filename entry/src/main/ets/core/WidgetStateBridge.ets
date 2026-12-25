@@ -12,6 +12,8 @@ export interface LexiWidgetSnapshot {
   profileName: string;
   trafficText: string;
   localeLang: string;
+  accentHex: string;
+  onAccentHex: string;
   updatedAt: number;
 }
 
@@ -90,6 +92,8 @@ export class WidgetStateBridge {
       profileName: isEn ? 'No profile' : '未添加配置',
       trafficText: '0 B',
       localeLang: localeLang,
+      accentHex: '',
+      onAccentHex: '',
       updatedAt: 0
     };
   }
@@ -142,6 +146,8 @@ export class WidgetStateBridge {
         trafficText: typeof parsed.trafficText === 'string' && parsed.trafficText.length > 0
           ? parsed.trafficText : '0 B',
         localeLang: locale,
+        accentHex: typeof parsed.accentHex === 'string' && parsed.accentHex.length === 7 ? parsed.accentHex : '',
+        onAccentHex: typeof parsed.onAccentHex === 'string' && parsed.onAccentHex.length === 7 ? parsed.onAccentHex : '',
         updatedAt: typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : 0
       };
     } catch (_missing) {

@@ -8,6 +8,7 @@ export interface LexiVideoSource {
   width: number;
   height: number;
   rotation: number;
+  hasAudio?: boolean;
 }
 
 export interface LexiVideoExportOptions {
@@ -32,16 +33,21 @@ export interface LexiVideoExportSnapshot {
   actualStartMs: number;
   actualEndMs: number;
   background: boolean;
+  outputWidth?: number;
+  outputHeight?: number;
+  outputDurationMs?: number;
+  remuxOnly?: boolean;
 }
 
 export class VideoEditingModel {
   static emptySource(): LexiVideoSource {
-    return { uri: '', name: '', durationMs: 0, width: 0, height: 0, rotation: 0 };
+    return { uri: '', name: '', durationMs: 0, width: 0, height: 0, rotation: 0, hasAudio: true };
   }
 
   static idle(): LexiVideoExportSnapshot {
     return { phase: 'idle', progress: 0, message: '选择视频，制作你的片段', outputUri: '', outputPath: '',
-      outputBytes: 0, actualStartMs: 0, actualEndMs: 0, background: false };
+      outputBytes: 0, actualStartMs: 0, actualEndMs: 0, background: false, outputWidth: 0, outputHeight: 0,
+      outputDurationMs: 0, remuxOnly: false };
   }
 
   static busy(phase: LexiVideoExportPhase): boolean {

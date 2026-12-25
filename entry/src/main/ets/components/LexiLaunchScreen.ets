@@ -1,6 +1,7 @@
 // LexiLaunchScreen.ets — Concentric Halo & Progressive Step Launch Screen (modeled on LexiNote-Harmony)
 import { curves } from '@kit.ArkUI';
 import { FlClashColorPalette, I18n, ThemeManager } from '../common/ThemeManager';
+import { TypeScale } from '../common/DesignTokens';
 
 @Component
 export struct LexiLaunchScreen {
@@ -131,7 +132,7 @@ export struct LexiLaunchScreen {
         .objectFit(ImageFit.Contain)
         .shadow({
           radius: 24,
-          color: this.palette.isDark ? '#38000000' : '#1E000000',
+          color: this.palette.shadow,
           offsetX: 0,
           offsetY: 8
         })
@@ -162,7 +163,7 @@ export struct LexiLaunchScreen {
           this.brandMark()
 
           Text(I18n.t('appName', this.localeLang))
-            .fontSize(this.compact() ? 26 : 30)
+            .fontSize(this.compact() ? TypeScale.NUMBER : TypeScale.HERO)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.palette.onSurface)
             .letterSpacing(0.3)
@@ -172,13 +173,13 @@ export struct LexiLaunchScreen {
           Column({ space: this.compact() ? 12 : 16 }) {
             if (this.errorMessage.length > 0) {
               Text(this.localeLang === 'en_US' ? 'Unable to initialize workspace' : '代理环境暂时未能初始化')
-                .fontSize(14)
+                .fontSize(TypeScale.BODY)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.onSurface)
                 .textAlign(TextAlign.Center)
 
               Text(this.errorMessage)
-                .fontSize(12)
+                .fontSize(TypeScale.CAPTION)
                 .lineHeight(20)
                 .fontColor(this.palette.onSurfaceVariant)
                 .textAlign(TextAlign.Center)
@@ -187,7 +188,7 @@ export struct LexiLaunchScreen {
               Button(this.localeLang === 'en_US' ? 'Retry' : '重新加载', { type: ButtonType.Capsule })
                 .height(44)
                 .padding({ left: 28, right: 28 })
-                .fontSize(14)
+                .fontSize(TypeScale.BODY)
                 .fontWeight(FontWeight.Medium)
                 .backgroundColor(this.palette.primary)
                 .fontColor(this.palette.onPrimary)
@@ -204,7 +205,7 @@ export struct LexiLaunchScreen {
               .accessibilityLevel('no')
 
               Text(this.stepLabel())
-                .fontSize(12)
+                .fontSize(TypeScale.CAPTION)
                 .fontColor(this.palette.onSurfaceVariant)
                 .textAlign(TextAlign.Center)
                 .accessibilityText(this.stepLabel())

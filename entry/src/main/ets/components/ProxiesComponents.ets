@@ -1,11 +1,14 @@
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { ImmersiveTitleStyle } from '../common/ImmersiveTitleStyle';
-// ProxiesComponents.ets — Mobile FlClash Proxies View with Dedicated Reactive Node Cards & Node Selection
+// ProxiesComponents.ets — FlClash Proxies View with Phone & Tablet/2in1 Workspace Support
 
 import { ImmersiveNavDestination, ImmersiveTitlePage } from './ImmersiveTitlePage';
 import { BackNavigationCoordinator, ImmersiveBackButton, ImmersivePageTransition } from './ImmersiveBackButton';
 import { LexiLazyDataSource } from '../common/LazyDataSource';
 import { ResponsiveLayout } from '../common/ResponsiveLayout';
+import { WORKSPACE_MAX_WIDTH, WORKSPACE_TOOL_MAX_WIDTH, WorkspaceLayout } from '../common/WorkspaceLayout';
 import { FlClashColorPalette, I18n, ThemeManager } from '../common/ThemeManager';
+import { Radius, TypeScale } from '../common/DesignTokens';
 import {
   ProxiesSortKind,
   ProxiesViewStyle,
@@ -71,13 +74,13 @@ export struct ProxyNodeCardItem {
       Row({ space: 8 }) {
         if (!this.hasFlagEmoji(this.nodeName)) {
           Text(this.getRegionFlag(this.nodeRegion))
-            .fontSize(15)
+            .fontSize(TypeScale.BODY)
         }
 
         Text(this.nodeName)
-          .fontSize(14)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.isSelected ? this.palette.primary : this.palette.onSurface)
+          .fontSize(TypeScale.BODY)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.isSelected ? this.palette.primaryText : this.palette.onSurface)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
@@ -103,46 +106,43 @@ export struct ProxyNodeCardItem {
       .width('100%')
       .alignItems(VerticalAlign.Center)
 
-      Row({ space: 6 }) {
+      Row({ space: 4 }) {
         Text(this.nodeProtocol)
-          .fontSize(11)
+          .layoutWeight(1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .fontSize(TypeScale.CAPTION)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.onSurfaceVariant)
-          .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-          .backgroundColor(this.palette.block)
-          .borderRadius(8)
+          .textAlign(TextAlign.Start)
 
         Text(this.isFavorite ? '★' : '☆')
-          .fontSize(13)
+          .fontSize(TypeScale.SUB)
           .fontColor(this.isFavorite ? this.palette.warn : this.palette.onSurfaceVariant)
-          .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+          .padding({ left: 4, right: 4, top: 2, bottom: 2 })
           .onClick((): void => {
             this.onToggleFavorite(this.nodeName);
           })
 
         Text('ⓘ')
-          .fontSize(12)
+          .fontSize(TypeScale.CAPTION)
           .fontColor(this.palette.onSurfaceVariant)
           .padding({ left: 4, right: 4, top: 2, bottom: 2 })
           .onClick((): void => {
             this.onInspectNode(this.nodeName);
           })
 
-        Blank()
-
-        Row({ space: 4 }) {
-          if (this.nodeDelayMs > 0 || this.nodeDelayMs < 0) {
-            Circle({ width: 6, height: 6 })
-              .fill(ThemeManager.delayColor(this.nodeDelayMs, this.palette))
-          }
+        Row() {
           Text(this.getDelayText())
-            .fontSize(12)
-            .fontWeight(FontWeight.Bold)
+            .fontSize(TypeScale.CAPTION)
+            .fontFeature('"tnum" on')
+            .maxLines(1)
+            .fontWeight(FontWeight.Medium)
             .fontColor(ThemeManager.delayColor(this.nodeDelayMs, this.palette))
         }
-        .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+        .padding({ left: 4, right: 4, top: 4, bottom: 4 })
         .backgroundColor(this.palette.block)
-        .borderRadius(10)
+        .borderRadius(Radius.S)
         .onClick((): void => {
           this.onTestNodeDelay(this.nodeName);
         })
@@ -153,11 +153,12 @@ export struct ProxyNodeCardItem {
     .width('100%')
     .padding(14)
     .backgroundColor(this.palette.card)
-    .borderRadius(22)
+    .borderRadius(Radius.XL)
     .border({
       width: this.isSelected ? 1.5 : 0,
       color: this.isSelected ? this.palette.primary : Color.Transparent
     })
+    .hoverEffect(HoverEffect.Highlight)
     .onClick((): void => {
       this.onSelectNode(this.nodeName);
     })
@@ -176,17 +177,18 @@ export struct ProxyGroupChipItem {
   build() {
     Row({ space: 6 }) {
       Text(this.groupName)
-        .fontSize(13)
-        .fontWeight(FontWeight.Bold)
+        .fontSize(TypeScale.SUB)
+        .fontWeight(FontWeight.Medium)
         .fontColor(this.isSelected ? this.palette.onPrimary : this.palette.onSurface)
       Text(this.groupType)
-        .fontSize(10)
+        .fontSize(TypeScale.MICRO)
         .fontColor(this.isSelected ? this.palette.onPrimary : this.palette.onSurfaceVariant)
         .opacity(0.85)
     }
     .padding({ left: 14, right: 14, top: 8, bottom: 8 })
     .backgroundColor(this.isSelected ? this.palette.primary : this.palette.card)
-    .borderRadius(18)
+    .borderRadius(Radius.L)
+    .hoverEffect(HoverEffect.Highlight)
     .onClick((): void => {
       this.onSelectGroup(this.groupId);
     })
@@ -298,32 +300,32 @@ export struct ProxyGroupListCard {
       Row({ space: 10 }) {
         Stack({ alignContent: Alignment.Center }) {
           Text(this.iconText)
-            .fontSize(14)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette.primary)
+            .fontSize(TypeScale.BODY)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.primaryText)
         }
         .width(36)
         .height(36)
-        .borderRadius(12)
+        .borderRadius(Radius.M)
         .backgroundColor(this.palette.primarySoft)
 
         Column({ space: 2 }) {
           Row({ space: 6 }) {
             Text(this.groupName)
-              .fontSize(15)
+              .fontSize(TypeScale.HEADLINE)
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette.onSurface)
             Text(this.groupType)
-              .fontSize(11)
+              .fontSize(TypeScale.CAPTION)
               .fontColor(this.palette.onSurfaceVariant)
               .padding({ left: 6, right: 6, top: 2, bottom: 2 })
               .backgroundColor(this.palette.block)
-              .borderRadius(8)
+              .borderRadius(Radius.S)
           }
           Text(this.getActiveSelectedName())
-            .fontSize(12)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette.primary)
+            .fontSize(TypeScale.CAPTION)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.primaryText)
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
@@ -335,10 +337,11 @@ export struct ProxyGroupListCard {
           .fontColor([this.palette.onSurfaceVariant])
       }
       .width('100%')
-      .padding(16)
+      .padding(ResponsiveLayout.cardPadding(this.windowWidthVp))
       .backgroundColor(this.palette.card)
-      .borderRadius(24)
+      .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
       .alignItems(VerticalAlign.Center)
+      .hoverEffect(HoverEffect.Highlight)
       .onClick((): void => {
         this.onToggleExpand(this.groupId);
       })
@@ -346,7 +349,7 @@ export struct ProxyGroupListCard {
       if (this.isExpanded) {
         if (this.getFilteredNodes().length === 0) {
           Text(this.store.localeLang === 'en_US' ? 'No matching nodes' : '没有匹配的节点')
-            .fontSize(12)
+            .fontSize(TypeScale.CAPTION)
             .fontColor(this.palette.onSurfaceVariant)
             .width('100%')
             .textAlign(TextAlign.Center)
@@ -385,9 +388,14 @@ export struct ProxyGroupListCard {
               (node: ProxyNodeItem): string => `${this.groupId}_${node.id}`
             )
           }
-          .columnsTemplate(ResponsiveLayout.proxyColumnsTemplate(this.windowWidthVp))
-          .columnsGap(10)
-          .rowsGap(10)
+          .columnsTemplate(WorkspaceLayout.useWorkspace(this.windowWidthVp, deviceInfo.deviceType)
+            ? WorkspaceLayout.proxyColumnsTemplate(
+              WorkspaceLayout.bodyWidth(this.windowWidthVp, WorkspaceLayout.railWidth(this.windowWidthVp, deviceInfo.deviceType)),
+              this.isCompactCard
+            )
+            : ResponsiveLayout.proxyColumnsTemplate(this.windowWidthVp))
+          .columnsGap(WorkspaceLayout.useWorkspace(this.windowWidthVp, deviceInfo.deviceType) ? 12 : 10)
+          .rowsGap(WorkspaceLayout.useWorkspace(this.windowWidthVp, deviceInfo.deviceType) ? 12 : 10)
           .width('100%')
         }
       }
@@ -402,8 +410,12 @@ export struct ProxiesMainView {
   @Prop @Watch('onExternalRevision') revisionTick: number = 0;
   @StorageProp('lexiBottomInset') bottomInset: number = 0;
   @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
+  @StorageProp('lexiTitleButtonWidth') titleButtonWidth: number = 0;
+  @StorageProp('lexiLiquidGlass') liquidGlassEnabled: boolean = AppStateStore.getInstance().liquidGlass;
   @StorageProp('lexiProxySearchTrigger') @Watch('onSearchHotkeyTriggered') proxySearchTrigger: number = 0;
+  @StorageProp('lexiProxyQuickSearch') @Watch('onQuickSearchApplied') quickSearchToken: string = '';
   onGoAddProfile: () => void = (): void => {};
+  private lastHandledQuickSearch: string = '';
 
   @State @Watch('refreshTabNodesSource') localTick: number = 0;
   @State @Watch('refreshTabNodesSource') selectedGroupIdState: string = '';
@@ -467,8 +479,77 @@ export struct ProxiesMainView {
 
   onSearchHotkeyTriggered(): void {
     if (this.proxySearchTrigger > 0) {
+      if (this.useWorkspace()) {
+        try {
+          this.getUIContext().getFocusController().requestFocus('workspace-search-proxies');
+        } catch (_err) {}
+      } else {
+        this.showSearchBar = true;
+      }
+    }
+  }
+
+  onQuickSearchApplied(): void {
+    const token: string = this.quickSearchToken;
+    if (token.length === 0 || token === this.lastHandledQuickSearch) {
+      return;
+    }
+    this.lastHandledQuickSearch = token;
+    const sep: number = token.lastIndexOf('@');
+    const query: string = sep >= 0 ? token.substring(0, sep) : token;
+    this.searchKeyword = query;
+    if (!this.useWorkspace() && query.length > 0) {
       this.showSearchBar = true;
     }
+  }
+
+  private useWorkspace(): boolean {
+    return WorkspaceLayout.useWorkspace(this.windowWidthVp, deviceInfo.deviceType);
+  }
+
+  private railWidth(): number {
+    const wsWidth: number = WorkspaceLayout.railWidth(this.windowWidthVp, deviceInfo.deviceType);
+    if (wsWidth > 0) {
+      return wsWidth;
+    }
+    return ResponsiveLayout.isExpanded(this.windowWidthVp) ? 80 : 0;
+  }
+
+  private bodyWidth(): number {
+    return WorkspaceLayout.bodyWidth(this.windowWidthVp, this.railWidth());
+  }
+
+  private workspaceHeaderHeight(): number {
+    return WorkspaceLayout.headerHeight(this.useWorkspace(), this.titleButtonWidth);
+  }
+
+  private workspaceSidePadding(): number {
+    return WorkspaceLayout.sidePadding(this.windowWidthVp, this.railWidth());
+  }
+
+  private workspaceHeaderRightPadding(): number {
+    if (this.titleButtonWidth > 0) {
+      return Math.max(16, this.workspaceSidePadding() - this.titleButtonWidth);
+    }
+    return this.workspaceSidePadding();
+  }
+
+  private proxiesSubtitle(): string {
+    const _tick: number = this.localTick + this.revisionTick;
+    if (_tick < 0) {
+      return '';
+    }
+    const isEn: boolean = this.store.localeLang === 'en_US';
+    const grp: ProxyGroupItem | null = this.getCurrentGroup();
+    if (grp === null) {
+      return isEn ? 'Add a profile to manage proxy groups and nodes' : '添加配置后即可管理策略组与节点';
+    }
+    const groupCount: number = this.store.proxyGroups.length;
+    const nodeCount: number = grp.nodeNames.length;
+    const activeNode: string = this.selectedNodeNameState || grp.selectedName;
+    return isEn
+      ? `${groupCount} groups · ${nodeCount} nodes · ${activeNode}`
+      : `${groupCount} 个策略组 · ${nodeCount} 个节点 · 当前：${activeNode}`;
   }
 
   private pickFastestInCurrentGroup(): void {
@@ -487,7 +568,8 @@ export struct ProxiesMainView {
     } catch (_err) {}
   }
 
-  private availableProtocols(group: ProxyGroupItem): string[] {
+  private availableProtocols(group: ProxyGroupItem | null): string[] {
+    if (group === null) { return []; }
     const set: Set<string> = new Set<string>();
     for (let i: number = 0; i < group.nodeNames.length; i++) {
       const node: ProxyNodeItem | null = this.store.getNodeByName(group.nodeNames[i]);
@@ -498,7 +580,8 @@ export struct ProxiesMainView {
     return ['ALL'].concat(Array.from(set).sort());
   }
 
-  private availableRegions(group: ProxyGroupItem): string[] {
+  private availableRegions(group: ProxyGroupItem | null): string[] {
+    if (group === null) { return []; }
     const set: Set<string> = new Set<string>();
     for (let i: number = 0; i < group.nodeNames.length; i++) {
       const node: ProxyNodeItem | null = this.store.getNodeByName(group.nodeNames[i]);
@@ -563,6 +646,7 @@ export struct ProxiesMainView {
         this.expandedGroupIds = prunedExpanded;
       }
     } else {
+      this.inspectedNodeName = '';
       this.selectedGroupIdState = '';
       this.selectedNodeNameState = '';
       this.expandedGroupIds = [];
@@ -589,6 +673,11 @@ export struct ProxiesMainView {
     return this.store.proxyGroups.length > 0 ? this.store.proxyGroups[0] : null;
   }
 
+  private currentGroupLabel(): string {
+    const group: ProxyGroupItem | null = this.getCurrentGroup();
+    return group === null ? '' : `${group.name} (${group.groupType})`;
+  }
+
   private getProxyGroupsReactive(): ProxyGroupItem[] {
     const _tick: number = this.localTick + this.revisionTick + this.selectedGroupIdState.length + this.selectedNodeNameState.length;
     return _tick >= 0 ? this.store.proxyGroups : [];
@@ -597,13 +686,6 @@ export struct ProxiesMainView {
   private isTabViewStyle(): boolean {
     const _tick: number = this.localTick + this.revisionTick;
     return _tick >= 0 && this.store.proxiesViewStyle === 'tab';
-  }
-
-  private isNodeSelectedInGroup(grp: ProxyGroupItem, nodeName: string): boolean {
-    const _tick: number = this.localTick + this.revisionTick + this.selectedGroupIdState.length + this.selectedNodeNameState.length;
-    const freshGrp: ProxyGroupItem | null = this.store.getGroupById(grp.id);
-    const activeSelected: string = freshGrp !== null ? freshGrp.selectedName : grp.selectedName;
-    return _tick >= 0 && activeSelected === nodeName;
   }
 
   private getGroupSelectedName(grp: ProxyGroupItem): string {
@@ -808,94 +890,229 @@ export struct ProxiesMainView {
 
   @Builder
   mainHeader() {
-    Row({ space: 10 }) {
-      Text(I18n.t('proxies', this.store.localeLang))
-        .fontSize(26)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.palette.onSurface)
+    if (this.useWorkspace()) {
+      Row({ space: 10 }) {
+        Column({ space: 4 }) {
+          Text(I18n.t('proxies', this.store.localeLang))
+            .fontSize(TypeScale.NUMBER)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette.onSurface)
+            .maxLines(1)
+          Text(this.proxiesSubtitle())
+            .fontSize(TypeScale.SUB)
+            .fontColor(this.palette.onSurfaceVariant)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
         .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
 
-      if (this.hasActiveGroups() || this.store.profiles.length > 0) {
-        Button('链式')
-          .id('open-proxy-chain')
-          .fontSize(12).height(34).fontColor(this.palette.primary).backgroundColor(this.palette.primarySoft)
-          .onClick((): void => { this.openChainModeWithConfirm(); })
-        if (this.getCurrentGroup() !== null) {
-          Row({ space: 5 }) {
-            SymbolGlyph($r('sys.symbol.bolt_fill'))
-              .fontSize(15)
-              .fontColor([this.palette.primary])
-              .rotate({ angle: this.getCurrentGroup()!.isTestingGroup ? 360 : 0 })
-              .animation({ duration: 500, curve: Curve.EaseInOut })
-            Text(this.getCurrentGroup()!.isTestingGroup
-              ? (this.store.localeLang === 'en_US' ? 'Testing...' : '测速中')
-              : (this.store.localeLang === 'en_US' ? 'Test' : '测速'))
-              .fontSize(12)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette.primary)
+        if (this.hasActiveGroups() || this.store.profiles.length > 0) {
+          Row() {
+            SymbolGlyph($r('sys.symbol.magnifyingglass'))
+              .fontSize(16)
+              .fontColor([this.palette.onSurfaceVariant])
+              .margin({ left: 14, right: 8 })
+            TextInput({
+              placeholder: this.store.localeLang === 'en_US' ? 'Search nodes or protocol…' : '搜索代理节点或协议…',
+              text: this.searchKeyword
+            })
+              .id('workspace-search-proxies')
+              .layoutWeight(1)
+              .height(42)
+              .fontSize(TypeScale.SUB)
+              .padding({ left: 0, right: 8 })
+              .fontColor(this.palette.onSurface)
+              .placeholderColor(this.palette.onSurfaceVariant)
+              .backgroundColor(Color.Transparent)
+              .cancelButton({ style: CancelButtonStyle.INPUT })
+              .onChange((val: string): void => {
+                this.searchKeyword = val;
+              })
           }
-          .height(34)
-          .padding({ left: 12, right: 12 })
-          .borderRadius(17)
-          .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.store.liquidGlass, true))
-          .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.store.liquidGlass, true))
+          .width(Math.min(260, Math.max(140, Math.floor((this.bodyWidth() - this.titleButtonWidth) * 0.27))))
+          .height(42)
+          .backgroundColor(this.palette.card)
+          .borderRadius(21)
+
+          Button(this.store.localeLang === 'en_US' ? 'Chain' : '链式')
+            .id('open-proxy-chain-workspace')
+            .fontSize(TypeScale.SUB)
+            .height(40)
+            .padding({ left: 14, right: 14 })
+            .borderRadius(20)
+            .fontColor(this.palette.primaryText)
+            .backgroundColor(this.palette.primarySoft)
+            .hoverEffect(HoverEffect.Highlight)
+            .onClick((): void => { this.openChainModeWithConfirm(); })
+
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph($r('sys.symbol.plus'))
+              .fontSize(16)
+              .fontColor([this.showAddNodePanel ? this.palette.primary : this.palette.onSurface])
+          }
+          .width(40)
+          .height(40)
+          .padding(0)
+          .backgroundColor(this.showAddNodePanel ? this.palette.primarySoft : this.palette.card)
+          .hoverEffect(HoverEffect.Highlight)
+          .accessibilityText(this.store.localeLang === 'en_US' ? 'Import nodes' : '导入节点')
           .onClick((): void => {
-            const grp: ProxyGroupItem | null = this.getCurrentGroup();
-            if (grp !== null) {
-              this.store.testGroupDelays(grp.id);
+            this.showAddNodePanel = !this.showAddNodePanel;
+          })
+
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph($r('sys.symbol.slider_horizontal_2'))
+              .fontSize(16)
+              .fontColor([this.showStylePanel ? this.palette.primary : this.palette.onSurface])
+          }
+          .width(40)
+          .height(40)
+          .padding(0)
+          .backgroundColor(this.showStylePanel ? this.palette.primarySoft : this.palette.card)
+          .hoverEffect(HoverEffect.Highlight)
+          .accessibilityText(this.store.localeLang === 'en_US' ? 'Filter and view options' : '筛选与视图选项')
+          .onClick((): void => {
+            this.showStylePanel = !this.showStylePanel;
+          })
+
+          if (this.getCurrentGroup() !== null) {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 6 }) {
+                SymbolGlyph($r('sys.symbol.bolt_fill'))
+                  .fontSize(15)
+                  .fontColor([this.palette.onPrimary])
+                  .rotate({ angle: this.getCurrentGroup()?.isTestingGroup ? 360 : 0 })
+                  .animation({ duration: 500, curve: Curve.EaseInOut })
+                Text(this.getCurrentGroup()?.isTestingGroup
+                  ? (this.store.localeLang === 'en_US' ? 'Testing…' : '测速中')
+                  : (this.store.localeLang === 'en_US' ? 'Test Delay' : '测速'))
+                  .fontSize(TypeScale.SUB)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.onPrimary)
+              }
+              .padding({ left: 16, right: 16 })
+            }
+            .height(42)
+            .borderRadius(21)
+            .backgroundColor(this.palette.primary)
+            .hoverEffect(HoverEffect.Highlight)
+            .onClick((): void => {
+              const grp: ProxyGroupItem | null = this.getCurrentGroup();
+              if (grp !== null) {
+                this.store.testGroupDelays(grp.id);
+              }
+            })
+          }
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .padding({
+        left: this.workspaceSidePadding(),
+        right: this.workspaceHeaderRightPadding()
+      })
+      .alignItems(VerticalAlign.Center)
+    } else {
+      Row({ space: 10 }) {
+        Text(I18n.t('proxies', this.store.localeLang))
+          .fontSize(TypeScale.NUMBER)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette.onSurface)
+          .layoutWeight(1)
+
+        if (this.hasActiveGroups() || this.store.profiles.length > 0) {
+          Button(this.store.localeLang === 'en_US' ? 'Chain' : '链式', {
+            type: ButtonType.Normal,
+            buttonStyle: ButtonStyleMode.TEXTUAL
+          })
+            .id('open-proxy-chain')
+            .fontSize(TypeScale.CAPTION)
+            .fontWeight(FontWeight.Medium)
+            .height(34)
+            .padding({ left: 12, right: 12 })
+            .borderRadius(17)
+            .fontColor(ImmersiveTitleStyle.foreground(this.palette, this.liquidGlassEnabled, false))
+            .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
+            .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, false))
+            .onClick((): void => { this.openChainModeWithConfirm(); })
+          if (this.getCurrentGroup() !== null) {
+            Row({ space: 4 }) {
+              SymbolGlyph($r('sys.symbol.bolt_fill'))
+                .fontSize(15)
+                .fontColor([ImmersiveTitleStyle.foreground(this.palette, this.liquidGlassEnabled, true)])
+                .rotate({ angle: this.getCurrentGroup()?.isTestingGroup ? 360 : 0 })
+                .animation({ duration: 500, curve: Curve.EaseInOut })
+              Text(this.getCurrentGroup()?.isTestingGroup
+                ? (this.store.localeLang === 'en_US' ? 'Testing...' : '测速中')
+                : (this.store.localeLang === 'en_US' ? 'Test' : '测速'))
+                .fontSize(TypeScale.CAPTION)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(ImmersiveTitleStyle.foreground(this.palette, this.liquidGlassEnabled, true))
+            }
+            .height(34)
+            .padding({ left: 12, right: 12 })
+            .borderRadius(17)
+            .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, true))
+            .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, true))
+            .onClick((): void => {
+              const grp: ProxyGroupItem | null = this.getCurrentGroup();
+              if (grp !== null) {
+                this.store.testGroupDelays(grp.id);
+              }
+            })
+          }
+
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.plus'))
+              .fontSize(16)
+              .fontColor([this.showAddNodePanel ? this.palette.primary : this.palette.onSurface])
+          }
+          .width(34)
+          .height(34)
+          .borderRadius(17)
+          .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
+          .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, false))
+          .onClick((): void => {
+            this.showAddNodePanel = !this.showAddNodePanel;
+          })
+
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.magnifyingglass'))
+              .fontSize(16)
+              .fontColor([this.showSearchBar ? this.palette.primary : this.palette.onSurface])
+          }
+          .width(34)
+          .height(34)
+          .borderRadius(17)
+          .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
+          .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, false))
+          .onClick((): void => {
+            this.showSearchBar = !this.showSearchBar;
+            if (!this.showSearchBar) {
+              this.searchKeyword = '';
             }
           })
-        }
 
-        Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.plus'))
-            .fontSize(16)
-            .fontColor([this.showAddNodePanel ? this.palette.primary : this.palette.onSurface])
-        }
-        .width(34)
-        .height(34)
-        .borderRadius(17)
-        .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.store.liquidGlass, false))
-        .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.store.liquidGlass, false))
-        .onClick((): void => {
-          this.showAddNodePanel = !this.showAddNodePanel;
-        })
-
-        Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.magnifyingglass'))
-            .fontSize(16)
-            .fontColor([this.showSearchBar ? this.palette.primary : this.palette.onSurface])
-        }
-        .width(34)
-        .height(34)
-        .borderRadius(17)
-        .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.store.liquidGlass, false))
-        .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.store.liquidGlass, false))
-        .onClick((): void => {
-          this.showSearchBar = !this.showSearchBar;
-          if (!this.showSearchBar) {
-            this.searchKeyword = '';
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.slider_horizontal_2'))
+              .fontSize(16)
+              .fontColor([this.showStylePanel ? this.palette.primary : this.palette.onSurface])
           }
-        })
-
-        Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.slider_horizontal_2'))
-            .fontSize(16)
-            .fontColor([this.showStylePanel ? this.palette.primary : this.palette.onSurface])
+          .width(34)
+          .height(34)
+          .borderRadius(17)
+          .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
+          .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, false))
+          .onClick((): void => {
+            this.showStylePanel = !this.showStylePanel;
+          })
         }
-        .width(34)
-        .height(34)
-        .borderRadius(17)
-        .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.store.liquidGlass, false))
-        .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.store.liquidGlass, false))
-        .onClick((): void => {
-          this.showStylePanel = !this.showStylePanel;
-        })
       }
+      .width('100%')
+      .padding({ left: 18, right: 18 })
+      .alignItems(VerticalAlign.Center)
     }
-    .width('100%')
-    .padding({ left: 18, right: 18 })
-    .alignItems(VerticalAlign.Center)
   }
 
   @Builder
@@ -903,14 +1120,14 @@ export struct ProxiesMainView {
     Row({ space: 10 }) {
       ImmersiveBackButton({
         palette: this.palette,
-        immersiveEnabled: this.store.liquidGlass,
+        immersiveEnabled: this.liquidGlassEnabled,
         onBack: (): void => {
           this.exitChainMode();
         }
       })
 
       Text('链式代理模式')
-        .fontSize(26)
+        .fontSize(TypeScale.NUMBER)
         .fontWeight(FontWeight.Bold)
         .fontColor(this.palette.onSurface)
         .layoutWeight(1)
@@ -923,18 +1140,24 @@ export struct ProxiesMainView {
   @Builder
   chainBody() {
     Column() {
-      ProxyChainPanel({
-        palette: this.palette,
-        revisionTick: this.localTick + this.revisionTick,
-        onExitChainMode: (): void => {
-          this.exitChainMode();
-        }
-      })
-        .layoutWeight(1)
-        .width('100%')
+      Column() {
+        ProxyChainPanel({
+          palette: this.palette,
+          revisionTick: this.localTick + this.revisionTick,
+          onExitChainMode: (): void => {
+            this.exitChainMode();
+          }
+        })
+          .layoutWeight(1)
+          .width('100%')
+      }
+      .width('100%')
+      .constraintSize({ maxWidth: this.useWorkspace() ? WORKSPACE_TOOL_MAX_WIDTH : '100%' })
+      .layoutWeight(1)
     }
     .width('100%')
     .height('100%')
+    .alignItems(HorizontalAlign.Center)
   }
 
   @Builder
@@ -949,18 +1172,18 @@ export struct ProxiesMainView {
           }
           .width(76)
           .height(76)
-          .borderRadius(28)
+          .borderRadius(Radius.SHEET)
           .backgroundColor(this.palette.card)
 
           Text(this.store.localeLang === 'en_US' ? 'No Proxies' : '暂无代理')
-            .fontSize(18)
+            .fontSize(TypeScale.TITLE)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.palette.onSurface)
 
           Text(this.store.localeLang === 'en_US'
             ? 'Add a profile to get started'
             : '添加一个配置文件后即可开始使用')
-            .fontSize(13)
+            .fontSize(TypeScale.SUB)
             .fontColor(this.palette.onSurfaceVariant)
 
           Button() {
@@ -969,8 +1192,8 @@ export struct ProxiesMainView {
                 .fontSize(15)
                 .fontColor([this.palette.onPrimary])
               Text(this.store.localeLang === 'en_US' ? 'Add Profile' : '添加配置')
-                .fontSize(14)
-                .fontWeight(FontWeight.Bold)
+                .fontSize(TypeScale.BODY)
+                .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.onPrimary)
             }
           }
@@ -993,8 +1216,8 @@ export struct ProxiesMainView {
         if (this.showAddNodePanel) {
           Column({ space: 10 }) {
             Text('导入节点至当前配置（前置 / 后置）')
-              .fontSize(14)
-              .fontWeight(FontWeight.Bold)
+              .fontSize(TypeScale.BODY)
+              .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.onSurface)
 
             NodeImportPanel({
@@ -1005,14 +1228,15 @@ export struct ProxiesMainView {
               }
             })
           }
-          .width('92%')
-          .padding(14)
+          .width(this.useWorkspace() ? '100%' : '92%')
+          .constraintSize({ maxWidth: this.useWorkspace() ? WORKSPACE_MAX_WIDTH : '100%' })
+          .padding(16)
           .backgroundColor(this.palette.card)
-          .borderRadius(22)
+          .borderRadius(Radius.XL)
           .alignItems(HorizontalAlign.Start)
         }
 
-        if (this.showSearchBar) {
+        if (this.showSearchBar && !this.useWorkspace()) {
           Row({ space: 10 }) {
             SymbolGlyph($r('sys.symbol.magnifyingglass'))
               .fontSize(16)
@@ -1023,7 +1247,7 @@ export struct ProxiesMainView {
             })
               .layoutWeight(1)
               .height(38)
-              .fontSize(14)
+              .fontSize(TypeScale.SUB)
               .fontColor(this.palette.onSurface)
               .placeholderColor(this.palette.onSurfaceVariant)
               .backgroundColor(Color.Transparent)
@@ -1034,14 +1258,14 @@ export struct ProxiesMainView {
           .width('92%')
           .padding({ left: 14, right: 14 })
           .backgroundColor(this.palette.card)
-          .borderRadius(20)
+          .borderRadius(Radius.XL)
         }
 
         if (this.showStylePanel) {
           Column({ space: 10 }) {
             Row({ space: 8 }) {
               Text(this.store.localeLang === 'en_US' ? 'Style' : '风格')
-                .fontSize(13)
+                .fontSize(TypeScale.SUB)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.onSurfaceVariant)
                 .width(64)
@@ -1050,12 +1274,12 @@ export struct ProxiesMainView {
                 ['tab', 'list'],
                 (st: string) => {
                   Text(st === 'tab' ? '标签页' : '列表')
-                    .fontSize(12)
-                    .fontWeight(FontWeight.Bold)
+                    .fontSize(TypeScale.CAPTION)
+                    .fontWeight(FontWeight.Medium)
                     .fontColor(this.store.proxiesViewStyle === st ? this.palette.onPrimary : this.palette.onSurface)
                     .padding({ left: 12, right: 12, top: 6, bottom: 6 })
                     .backgroundColor(this.store.proxiesViewStyle === st ? this.palette.primary : this.palette.block)
-                    .borderRadius(14)
+                    .borderRadius(Radius.M)
                     .onClick((): void => {
                       this.store.proxiesViewStyle = st as ProxiesViewStyle;
                       this.store.notify();
@@ -1069,7 +1293,7 @@ export struct ProxiesMainView {
 
             Row({ space: 8 }) {
               Text(this.store.localeLang === 'en_US' ? 'Sort' : '排序')
-                .fontSize(13)
+                .fontSize(TypeScale.SUB)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.onSurfaceVariant)
                 .width(64)
@@ -1078,12 +1302,12 @@ export struct ProxiesMainView {
                 ['none', 'delay', 'name'],
                 (sk: string) => {
                   Text(sk === 'none' ? '默认' : sk === 'delay' ? '延迟' : '名称')
-                    .fontSize(12)
-                    .fontWeight(FontWeight.Bold)
+                    .fontSize(TypeScale.CAPTION)
+                    .fontWeight(FontWeight.Medium)
                     .fontColor(this.store.proxiesSortKind === sk ? this.palette.onPrimary : this.palette.onSurface)
                     .padding({ left: 12, right: 12, top: 6, bottom: 6 })
                     .backgroundColor(this.store.proxiesSortKind === sk ? this.palette.primary : this.palette.block)
-                    .borderRadius(14)
+                    .borderRadius(Radius.M)
                     .onClick((): void => {
                       this.store.proxiesSortKind = sk as ProxiesSortKind;
                       this.store.notify();
@@ -1096,7 +1320,7 @@ export struct ProxiesMainView {
 
               Row({ space: 6 }) {
                 Text('隐藏超时')
-                  .fontSize(12)
+                  .fontSize(TypeScale.CAPTION)
                   .fontColor(this.palette.onSurfaceVariant)
                 Toggle({ type: ToggleType.Switch, isOn: this.store.hideTimeoutProxies })
                   .selectedColor(this.palette.primary)
@@ -1112,27 +1336,27 @@ export struct ProxiesMainView {
             if (this.getCurrentGroup() !== null) {
               Row({ space: 8 }) {
                 Text(this.store.localeLang === 'en_US' ? 'Filter' : '筛选')
-                  .fontSize(13)
+                  .fontSize(TypeScale.SUB)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.onSurfaceVariant)
                   .width(64)
 
                 Text(this.store.localeLang === 'en_US' ? '★ Favorites' : '★ 仅收藏')
-                  .fontSize(11)
-                  .fontWeight(FontWeight.Bold)
+                  .fontSize(TypeScale.CAPTION)
+                  .fontWeight(FontWeight.Medium)
                   .fontColor(this.onlyFavorites ? this.palette.onPrimary : this.palette.onSurface)
-                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .padding({ left: 10, right: 10, top: 4, bottom: 4 })
                   .backgroundColor(this.onlyFavorites ? this.palette.primary : this.palette.block)
-                  .borderRadius(12)
+                  .borderRadius(Radius.M)
                   .onClick((): void => {
                     this.onlyFavorites = !this.onlyFavorites;
                   })
 
                 if (this.protocolFilter !== 'ALL' || this.regionFilter !== 'ALL' || this.onlyFavorites) {
                   Text(this.store.localeLang === 'en_US' ? 'Reset' : '重置')
-                    .fontSize(11)
-                    .fontColor(this.palette.primary)
-                    .padding({ left: 8, right: 8, top: 5, bottom: 5 })
+                    .fontSize(TypeScale.CAPTION)
+                    .fontColor(this.palette.primaryText)
+                    .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                     .onClick((): void => {
                       this.onlyFavorites = false;
                       this.protocolFilter = 'ALL';
@@ -1143,19 +1367,19 @@ export struct ProxiesMainView {
               .width('100%')
               .alignItems(VerticalAlign.Center)
 
-              if (this.availableProtocols(this.getCurrentGroup()!).length > 2) {
+              if (this.availableProtocols(this.getCurrentGroup()).length > 2) {
                 Scroll() {
                   Row({ space: 6 }) {
                     ForEach(
-                      this.availableProtocols(this.getCurrentGroup()!),
+                      this.availableProtocols(this.getCurrentGroup()),
                       (proto: string) => {
                         Text(proto === 'ALL' ? (this.store.localeLang === 'en_US' ? 'All Protocols' : '全部协议') : proto)
-                          .fontSize(11)
+                          .fontSize(TypeScale.CAPTION)
                           .fontWeight(FontWeight.Medium)
                           .fontColor(this.protocolFilter === proto ? this.palette.onPrimary : this.palette.onSurface)
-                          .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                           .backgroundColor(this.protocolFilter === proto ? this.palette.primary : this.palette.block)
-                          .borderRadius(12)
+                          .borderRadius(Radius.M)
                           .onClick((): void => {
                             this.protocolFilter = proto;
                           })
@@ -1166,22 +1390,23 @@ export struct ProxiesMainView {
                 }
                 .scrollable(ScrollDirection.Horizontal)
                 .scrollBar(BarState.Off)
+                .align(Alignment.Start)
                 .width('100%')
               }
 
-              if (this.availableRegions(this.getCurrentGroup()!).length > 2) {
+              if (this.availableRegions(this.getCurrentGroup()).length > 2) {
                 Scroll() {
                   Row({ space: 6 }) {
                     ForEach(
-                      this.availableRegions(this.getCurrentGroup()!),
+                      this.availableRegions(this.getCurrentGroup()),
                       (region: string) => {
                         Text(region === 'ALL' ? (this.store.localeLang === 'en_US' ? 'All Regions' : '全部地区') : region)
-                          .fontSize(11)
+                          .fontSize(TypeScale.CAPTION)
                           .fontWeight(FontWeight.Medium)
                           .fontColor(this.regionFilter === region ? this.palette.onPrimary : this.palette.onSurface)
-                          .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                           .backgroundColor(this.regionFilter === region ? this.palette.primary : this.palette.block)
-                          .borderRadius(12)
+                          .borderRadius(Radius.M)
                           .onClick((): void => {
                             this.regionFilter = region;
                           })
@@ -1192,14 +1417,16 @@ export struct ProxiesMainView {
                 }
                 .scrollable(ScrollDirection.Horizontal)
                 .scrollBar(BarState.Off)
+                .align(Alignment.Start)
                 .width('100%')
               }
             }
           }
-          .width('92%')
-          .padding(16)
+          .width(this.useWorkspace() ? '100%' : '92%')
+          .constraintSize({ maxWidth: this.useWorkspace() ? WORKSPACE_MAX_WIDTH : '100%' })
+          .padding(ResponsiveLayout.cardPadding(this.windowWidthVp))
           .backgroundColor(this.palette.card)
-          .borderRadius(24)
+          .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
         }
 
         if (this.isTabViewStyle()) {
@@ -1213,7 +1440,7 @@ export struct ProxiesMainView {
                     groupId: grp.id,
                     groupName: grp.name,
                     groupType: grp.groupType,
-                    isSelected: this.getCurrentGroup()!.id === grp.id,
+                    isSelected: this.selectedGroupIdState === grp.id,
                     palette: this.palette,
                     onSelectGroup: (groupId: string): void => {
                       const nextGrp: ProxyGroupItem | null = this.store.getGroupById(groupId);
@@ -1230,48 +1457,96 @@ export struct ProxiesMainView {
                 (grp: ProxyGroupItem): string => grp.id
               )
             }
-            .padding({ left: 18, right: 18 })
+            .padding({
+              left: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 18,
+              right: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 18
+            })
           }
           .scrollable(ScrollDirection.Horizontal)
           .scrollBar(BarState.Off)
+          .align(Alignment.Start)
           .width('100%')
+          .constraintSize({ maxWidth: this.useWorkspace() ? WORKSPACE_MAX_WIDTH : '100%' })
 
-          // Active Group Selected Node Indicator Bar + Fastest Pick Action
-          Row({ space: 6 }) {
-            Text(`${this.getCurrentGroup()!.name} (${this.getCurrentGroup()!.groupType})`)
-              .fontSize(12)
-              .fontWeight(FontWeight.Bold)
+          // Active Group Selected Node Indicator Bar + Inline Workspace Sort/Favorite + Fastest Pick
+          Row({ space: 8 }) {
+            Text(this.currentGroupLabel())
+              .fontSize(TypeScale.CAPTION)
+              .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.onSurfaceVariant)
             Text('·')
-              .fontSize(12)
+              .fontSize(TypeScale.CAPTION)
               .fontColor(this.palette.onSurfaceVariant)
-            Text(this.getGroupSelectedName(this.getCurrentGroup()!))
-              .fontSize(12)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette.primary)
+            Text(this.selectedNodeNameState)
+              .fontSize(TypeScale.CAPTION)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.primaryText)
               .layoutWeight(1)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+            if (this.useWorkspace() && this.bodyWidth() >= 680) {
+              ForEach(
+                ['none', 'delay', 'name'],
+                (sk: string) => {
+                  Text(sk === 'none'
+                    ? (this.store.localeLang === 'en_US' ? 'Default' : '默认')
+                    : sk === 'delay'
+                      ? (this.store.localeLang === 'en_US' ? 'Delay' : '按延迟')
+                      : (this.store.localeLang === 'en_US' ? 'Name' : '按名称'))
+                    .fontSize(TypeScale.CAPTION)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.store.proxiesSortKind === sk ? this.palette.onPrimary : this.palette.onSurfaceVariant)
+                    .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                    .backgroundColor(this.store.proxiesSortKind === sk ? this.palette.primary : this.palette.card)
+                    .borderRadius(Radius.M)
+                    .hoverEffect(HoverEffect.Highlight)
+                    .onClick((): void => {
+                      this.store.proxiesSortKind = sk as ProxiesSortKind;
+                      this.store.notify();
+                    })
+                },
+                (sk: string): string => `ws_sort_${sk}_${this.store.proxiesSortKind}`
+              )
+
+              Text(this.store.localeLang === 'en_US' ? '★ Fav' : '★ 收藏')
+                .fontSize(TypeScale.CAPTION)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.onlyFavorites ? this.palette.onPrimary : this.palette.onSurfaceVariant)
+                .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                .backgroundColor(this.onlyFavorites ? this.palette.primary : this.palette.card)
+                .borderRadius(Radius.M)
+                .hoverEffect(HoverEffect.Highlight)
+                .onClick((): void => {
+                  this.onlyFavorites = !this.onlyFavorites;
+                })
+            }
+
             Text(this.store.localeLang === 'en_US' ? 'Fastest' : '选最快')
-              .fontSize(11)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette.primary)
-              .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+              .fontSize(TypeScale.CAPTION)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.primaryText)
+              .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .backgroundColor(this.palette.primarySoft)
-              .borderRadius(11)
+              .borderRadius(Radius.M)
+              .hoverEffect(HoverEffect.Highlight)
               .onClick((): void => {
                 this.pickFastestInCurrentGroup();
               })
           }
           .width('100%')
-          .padding({ left: 20, right: 20 })
+          .constraintSize({ maxWidth: this.useWorkspace() ? WORKSPACE_MAX_WIDTH : '100%' })
+          .padding({
+            left: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 20,
+            right: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 20
+          })
           .alignItems(VerticalAlign.Center)
 
           // Virtualized Nodes Grid (LazyForEach + cachedCount)
           if (this.tabNodesCount === 0) {
             Column({ space: 8 }) {
               Text(this.store.localeLang === 'en_US' ? 'No matching nodes' : '没有匹配的节点')
-                .fontSize(14)
+                .fontSize(TypeScale.SUB)
                 .fontColor(this.palette.onSurfaceVariant)
             }
             .layoutWeight(1)
@@ -1290,7 +1565,7 @@ export struct ProxiesMainView {
                       nodeRegion: node.regionCode,
                       nodeDelayMs: this.getNodeDelay(node),
                       nodeIsTesting: this.getNodeIsTesting(node),
-                      isSelected: this.isNodeSelectedInGroup(this.getCurrentGroup()!, node.name),
+                      isSelected: this.selectedNodeNameState === node.name,
                       isFavorite: this.store.isNodeFavorite(node.name),
                       isCompactCard: this.store.proxyCardSize === 'min',
                       palette: this.palette,
@@ -1318,15 +1593,25 @@ export struct ProxiesMainView {
               )
             }
             .cachedCount(6)
-            .columnsTemplate(ResponsiveLayout.proxyColumnsTemplate(this.windowWidthVp))
-            .columnsGap(10)
-            .rowsGap(10)
+            .columnsTemplate(this.useWorkspace()
+              ? WorkspaceLayout.proxyColumnsTemplate(this.bodyWidth(), this.store.proxyCardSize === 'min')
+              : ResponsiveLayout.proxyColumnsTemplate(this.windowWidthVp))
+            .columnsGap(this.useWorkspace() ? 12 : 10)
+            .rowsGap(this.useWorkspace() ? 12 : 10)
+            .scrollBar(this.useWorkspace() ? BarState.Auto : BarState.Off)
             .layoutWeight(1)
             .width('100%')
+            .constraintSize({ maxWidth: this.useWorkspace() ? WORKSPACE_MAX_WIDTH : '100%' })
             .padding({
-              left: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-              right: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-              bottom: ResponsiveLayout.bottomContentPadding(this.windowWidthVp, this.bottomInset)
+              left: this.useWorkspace()
+                ? WorkspaceLayout.padding(this.windowWidthVp)
+                : ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+              right: this.useWorkspace()
+                ? WorkspaceLayout.padding(this.windowWidthVp)
+                : ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+              bottom: this.railWidth() > 0
+                ? 32 + this.bottomInset
+                : ResponsiveLayout.bottomContentPadding(this.windowWidthVp, this.bottomInset)
             })
           }
         } else {
@@ -1373,12 +1658,21 @@ export struct ProxiesMainView {
                 (grp: ProxyGroupItem): string => grp.id
               )
             }
+            .width('100%')
+            .constraintSize({ maxWidth: this.useWorkspace() ? WORKSPACE_MAX_WIDTH : '100%' })
             .padding({
-              left: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-              right: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-              bottom: ResponsiveLayout.bottomContentPadding(this.windowWidthVp, this.bottomInset)
+              left: this.useWorkspace()
+                ? WorkspaceLayout.padding(this.windowWidthVp)
+                : ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+              right: this.useWorkspace()
+                ? WorkspaceLayout.padding(this.windowWidthVp)
+                : ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+              bottom: this.railWidth() > 0
+                ? 32 + this.bottomInset
+                : ResponsiveLayout.bottomContentPadding(this.windowWidthVp, this.bottomInset)
             })
           }
+          .scrollBar(this.useWorkspace() ? BarState.Auto : BarState.Off)
           .layoutWeight(1)
           .width('100%')
           .align(Alignment.Top)
@@ -1394,7 +1688,7 @@ export struct ProxiesMainView {
     if (name === 'chain') {
       ImmersiveNavDestination({
         palette: this.palette,
-        immersiveEnabled: this.store.liquidGlass,
+        immersiveEnabled: this.liquidGlassEnabled,
         scrollUnderTitle: false,
         revisionTick: this.localTick,
         header: (): void => { this.chainHeader(); },
@@ -1411,19 +1705,19 @@ export struct ProxiesMainView {
   }
 
   @Builder
-  nodeDetailOverlay() {
-    if (this.inspectedNodeName.length > 0 && this.store.getNodeByName(this.inspectedNodeName) !== null) {
-      Stack({ alignContent: Alignment.Bottom }) {
+  nodeDetailOverlay(node: ProxyNodeItem | null) {
+    if (node !== null) {
+      Stack({ alignContent: ResponsiveLayout.isCompact(this.windowWidthVp) ? Alignment.Bottom : Alignment.Center }) {
         Column()
           .width('100%')
           .height('100%')
-          .backgroundColor('#70000000')
+          .backgroundColor(this.palette.scrim)
           .onClick((): void => { this.inspectedNodeName = ''; })
 
         Column({ space: 12 }) {
           Row({ space: 10 }) {
             Text(this.inspectedNodeName)
-              .fontSize(17)
+              .fontSize(TypeScale.TITLE)
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette.onSurface)
               .layoutWeight(1)
@@ -1443,59 +1737,60 @@ export struct ProxiesMainView {
           Column({ space: 8 }) {
             Row() {
               Text(this.store.localeLang === 'en_US' ? 'Protocol' : '协议')
-                .fontSize(13).fontColor(this.palette.onSurfaceVariant)
+                .fontSize(TypeScale.SUB).fontColor(this.palette.onSurfaceVariant)
               Blank()
-              Text(this.store.getNodeByName(this.inspectedNodeName)!.protocol)
-                .fontSize(13).fontWeight(FontWeight.Bold).fontColor(this.palette.onSurface)
+              Text(node.protocol)
+                .fontSize(TypeScale.SUB).fontWeight(FontWeight.Medium).fontColor(this.palette.onSurface)
             }.width('100%')
             Row() {
               Text(this.store.localeLang === 'en_US' ? 'Server' : '服务器地址')
-                .fontSize(13).fontColor(this.palette.onSurfaceVariant)
+                .fontSize(TypeScale.SUB).fontColor(this.palette.onSurfaceVariant)
               Blank()
-              Text(this.store.getNodeByName(this.inspectedNodeName)!.server.length > 0
-                ? `${this.store.getNodeByName(this.inspectedNodeName)!.server}:${this.store.getNodeByName(this.inspectedNodeName)!.port}`
+              Text(node.server.length > 0
+                ? `${node.server}:${node.port}`
                 : '—')
-                .fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.palette.onSurface)
+                .fontSize(TypeScale.SUB).fontWeight(FontWeight.Medium).fontColor(this.palette.onSurface)
                 .copyOption(CopyOptions.LocalDevice)
             }.width('100%')
             Row() {
               Text(this.store.localeLang === 'en_US' ? 'Region / UDP' : '地区 / UDP')
-                .fontSize(13).fontColor(this.palette.onSurfaceVariant)
+                .fontSize(TypeScale.SUB).fontColor(this.palette.onSurfaceVariant)
               Blank()
-              Text(`${this.store.getNodeByName(this.inspectedNodeName)!.regionCode} · ${this.store.getNodeByName(this.inspectedNodeName)!.udp ? 'UDP' : 'TCP-only'}`)
-                .fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.palette.onSurface)
+              Text(`${node.regionCode} · ${node.udp ? 'UDP' : 'TCP-only'}`)
+                .fontSize(TypeScale.SUB).fontWeight(FontWeight.Medium).fontColor(this.palette.onSurface)
             }.width('100%')
             Row() {
               Text(this.store.localeLang === 'en_US' ? 'Delay' : '最近延迟')
-                .fontSize(13).fontColor(this.palette.onSurfaceVariant)
+                .fontSize(TypeScale.SUB).fontColor(this.palette.onSurfaceVariant)
               Blank()
-              Text(this.store.getNodeByName(this.inspectedNodeName)!.delayMs > 0
-                ? `${this.store.getNodeByName(this.inspectedNodeName)!.delayMs} ms`
-                : (this.store.getNodeByName(this.inspectedNodeName)!.delayMs < 0 ? 'Timeout' : '未测速'))
-                .fontSize(13).fontWeight(FontWeight.Bold)
-                .fontColor(ThemeManager.delayColor(this.store.getNodeByName(this.inspectedNodeName)!.delayMs, this.palette))
+              Text(node.delayMs > 0
+                ? `${node.delayMs} ms`
+                : (node.delayMs < 0 ? 'Timeout' : '未测速'))
+                .fontSize(TypeScale.SUB).fontWeight(FontWeight.Medium)
+                .fontColor(ThemeManager.delayColor(node.delayMs, this.palette))
+                .fontFeature('"tnum" on')
             }.width('100%')
           }
-          .width('100%').padding(14).backgroundColor(this.palette.block).borderRadius(18)
+          .width('100%').padding(14).backgroundColor(this.palette.block).borderRadius(ResponsiveLayout.innerBlockRadius(this.windowWidthVp))
 
           Row({ space: 8 }) {
             Button(this.store.isNodeFavorite(this.inspectedNodeName)
               ? (this.store.localeLang === 'en_US' ? 'Unstar' : '取消收藏')
               : (this.store.localeLang === 'en_US' ? '★ Favorite' : '★ 收藏'))
-              .layoutWeight(1).height(40).fontSize(13).fontWeight(FontWeight.Bold)
+              .layoutWeight(1).height(40).fontSize(TypeScale.SUB).fontWeight(FontWeight.Medium)
               .fontColor(this.palette.onSurface).backgroundColor(this.palette.block)
               .onClick((): void => {
                 this.store.toggleFavoriteNode(this.inspectedNodeName);
                 this.localTick += 1;
               })
             Button(this.store.localeLang === 'en_US' ? 'Test Delay' : '立即测速')
-              .layoutWeight(1).height(40).fontSize(13).fontWeight(FontWeight.Bold)
-              .fontColor(this.palette.primary).backgroundColor(this.palette.primarySoft)
+              .layoutWeight(1).height(40).fontSize(TypeScale.SUB).fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.primaryText).backgroundColor(this.palette.primarySoft)
               .onClick((): void => {
                 this.store.testSingleNodeDelay(this.inspectedNodeName);
               })
             Button(this.store.localeLang === 'en_US' ? 'Select' : '选用节点')
-              .layoutWeight(1).height(40).fontSize(13).fontWeight(FontWeight.Bold)
+              .layoutWeight(1).height(40).fontSize(TypeScale.SUB).fontWeight(FontWeight.Medium)
               .fontColor(this.palette.onPrimary).backgroundColor(this.palette.primary)
               .onClick((): void => {
                 const grp: ProxyGroupItem | null = this.getCurrentGroup();
@@ -1509,9 +1804,17 @@ export struct ProxiesMainView {
         }
         .width('100%')
         .constraintSize({ maxWidth: ResponsiveLayout.sheetMaxWidth(this.windowWidthVp) })
-        .padding({ left: 20, right: 20, top: 18, bottom: 26 + this.bottomInset })
+        .padding({
+          left: 20,
+          right: 20,
+          top: 18,
+          bottom: ResponsiveLayout.isCompact(this.windowWidthVp) ? 26 + this.bottomInset : 22
+        })
+        .margin(ResponsiveLayout.isCompact(this.windowWidthVp) ? 0 : 20)
         .backgroundColor(this.palette.card)
-        .borderRadius({ topLeft: 28, topRight: 28 })
+        .borderRadius(ResponsiveLayout.isCompact(this.windowWidthVp)
+          ? { topLeft: 28, topRight: 28 }
+          : 26)
       }
       .width('100%')
       .height('100%')
@@ -1523,7 +1826,8 @@ export struct ProxiesMainView {
     Stack() {
       ImmersiveTitlePage({
         palette: this.palette,
-        immersiveEnabled: this.store.liquidGlass,
+        immersiveEnabled: this.liquidGlassEnabled,
+        headerHeight: this.workspaceHeaderHeight(),
         revisionTick: this.localTick,
         navPathStack: this.proxiesNavStack,
         header: (): void => { this.mainHeader(); },
@@ -1537,7 +1841,7 @@ export struct ProxiesMainView {
           }
         }
       })
-      this.nodeDetailOverlay()
+      this.nodeDetailOverlay(this.inspectedNodeName.length > 0 ? this.store.getNodeByName(this.inspectedNodeName) : null)
     }
     .width('100%')
     .height('100%')
