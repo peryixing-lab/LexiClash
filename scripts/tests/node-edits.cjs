@@ -21,6 +21,56 @@ module.exports = (test, runtime) => {
     return r.store.getCurrentProfile();
   };
 
+  for (const flag of [true, false, undefined]) {
+    test(`Node import: VLESS REALITY support-x25519mlkem768=${flag} survives editing and backup`, async () => {
+      const r = runtime();
+      const restored = runtime();
+      try {
+        const s = r.store;
+        assert.equal(await s.addNewProfile('Local', '', 'file', original), '');
+        const p = s.getCurrentProfile();
+        const option = flag === undefined ? '' : `&support-x25519mlkem768=${flag}`;
+        const uri = 'vless://00000000-0000-4000-8000-000000000001@node.example.com:443?encryption=none' +
+          '&flow=xtls-rprx-vision&fp=chrome&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' +
+          `&security=reality&sid=0123456789abcdef&sni=www.example.com${option}&type=tcp#RealityTest`;
+        const plan = await r.NodeImports.review(uri, s.currentNodeDestination(false));
+        const entries = plan.selected([0]);
+        assert.equal(entries[0].realityOpts.supportX25519MLKEM768, flag);
+        assert.equal((await s.importNodesToProfileAsync(p.id, 'append', entries)).error, '');
+        const check = yaml => {
+          assert.match(yaml, /    reality-opts:\n      public-key: "A{43}"\n      short-id: "0123456789abcdef"/);
+          assert.deepEqual(yaml.split('\n').filter(line => line.includes('support-x25519mlkem768')),
+            flag === undefined ? [] : [`      support-x25519mlkem768: ${flag}`]);
+        };
+        check(r.RuntimeConfig.source(uri).yaml);
+        check(p.yamlContent);
+        const edited = p.yamlContent.replace('node.example.com', 'edited.example.com');
+        assert.notEqual(edited, p.yamlContent);
+        assert.equal(await (await s.openYamlSession(p.id).inspect(edited)).save(), '');
+        check(p.yamlContent);
+        const backup = await s.exportBackupContentAsync();
+        assert.equal(await restored.store.restoreBackupContentAsync(backup), '');
+        const yaml = restored.store.getCurrentProfile().yamlContent;
+        assert.match(yaml, /edited\.example\.com/);
+        check(yaml);
+      } finally { r.dispose(); restored.dispose(); }
+    });
+  }
+
+  test('Node import: only explicit booleans on REALITY links set support-x25519mlkem768', () => {
+    const r = runtime();
+    try {
+      const link = 'vless://uuid@node.example:443?pbk=key&security=';
+      const flag = '&support-x25519mlkem768=';
+      for (const value of ['', 'invalid']) {
+        assert.doesNotMatch(r.RuntimeConfig.source(link + 'reality' + flag + value).yaml, /support-x25519mlkem768/);
+      }
+      assert.doesNotMatch(r.RuntimeConfig.source(link + 'tls' + flag + 'true').yaml, /reality-opts/);
+      assert.equal(r.uriParser.parseUri(link + 'reality' + flag + '1').realityOpts.supportX25519MLKEM768, true);
+      assert.equal(r.uriParser.parseUri(link + 'reality' + flag + '0').realityOpts.supportX25519MLKEM768, false);
+    } finally { r.dispose(); }
+  });
+
   test('Node import: preview is safe to display, line-aware and stable after selecting only a subset', async () => {
     const r = runtime();
     try {

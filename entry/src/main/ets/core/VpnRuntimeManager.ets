@@ -53,6 +53,15 @@ export interface LexiDnsQueryResponse {
   truncated?: boolean;
 }
 
+class ControllerHttpError extends Error {
+  status: number;
+
+  constructor(status: number, detail: string) {
+    super(`控制器返回 HTTP ${status}${detail.length > 0 ? '：' + detail : ''}`);
+    this.status = status;
+  }
+}
+
 export class VpnRuntimeManager {
   static readonly BUNDLE_NAME: string = 'com.lovexjy.lexiclash';
   private static readonly EXTENSION_ABILITY_NAME: string = 'LexiVpnExtension';
@@ -872,7 +881,7 @@ export class VpnRuntimeManager {
           const reply: Record<string, Object> = JSON.parse(String(result.result ?? '')) as Record<string, Object>;
           detail = typeof reply['message'] === 'string' ? String(reply['message']).slice(0, 300) : '';
         } catch (_parseError) { /* Non-JSON error responses contain no useful API error. */ }
-        throw new Error(`控制器返回 HTTP ${result.responseCode}${detail.length > 0 ? '：' + detail : ''}`);
+        throw new ControllerHttpError(result.responseCode, detail);
       }
       return result.result === undefined || result.result === null ? '' : String(result.result);
     } finally {
@@ -1053,26 +1062,29 @@ export class VpnRuntimeManager {
     proxyName: string,
     testUrl: string = '',
     timeoutMs: number = 4000,
-    maxRetries: number = 0
+    maxRetries: number = 0,
+    canRetry?: () => boolean
   ): Promise<number> {
     const rawUrl: string = testUrl ?? '';
     const encodedUrl: string = encodeURIComponent(rawUrl.length > 0 ? rawUrl : 'https://www.gstatic.com/generate_204');
     for (let attempt: number = 0; attempt <= maxRetries; attempt++) {
+      if (attempt > 0 && canRetry && !canRetry()) { break; }
+      // Give a slow handshake a fresh budget, keeping the first pass fast for healthy nodes.
+      const budget: number = attempt === 0 ? timeoutMs : Math.max(timeoutMs, 8000);
       try {
         const raw: string = await this.request(
-          `/proxies/${encodeURIComponent(proxyName)}/delay?url=${encodedUrl}&timeout=${timeoutMs}`,
+          `/proxies/${encodeURIComponent(proxyName)}/delay?url=${encodedUrl}&timeout=${budget}`,
           http.RequestMethod.GET,
           '',
-          timeoutMs + 1200
+          budget + 1200
         );
         const data: Record<string, Object> = JSON.parse(raw) as Record<string, Object>;
         const delay: number = Number(data['delay'] ?? 0);
-        if (delay > 0) {
+        if (Number.isFinite(delay) && delay > 0) {
           return delay;
         }
       } catch (err) {
-        // Do not retry proxy-side mihomo HTTP failures (504/503/408); only retry transient local IPC errors.
-        if (err instanceof Error && err.message.startsWith('控制器返回 HTTP ')) {
+        if (err instanceof ControllerHttpError && ![408, 502, 503, 504].includes(err.status)) {
           break;
         }
       }

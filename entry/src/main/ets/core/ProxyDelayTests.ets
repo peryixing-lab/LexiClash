@@ -131,13 +131,15 @@ export class ProxyDelayTests {
     if (this.batches.get(groupId)?.progress.status !== 'running') { this.batches.delete(groupId); }
   }
 
-  private async probe(ctx: DelayContext, node: ProxyNodeItem, single: boolean): Promise<number> {
+  private async probe(ctx: DelayContext, node: ProxyNodeItem, batch?: DelayBatch): Promise<number> {
     try {
       if (ctx.source === 'online') {
-        return await this.vpn.testProxyDelay(node.name, ctx.url, single ? 5000 : 3500, single ? 1 : 0);
+        const generation: number = this.generation;
+        return await this.vpn.testProxyDelay(node.name, ctx.url, batch ? 3500 : 5000, 1,
+          (): boolean => generation === this.generation && ctx.valid() && (!batch || this.active(batch)));
       }
       if (ctx.source === 'offline') {
-        return await this.core.testOfflineDelayNative(ctx.yaml, node.name);
+        return await this.core.testOfflineDelayNative(ctx.yaml, node.name, ctx.url);
       }
       return await this.core.testNodeDelay(node.name, node.regionCode, ctx.url, 5000);
     } catch (_error) {
@@ -151,7 +153,7 @@ export class ProxyDelayTests {
     node.isTesting = true;
     this.changed();
     try {
-      const delay: number = await this.probe(ctx, node, true);
+      const delay: number = await this.probe(ctx, node);
       if (generation === this.generation && ctx.valid()) { this.record(ctx, node, delay); }
     } finally {
       node.isTesting = false;
@@ -222,7 +224,7 @@ export class ProxyDelayTests {
   }
 
   private async pollNative(ctx: DelayContext, batch: DelayBatch, names: string[]): Promise<void> {
-    batch.nativeId = this.core.beginOfflineDelayJobNative(ctx.yaml, names);
+    batch.nativeId = this.core.beginOfflineDelayJobNative(ctx.yaml, names, ctx.url);
     if (!batch.nativeId) { return; }
     // The Go job expires at ten minutes. Also bound stalled or malformed controller replies.
     const end: number = Date.now() + 605000;
@@ -248,7 +250,7 @@ export class ProxyDelayTests {
         const name: string = names[cursor++];
         const node: ProxyNodeItem | undefined = batch.pending.get(name);
         if (!node) { continue; }
-        const value: number = await this.probe(ctx, node, false);
+        const value: number = await this.probe(ctx, node, batch);
         this.accept(ctx, batch, name, value);
       }
     };

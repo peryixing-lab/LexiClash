@@ -38,6 +38,7 @@ export interface ClashXHttpOpts {
 export interface ClashRealityOpts {
   publicKey?: string;
   shortId?: string;
+  supportX25519MLKEM768?: boolean;
 }
 
 export interface ClashSsOpts {
@@ -793,10 +794,14 @@ export class ClashUriParser {
     if (params.get('security') === 'reality') {
       const pbk: string = (params.get('pbk') ?? '').trim();
       const sid: string = (params.get('sid') ?? '').trim();
-      if (pbk.length > 0 || sid.length > 0) {
+      const flag: string = (params.get('support-x25519mlkem768') ?? '').trim().toLowerCase();
+      const support: boolean | undefined = flag === 'true' || flag === '1' ? true :
+        flag === 'false' || flag === '0' ? false : undefined;
+      if (pbk.length > 0 || sid.length > 0 || support !== undefined) {
         proxy.realityOpts = {
           publicKey: pbk.length > 0 ? pbk : undefined,
-          shortId: sid.length > 0 ? sid : undefined
+          shortId: sid.length > 0 ? sid : undefined,
+          supportX25519MLKEM768: support
         };
       }
     }
@@ -1702,6 +1707,9 @@ export class ClashUriParser {
       lines.push(`${pad}reality-opts:`);
       if (entry.realityOpts.publicKey !== undefined) { lines.push(`${nestedPad}public-key: ${JSON.stringify(entry.realityOpts.publicKey)}`); }
       if (entry.realityOpts.shortId !== undefined) { lines.push(`${nestedPad}short-id: ${JSON.stringify(entry.realityOpts.shortId)}`); }
+      if (entry.realityOpts.supportX25519MLKEM768 !== undefined) {
+        lines.push(`${nestedPad}support-x25519mlkem768: ${entry.realityOpts.supportX25519MLKEM768}`);
+      }
     }
     if (entry.ssOpts !== undefined) {
       lines.push(`${pad}ss-opts:`);

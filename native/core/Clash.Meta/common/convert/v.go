@@ -44,10 +44,20 @@ func handleVShareLink(names map[string]int, url *url.URL, scheme string, proxy m
 		proxy["servername"] = sni
 	}
 	if realityPublicKey := query.Get("pbk"); realityPublicKey != "" {
-		proxy["reality-opts"] = map[string]any{
+		opts := map[string]any{
 			"public-key": realityPublicKey,
 			"short-id":   query.Get("sid"),
 		}
+		if scheme == "vless" && tls == "reality" {
+			const key = "support-x25519mlkem768"
+			switch strings.ToLower(strings.TrimSpace(query.Get(key))) {
+			case "true", "1":
+				opts[key] = true
+			case "false", "0":
+				opts[key] = false
+			}
+		}
+		proxy["reality-opts"] = opts
 	}
 
 	switch query.Get("packetEncoding") {

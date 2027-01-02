@@ -92,8 +92,8 @@ extern void FlClashStopAtEpoch(unsigned long long epoch);
 extern char* FlClashInvoke(char* input);
 extern void FlClashFree(char* value);
 extern char* FlClashInspectProfile(char* content);
-extern char* FlClashTestProfileDelay(char* content, char* name);
-extern char* FlClashBeginDelayJob(char* content, char* names);
+extern char* FlClashTestProfileDelay(char* content, char* name, char* testURL);
+extern char* FlClashBeginDelayJob(char* content, char* names, char* testURL);
 extern char* FlClashPollDelayJob(char* id);
 extern void FlClashCancelDelayJob(char* id);
 

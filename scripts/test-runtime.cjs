@@ -55,6 +55,10 @@ function runtime({
     runningLockHolds: [], runningLockUnholds: 0, formUpdates: []
   };
   const native = {
+    testProfileDelay: vpnHooks.testProfileDelay,
+    beginDelayJob: vpnHooks.beginDelayJob,
+    pollDelayJob: vpnHooks.pollDelayJob,
+    cancelDelayJob: vpnHooks.cancelDelayJob,
     nativeInitCore: () => JSON.stringify({ id: 0, result: loaded ? { initialized: true } : null, error: loaded ? null : 'CORE_UNAVAILABLE' }),
     nativeIsGoCoreLoaded: () => loaded,
     nativeGetCoreVersion: () => loaded ? 'test core' : 'Proxy core unavailable',
@@ -3946,7 +3950,7 @@ test('CoreController: probeServiceAvailability uses HEAD with bounded 6-worker c
   } finally { r.dispose(); }
 });
 
-test('VpnRuntimeManager & AppStateStore: fast delay tests skip HTTP proxy failure retries and batch 16 workers at 3500ms', async () => {
+test('VpnRuntimeManager & AppStateStore: 16 delay workers retry timed-out nodes once with a longer timeout', async () => {
   let inFlight = 0;
   let maxInFlight = 0;
   const delayRequests = [];
@@ -3975,19 +3979,27 @@ test('VpnRuntimeManager & AppStateStore: fast delay tests skip HTTP proxy failur
     assert.equal(delayRequests.length, 1);
     assert.match(delayRequests[0], /timeout=4000/);
 
-    // 2. Group delay batch runs up to 16 workers with 3500ms timeout and single attempt per node.
+    // The fast pass keeps its original budget. Only the four timed-out nodes need a second attempt.
     delayRequests.length = 0;
     const nodeDefs = Array.from({ length: 20 }, (_, i) => `{ name: 'n${i}${i % 5 === 0 ? '-dead' : ''}', type: http, server: 127.0.0.1, port: ${8000 + i} }`).join('\n  - ');
     const nodeNames = Array.from({ length: 20 }, (_, i) => `n${i}${i % 5 === 0 ? '-dead' : ''}`);
     const yaml20 = `mixed-port: 7890\nmode: rule\nproxies:\n  - ${nodeDefs}\nproxy-groups:\n  - name: BatchGroup\n    type: select\n    proxies: [${nodeNames.join(', ')}]\nrules:\n  - MATCH,BatchGroup\n`;
     await r.store.addNewProfile('批量测速', '', 'file', yaml20);
+    r.disk.set('/sandbox/vpn-status.json', JSON.stringify({
+      sessionId: 'delay-batch', status: 'running', updatedAt: Date.now(), cleanupComplete: false
+    }));
+    r.vpnState.systemVpnActive = true;
     r.store.isRunning = true;
+    r.store.vpnEnabled = true;
     r.store.managedRuntime = true;
     let notifyCount = 0;
     r.store.subscribe(() => { notifyCount++; });
     await r.store.testGroupDelays(r.store.proxyGroups[0].id);
-    assert.equal(delayRequests.length, 20, 'Dead nodes in group batch must not double-retry');
-    assert.ok(delayRequests.every(u => u.includes('timeout=3500')));
+    assert.equal(delayRequests.filter(u => u.includes('timeout=3500')).length, 20);
+    assert.equal(delayRequests.length, 24);
+    assert.equal(delayRequests.filter(u => u.includes('-dead/') && u.includes('timeout=8000')).length, 4);
+    assert.equal(r.store.getNodeDelayHistory('n0-dead').samples.length, 1);
+    assert.equal(r.store.getGroupDelayProgress(r.store.proxyGroups[0].id).failed, 4);
     assert.ok(maxInFlight >= 10 && maxInFlight <= 16, `Expected 10..16 concurrent group workers, saw ${maxInFlight}`);
     assert.ok(notifyCount < 20, `Throttled notifications should collapse bursts (saw ${notifyCount})`);
     assert.equal(r.store.getNodeByName('n0-dead').delayMs, -1);
@@ -4349,8 +4361,8 @@ test('P3 Release Hygiene: version metadata, en/base string parity, and ArkGuard 
   const entryPkg = JSON.parse(fs.readFileSync(path.join(root, 'entry/oh-package.json5'), 'utf8'));
   const entryBuild = JSON.parse(fs.readFileSync(path.join(root, 'entry/build-profile.json5'), 'utf8'));
   assert.equal(appJson.app.versionName, '1.6.0');
-  assert.equal(appJson.app.versionCode, 200612086);
-  assert.equal(appJson.app.buildVersion, '6');
+  assert.equal(appJson.app.versionCode, 200612087);
+  assert.equal(appJson.app.buildVersion, '7');
   assert.equal(entryPkg.version, appJson.app.versionName);
 
   const checkParity = (baseRel, enRel) => {

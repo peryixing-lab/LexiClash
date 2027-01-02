@@ -25,6 +25,94 @@ module.exports = (test, runtime) => {
     return { release, promise };
   };
 
+  test('Delay: the configured target reaches both offline native calls, including after reset', async () => {
+    const calls = [];
+    const r = runtime({ loaded: true, vpnHooks: {
+      testProfileDelay: async (yaml, name, url) => {
+        calls.push([name, url]);
+        return '{"delay":52}';
+      },
+      beginDelayJob: (yaml, names, url) => {
+        calls.push([JSON.parse(names), url]);
+        return 'job';
+      },
+      pollDelayJob: () => '{"results":[{"name":"node0","delay":61}],"done":true}'
+    } });
+    try {
+      const s = r.store;
+      const id = await load(r);
+      const target = 'https://probe.example/check?q=1&v=2';
+      assert.equal(s.setTestUrl(target), true);
+      await s.testSingleNodeDelay('node0');
+      await s.testGroupDelays(id, ['node0']);
+      assert.equal(s.getNodeDelayHistory('node0').successful, 2);
+      const defaultTarget = s.resetTestUrl();
+      await s.testSingleNodeDelay('node0');
+      assert.deepEqual(calls, [['node0', target], [['node0'], target], ['node0', defaultTarget]]);
+      assert.equal(s.getNodeDelayHistory('node0').successful, 1);
+    } finally { r.dispose(); }
+  });
+
+  test('Delay: transient controller errors recover once, permanent errors and cancelled jobs do not retry', async () => {
+    const attempts = [];
+    const pending = latch();
+    const r = runtime({ loaded: true, vpnHooks: {
+      httpHandler: async url => {
+        if (!url.includes('/delay?')) return { responseCode: 200, result: '{}' };
+        const name = url.split('/proxies/')[1].split('/')[0];
+        attempts.push(name);
+        if (name === 'node2') await pending.promise;
+        if (name === 'node1') return { responseCode: 404, result: '{}' };
+        if (url.includes('timeout=8000')) return { responseCode: 200, result: '{"delay":112}' };
+        return { responseCode: name === 'node0' ? 503 : 504, result: '{}' };
+      }
+    } });
+    try {
+      const s = r.store;
+      const id = await load(r);
+      online(s);
+      await s.testSingleNodeDelay('node0');
+      assert.equal(s.getNodeByName('node0').delayMs, 112);
+      assert.equal(s.getNodeDelayHistory('node0').samples.length, 1);
+      await s.testGroupDelays(id, ['node0', 'node1']);
+      assert.equal(s.getGroupDelayProgress(id).failed, 1);
+      assert.equal(s.getNodeDelayHistory('node0').successful, 2);
+      assert.equal(s.getNodeByName('node1').delayMs, -1);
+      const run = s.testGroupDelays(id, ['node2']);
+      s.cancelGroupDelays(id);
+      pending.release();
+      await run;
+      assert.deepEqual(attempts.sort(), ['node0', 'node0', 'node0', 'node0', 'node1', 'node2']);
+      assert.equal(s.getNodeDelayHistory('node2').samples.length, 0);
+    } finally { r.dispose(); }
+  });
+
+  test('Delay: changing the target while waiting suppresses stale retries and results', async () => {
+    const pending = latch();
+    let calls = 0;
+    const r = runtime({ loaded: true, vpnHooks: {
+      httpHandler: async url => {
+        if (!url.includes('/delay?')) return { responseCode: 200, result: '{}' };
+        calls++;
+        await pending.promise;
+        return url.includes('node0') ? { responseCode: 504, result: '{}' } : { responseCode: 200, result: '{"delay":42}' };
+      }
+    } });
+    try {
+      const s = r.store;
+      const id = await load(r);
+      online(s);
+      const run = s.testGroupDelays(id, ['node0', 'node1']);
+      assert.equal(s.setTestUrl('https://other.example/check'), true);
+      pending.release();
+      await run;
+      assert.equal(calls, 2);
+      assert.equal(s.getGroupDelayProgress(id).status, 'cancelled');
+      assert.equal(s.getGroupDelayProgress(id).complete, 0);
+      assert.ok(s.proxyNodes.every(n => !n.isTesting && n.delayMs === 0));
+    } finally { r.dispose(); }
+  });
+
   test('Delay: bounded history excludes failures from median, keeps URL context separate and stays out of backups', async () => {
     const r = runtime();
     try {

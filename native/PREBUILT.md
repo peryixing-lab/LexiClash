@@ -12,6 +12,6 @@
 ## SHA-256
 
 ```text
-69a198450f08c8d74b8b1cd2ae2fecb8faf752f00e7218619b1a4f3551915503  entry/libs/arm64-v8a/libflclash_core.so
-259659e487be797d7fb8fec0542e5f0e7ab25d780674afd7fb6e918e9c49a630  entry/src/main/cpp/prebuilt/arm64-v8a/flclash_core.h
+0c59f426f22fcce54ab0d723978d71543fc205c5df8da2c027ce919a91561607  entry/libs/arm64-v8a/libflclash_core.so
+80316dc946b0e0c1fa5d934e543a2002538fe120db277c673c3bf32db2732e39  entry/src/main/cpp/prebuilt/arm64-v8a/flclash_core.h
 ```

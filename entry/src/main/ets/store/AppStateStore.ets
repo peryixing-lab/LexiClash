@@ -3508,13 +3508,14 @@ export class AppStateStore {
     const tunnel: boolean = this.vpnEnabled;
     const online: boolean = this.isRunning && this.hasManagedRuntime();
     const offline: boolean = !online && this.core.hasOfflineNativeProbes();
+    const configuredUrl: string = this.testUrl;
     return {
       profileId: profileId, source: online ? 'online' : offline ? 'offline' : 'core',
-      // The bundled offline probe uses a fixed target. A custom live URL is not sent to that probe.
-      url: offline ? AppStateStore.DEFAULT_TEST_URL : url,
+      url: url.trim() || AppStateStore.DEFAULT_TEST_URL,
       yaml: offline ? (this.getCurrentProfile()?.yamlContent ?? '') : '',
       valid: (): boolean => this.currentProfileId === profileId && this.proxyNodes === nodes &&
-        this.vpnEnabled === tunnel
+        this.vpnEnabled === tunnel && (this.isRunning && this.hasManagedRuntime()) === online &&
+        this.testUrl === configuredUrl
     };
   }
 

@@ -29,11 +29,15 @@ func testProfileDelay(content []byte, name, url string, timeout time.Duration) o
 	if name == "DIRECT" {
 		mapping = map[string]any{"name": "DIRECT", "type": "direct"}
 	}
-	return probeMapping(context.Background(), mapping, url, timeout, false)
+	return probeMapping(context.Background(), mapping, url, timeout)
 }
 
 func offlineDelayJSON(content []byte, name string) string {
-	result := testProfileDelay(content, name, probeURL, probeTimeout)
+	return offlineDelayJSONAt(content, name, probeURL)
+}
+
+func offlineDelayJSONAt(content []byte, name, testURL string) string {
+	result := testProfileDelay(content, name, testURL, probeTimeout)
 	data, err := json.Marshal(result)
 	if err != nil {
 		return fmt.Sprintf(`{"error":%q}`, "测速结果不可用")

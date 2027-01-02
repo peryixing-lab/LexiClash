@@ -266,6 +266,7 @@ struct CoreWork {
     napi_deferred deferred;
     char* home;
     char* secret;
+    char* testUrl;
     char* error;
     int32_t fd;
     int started;
@@ -278,7 +279,7 @@ static void ExecuteCoreWork(napi_env env, void* data) {
     if (request->kind == WORK_STOP) {
         FlClashStopAtEpoch(request->epoch);
     } else if (request->kind == WORK_DELAY) {
-        request->error = FlClashTestProfileDelay(request->home, request->secret);
+        request->error = FlClashTestProfileDelay(request->home, request->secret, request->testUrl);
     } else if (request->kind == WORK_INSPECT) {
         request->error = FlClashInspectProfile(request->home);
     } else if (request->kind == WORK_LAUNCH) {
@@ -313,6 +314,7 @@ static void CompleteCoreWork(napi_env env, napi_status status, void* data) {
     }
     std::free(request->home);
     std::free(request->secret);
+    std::free(request->testUrl);
     if (request->kind == WORK_TUN && request->fd >= 0) {
         close(request->fd);
     }
@@ -336,6 +338,7 @@ static napi_value QueueCoreWork(napi_env env, CoreWork* request) {
         }
         std::free(request->home);
         std::free(request->secret);
+        std::free(request->testUrl);
         if (request->kind == WORK_TUN && request->fd >= 0) {
             close(request->fd);
         }
@@ -384,11 +387,11 @@ static napi_value LaunchProxyAsync(napi_env env, napi_callback_info info) {
 }
 
 static napi_value TestProfileDelay(napi_env env, napi_callback_info info) {
-    size_t argc = 2;
-    napi_value args[2] = {nullptr};
+    size_t argc = 3;
+    napi_value args[3] = {nullptr};
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-    if (argc != 2) {
-        napi_throw_type_error(env, nullptr, "testProfileDelay(content, name) requires two arguments");
+    if (argc != 3) {
+        napi_throw_type_error(env, nullptr, "testProfileDelay requires content, name and testUrl");
         return nullptr;
     }
     CoreWork* request = static_cast<CoreWork*>(std::calloc(1, sizeof(CoreWork)));
@@ -404,6 +407,13 @@ static napi_value TestProfileDelay(napi_env env, napi_callback_info info) {
     }
     request->secret = ReadCString(env, args[1]);
     if (request->secret == nullptr) {
+        std::free(request->home);
+        std::free(request);
+        return nullptr;
+    }
+    request->testUrl = ReadCString(env, args[2]);
+    if (request->testUrl == nullptr) {
+        std::free(request->secret);
         std::free(request->home);
         std::free(request);
         return nullptr;
@@ -491,11 +501,11 @@ static napi_value InspectProfile(napi_env env, napi_callback_info info) {
 }
 
 static napi_value BeginDelayJob(napi_env env, napi_callback_info info) {
-    size_t argc = 2;
-    napi_value args[2] = {nullptr};
+    size_t argc = 3;
+    napi_value args[3] = {nullptr};
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-    if (argc != 2) {
-        napi_throw_type_error(env, nullptr, "beginDelayJob requires content and names");
+    if (argc != 3) {
+        napi_throw_type_error(env, nullptr, "beginDelayJob requires content, names and testUrl");
         return nullptr;
     }
     char* content = ReadCString(env, args[0]);
@@ -507,7 +517,14 @@ static napi_value BeginDelayJob(napi_env env, napi_callback_info info) {
         std::free(content);
         return nullptr;
     }
-    char* output = FlClashBeginDelayJob(content, names);
+    char* testUrl = ReadCString(env, args[2]);
+    if (testUrl == nullptr) {
+        std::free(content);
+        std::free(names);
+        return nullptr;
+    }
+    char* output = FlClashBeginDelayJob(content, names, testUrl);
+    std::free(testUrl);
     std::free(content);
     std::free(names);
     return ReturnCoreString(env, output);

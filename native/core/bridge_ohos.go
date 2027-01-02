@@ -262,13 +262,13 @@ func FlClashInspectProfile(content *C.char) *C.char {
 }
 
 //export FlClashTestProfileDelay
-func FlClashTestProfileDelay(content *C.char, name *C.char) *C.char {
-	return C.CString(offlineDelayJSON([]byte(C.GoString(content)), C.GoString(name)))
+func FlClashTestProfileDelay(content *C.char, name *C.char, testURL *C.char) *C.char {
+	return C.CString(offlineDelayJSONAt([]byte(C.GoString(content)), C.GoString(name), C.GoString(testURL)))
 }
 
 //export FlClashBeginDelayJob
-func FlClashBeginDelayJob(content *C.char, names *C.char) *C.char {
-	return C.CString(startDelayJob([]byte(C.GoString(content)), C.GoString(names)))
+func FlClashBeginDelayJob(content *C.char, names *C.char, testURL *C.char) *C.char {
+	return C.CString(startDelayJobAt([]byte(C.GoString(content)), C.GoString(names), C.GoString(testURL)))
 }
 
 //export FlClashPollDelayJob

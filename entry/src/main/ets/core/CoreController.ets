@@ -147,12 +147,12 @@ export class CoreController {
     }
   }
 
-  async testOfflineDelayNative(content: string, nodeName: string): Promise<number> {
+  async testOfflineDelayNative(content: string, nodeName: string, testUrl: string): Promise<number> {
     if (typeof testProfileDelay !== 'function' || content.trim().length === 0) {
       return -1;
     }
     try {
-      const delayTask: Promise<string> = testProfileDelay(content, nodeName);
+      const delayTask: Promise<string> = testProfileDelay(content, nodeName, testUrl);
       const raw: string = await delayTask;
       const parsed: Record<string, Object> = JSON.parse(raw) as Record<string, Object>;
       if (parsed['error']) {
@@ -165,12 +165,12 @@ export class CoreController {
     }
   }
 
-  beginOfflineDelayJobNative(content: string, names: string[]): string {
+  beginOfflineDelayJobNative(content: string, names: string[], testUrl: string): string {
     if (typeof beginDelayJob !== 'function' || content.trim().length === 0 || names.length === 0) {
       return '';
     }
     try {
-      return beginDelayJob(content, JSON.stringify(names));
+      return beginDelayJob(content, JSON.stringify(names), testUrl);
     } catch (_err) {
       return '';
     }

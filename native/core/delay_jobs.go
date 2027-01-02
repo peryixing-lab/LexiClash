@@ -67,6 +67,10 @@ func runProbeQueue(ctx context.Context, names []string, probe func(context.Conte
 }
 
 func startDelayJob(content []byte, namesJSON string) string {
+	return startDelayJobAt(content, namesJSON, probeURL)
+}
+
+func startDelayJobAt(content []byte, namesJSON, testURL string) string {
 	var names []string
 	if json.Unmarshal([]byte(namesJSON), &names) != nil {
 		return ""
@@ -98,7 +102,7 @@ func startDelayJob(content []byte, namesJSON string) string {
 			if err != nil {
 				return delayJobResult{Name: name, Error: "配置无法解析"}
 			}
-			result := probeMapping(ctx, mappings[name], probeURL, probeTimeout, true)
+			result := probeMapping(ctx, mappings[name], testURL, probeTimeout)
 			return delayJobResult{Name: name, Delay: result.Delay, Error: result.Error}
 		}, func(result delayJobResult) { job.mu.Lock(); job.results = append(job.results, result); job.mu.Unlock() })
 		job.mu.Lock()
@@ -131,18 +135,15 @@ func cancelDelayJob(id string) {
 	}
 }
 
-func probeMapping(parent context.Context, mapping map[string]any, url string, timeout time.Duration, retry bool) offlineDelayResult {
+func probeMapping(parent context.Context, mapping map[string]any, url string, timeout time.Duration) offlineDelayResult {
 	if mapping == nil {
 		return offlineDelayResult{Error: "节点未包含在本地配置中，请更新订阅后重试"}
 	}
 	if chain, _ := mapping["dialer-proxy"].(string); chain != "" {
 		return offlineDelayResult{Error: "链式代理请连接后测速"}
 	}
-	attempts := 1
-	if retry {
-		attempts = 2
-	}
-	for attempt := 0; attempt < attempts; attempt++ {
+	// Both single and batch probes retry a failed request once through the same proxy.
+	for attempt := 0; attempt < 2; attempt++ {
 		if parent.Err() != nil {
 			return offlineDelayResult{Error: "测速已取消"}
 		}
