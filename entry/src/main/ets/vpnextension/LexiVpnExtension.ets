@@ -1,6 +1,7 @@
 import { vpnExtension, VpnExtensionAbility } from '@kit.NetworkKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { writeTextAtomic } from '../core/AtomicTextFile';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { launchAsync, startTunAsync, getTunError, stopAsync, invoke } from 'libclash_bridge.so';
 import { VpnRuntimeManager } from '../core/VpnRuntimeManager';
@@ -77,7 +78,7 @@ export default class LexiVpnExtension extends VpnExtensionAbility {
       return;
     }
     this.publishStatus('starting');
-    this.commandTimer = setInterval((): void => { this.pollCommand(); }, 1000);
+    this.commandTimer = setInterval((): void => { this.pollCommand(); }, 200);
     this.startup = this.start(command.secret);
   }
 
@@ -95,14 +96,7 @@ export default class LexiVpnExtension extends VpnExtensionAbility {
 
   private writeJson(name: string, content: string): void {
     const targetPath: string = `${this.context.filesDir}/${name}`;
-    const temporary: string = `${targetPath}.extension.tmp`;
-    const file: fs.File = fs.openSync(temporary, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-    try {
-      fs.writeSync(file.fd, content);
-    } finally {
-      fs.closeSync(file);
-    }
-    fs.renameSync(temporary, targetPath);
+    writeTextAtomic(targetPath, content, fs.OpenMode.WRITE_ONLY, '.extension.tmp');
   }
 
   private writeStatusSnapshot(status: string, error: string = '', stage: string = this.statusStage): void {

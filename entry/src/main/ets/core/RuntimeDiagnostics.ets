@@ -1,5 +1,6 @@
 import { hiAppEvent, hilog } from '@kit.PerformanceAnalysisKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { LogPrivacy } from './LogPrivacy';
 
 export interface LexiDiagnosticSummary {
   generatedAt: string;
@@ -58,11 +59,7 @@ export class RuntimeDiagnostics {
   }
 
   static sanitizeText(raw: string): string {
-    return raw
-      .replace(/https?:\/\/[^\s"'<>]+/gi, '[URL]')
-      .replace(/\b(ss|ssr|vmess|vless|trojan|hy2|hysteria2|tuic|wireguard|anytls):\/\/[^\s"'<>]+/gi, '$1://[redacted]')
-      .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [redacted]')
-      .replace(/(secret|password|token|uuid|authorization)\s*[:=]\s*[^\s,}"']+/gi, '$1=[redacted]');
+    return LogPrivacy.sanitize(raw);
   }
 
   static record(message: string): void {
@@ -81,6 +78,22 @@ export class RuntimeDiagnostics {
     }
   }
 
+  private static journalLines(raw: string, maxLines: number): string[] {
+    const lines: string[] = LogPrivacy.sanitize(raw).split('\n')
+      .filter((line: string): boolean => line.trim().length > 0);
+    return lines.slice(-Math.max(1, maxLines));
+  }
+
+  static async readJournalAsync(kind: 'ui' | 'vpn', maxLines: number = 80,
+    filesDirOverride: string = ''): Promise<string[]> {
+    const baseDir: string = filesDirOverride || RuntimeDiagnostics.filesDir;
+    if (!baseDir) { return []; }
+    try {
+      const path: string = baseDir + '/runtime-' + kind + '.log';
+      return RuntimeDiagnostics.journalLines(await fs.readText(path), maxLines);
+    } catch (_err) { return []; }
+  }
+
   static readRecentJournal(kind: 'ui' | 'vpn', maxLines: number = 80, filesDirOverride: string = ''): string[] {
     const baseDir: string = filesDirOverride.length > 0 ? filesDirOverride : RuntimeDiagnostics.filesDir;
     if (baseDir.length === 0) {
@@ -88,9 +101,7 @@ export class RuntimeDiagnostics {
     }
     try {
       const raw: string = fs.readTextSync(`${baseDir}/runtime-${kind}.log`);
-      const lines: string[] = raw.split('\n').filter((line: string): boolean => line.trim().length > 0);
-      const limit: number = Math.max(1, maxLines);
-      return lines.slice(-limit).map((line: string): string => RuntimeDiagnostics.sanitizeText(line));
+      return RuntimeDiagnostics.journalLines(raw, maxLines);
     } catch (_readErr) {
       return [];
     }
@@ -99,6 +110,19 @@ export class RuntimeDiagnostics {
   static buildDiagnosticBundle(summary: LexiDiagnosticSummary, filesDirOverride: string = ''): string {
     const uiJournal: string[] = RuntimeDiagnostics.readRecentJournal('ui', 60, filesDirOverride);
     const vpnJournal: string[] = RuntimeDiagnostics.readRecentJournal('vpn', 60, filesDirOverride);
+    return RuntimeDiagnostics.formatReport(summary, uiJournal, vpnJournal);
+  }
+
+  static async buildDiagnosticBundleAsync(summary: LexiDiagnosticSummary,
+    filesDirOverride: string = ''): Promise<string> {
+    const journals: string[][] = await Promise.all([
+      RuntimeDiagnostics.readJournalAsync('ui', 60, filesDirOverride),
+      RuntimeDiagnostics.readJournalAsync('vpn', 60, filesDirOverride)
+    ]);
+    return RuntimeDiagnostics.formatReport(summary, journals[0], journals[1]);
+  }
+
+  private static formatReport(summary: LexiDiagnosticSummary, uiJournal: string[], vpnJournal: string[]): string {
     const sections: string[] = [
       '# Yueying Sanitized Diagnostic Report',
       `Generated: ${summary.generatedAt}`,
@@ -128,15 +152,15 @@ export class RuntimeDiagnostics {
       `## VPN Extension Journal (${vpnJournal.length} lines)`,
       vpnJournal.length > 0 ? vpnJournal.join('\n') : '(empty)'
     ];
-    return sections.join('\n');
+    return RuntimeDiagnostics.sanitizeText(sections.join('\n'));
   }
 
   static replayRecent(): void {
     if (RuntimeDiagnostics.filesDir.length === 0) { return; }
-    ['ui', 'vpn'].forEach((kind: string): void => {
+    const sources: ('ui' | 'vpn')[] = ['ui', 'vpn'];
+    sources.forEach((kind: 'ui' | 'vpn'): void => {
       try {
-        const lines: string[] = fs.readTextSync(`${RuntimeDiagnostics.filesDir}/runtime-${kind}.log`).split('\n');
-        lines.slice(-16).forEach((line: string): void => {
+        RuntimeDiagnostics.readRecentJournal(kind, 16).forEach((line: string): void => {
           if (line.length > 0) { hilog.warn(0xF1C1, 'YueyingDiag', 'Saved %{public}s: %{public}s', kind, line); }
         });
       } catch (_readErr) {}

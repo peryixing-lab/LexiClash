@@ -1,3 +1,7 @@
+import { BusinessError } from '@kit.BasicServicesKit';
+import { util } from '@kit.ArkTS';
+import { fileIo as fs } from '@kit.CoreFileKit';
+
 // ImportCoordinator.ets — Unified parser for DeepLinks, opened YAML files, and QR payloads.
 
 export type LexiIncomingImportKind = 'subscription_url' | 'share_uris' | 'yaml_content' | 'file_uri';
@@ -11,6 +15,31 @@ export interface LexiIncomingImportIntent {
 }
 
 export class ImportCoordinator {
+  static async readProfileText(uri: string, limit: number = 4 * 1024 * 1024): Promise<string> {
+    try {
+      const file: fs.File = await fs.open(uri, fs.OpenMode.READ_ONLY);
+      try {
+        const st: fs.Stat = fs.statSync(file.fd);
+        const len: number = Math.min(Number(st.size ?? 0), limit);
+        if (len <= 0) {
+          return '';
+        }
+        const buf: ArrayBuffer = new ArrayBuffer(len);
+        const readBytes: number = fs.readSync(file.fd, buf);
+        const bytes: Uint8Array = new Uint8Array(buf, 0, readBytes);
+        return util.TextDecoder.create('utf-8').decodeToString(bytes);
+      } finally {
+        await fs.close(file);
+      }
+    } catch (error) {
+      // Pickers report cancellation through a BusinessError. Keep its code for the caller.
+      if (error instanceof Error || (error as BusinessError)?.code !== undefined) {
+        throw error as Error;
+      }
+      throw new Error(String(error));
+    }
+  }
+
   private static readonly DEEP_LINK_PREFIXES: string[] = [
     'clash://',
     'flclash://',

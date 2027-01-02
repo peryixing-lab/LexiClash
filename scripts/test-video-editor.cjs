@@ -141,6 +141,7 @@ function runtime(hooks = {}) {
     }, 'libvideo_editor.so': native
   };
   const canIUse = cap => {
+    if (hooks.noMediaCore && cap === 'SystemCapability.Multimedia.Media.Core') return false;
     if (hooks.noTranscoder && cap === 'SystemCapability.Multimedia.Media.AVTranscoder') return false;
     if (hooks.noRemux && (cap === 'SystemCapability.Multimedia.Media.Spliter' || cap === 'SystemCapability.Multimedia.Media.Muxer')) return false;
     return true;
@@ -208,6 +209,24 @@ test('Devices without AVTranscoder export directly via lossless MP4 remux', asyn
   assert.equal(r.calls.order.length, 0);
   assert.equal(r.handles.size, 0);
   assert.ok(![...r.files.keys()].some(name => /temporary|partial/.test(name)));
+});
+test('Missing Media.Core skips thumbnail generation and preserves the lossless export path', async () => {
+  const r = runtime({ noMediaCore: true });
+  assert.equal(await r.service.createThumbnail('file:///input.mp4'), null);
+  assert.equal(r.service.supportsTranscode(), false);
+  await r.service.openSource('file:///input.mp4', 'Example');
+  await r.service.exportVideo(r.context, options);
+  assert.equal(r.service.snapshot().phase, 'completed');
+  assert.equal(r.service.snapshot().remuxOnly, true);
+  assert.equal(r.handles.size, 0);
+});
+test('An 801 error during transcoder creation releases files and exports the remuxed clip', async () => {
+  const r = runtime({ transcoder801: true });
+  await r.service.openSource('file:///input.mp4', 'Example');
+  await r.service.exportVideo(r.context, options);
+  assert.equal(r.service.snapshot().phase, 'completed');
+  assert.equal(r.service.snapshot().remuxOnly, true);
+  assert.equal(r.handles.size, 0);
 });
 test('Runtime AVTranscoder 801 capability error falls back cleanly to lossless remux', async () => {
   const r = runtime({ prepare801: true });

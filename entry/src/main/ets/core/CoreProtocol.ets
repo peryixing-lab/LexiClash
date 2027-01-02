@@ -1,4 +1,5 @@
 // CoreProtocol.ets — Mirrors FlClash core/protocol.go wire protocol & domain models
+import type { ProviderInfo } from './ProviderCatalog';
 
 export class CoreMethodNames {
   static readonly CORE_INIT: string = 'core.init';
@@ -138,10 +139,16 @@ export interface ProxyGroupItem {
   hidden: boolean;
 }
 
+export interface LocalGroupPin {
+  nodeName: string;
+  groupName: string;
+}
+
 // Keep credentials and transport options in yamlContent only.
 export interface LocalProxyNames {
   prepend: string[];
   append: string[];
+  groupPins?: LocalGroupPin[];
 }
 
 export interface ProfileSubscriptionModel {
@@ -153,8 +160,12 @@ export interface ProfileSubscriptionModel {
   usedDownloadBytes: number;
   totalBytes: number;
   expireTimestamp: number; // unix seconds
+  usageReported?: boolean;
+  suggestedLabel?: string;
+  suggestedIntervalMinutes?: number;
   lastUpdatedText: string;
   lastUpdatedTimestamp?: number;
+  lastEditedTimestamp?: number;
   updateChannel?: SubscriptionUpdateChannel;
   autoUpdate: boolean;
   autoUpdateIntervalMinutes: number;
@@ -164,14 +175,19 @@ export interface ProfileSubscriptionModel {
   rulesCount: number;
   yamlContent: string;
   localProxyNames?: LocalProxyNames;
+  savedChains?: ProxyChainPlan[];
 }
 
 export interface TrackerRecordItem {
   id: string;
   sourceProcess: string;
   sourceIconLetter: string;
+  sourceIp: string;
+  sourcePort: string;
   targetHost: string;
   destinationIp: string;
+  destinationPort: string;
+  inboundType: string;
   network: 'TCP' | 'UDP';
   ruleName: string;
   rulePayload: string;
@@ -181,6 +197,7 @@ export interface TrackerRecordItem {
   uploadBytes: number;
   downloadSpeed: number;
   uploadSpeed: number;
+  startedAt: number;
   startTimeText: string;
   durationSeconds: number;
   asnInfo: string;
@@ -188,10 +205,28 @@ export interface TrackerRecordItem {
   isActive: boolean;
 }
 
+export type DnsQueryType = 'A' | 'AAAA' | 'HTTPS' | 'CNAME';
+export type DnsQuerySelection = DnsQueryType | 'A+AAAA';
+export type DnsOutcome = 'answer' | 'empty' | 'error' | 'failed';
+
+export interface DnsAnswerItem {
+  name: string;
+  type: number;
+  ttl: number;
+  data: string;
+}
+
 export interface DnsQueryRecordItem {
   id: string;
   domain: string;
-  qtype: 'A' | 'AAAA' | 'HTTPS' | 'CNAME';
+  qtype: DnsQueryType;
+  answers: DnsAnswerItem[];
+  outcome: DnsOutcome;
+  responseCode: string;
+  truncated: boolean;
+  possibleFakeIp: boolean;
+  comparison: 'same' | 'changed' | '';
+  scope: string;
   answerText: string;
   upstreamServer: string;
   durationMs: number;
@@ -202,6 +237,7 @@ export interface DnsQueryRecordItem {
 
 export interface CoreLogRecordItem {
   id: string;
+  timestamp?: number;
   timeText: string;
   level: LogLevelKind;
   tag: string;
@@ -220,6 +256,9 @@ export interface ExternalResourceItem {
   updatedAtText: string;
   url: string;
   isUpdating: boolean;
+  provider?: ProviderInfo;
+  checking?: boolean;
+  stale?: boolean;
 }
 
 export interface AppAccessItem {
@@ -232,6 +271,7 @@ export interface AppAccessItem {
 }
 
 export interface OverrideRuleItem {
+  profileId?: string; // Missing or empty keeps the historical global scope.
   id: string;
   ruleType: string; // 'DOMAIN-SUFFIX' | 'DOMAIN-KEYWORD' | 'IP-CIDR' | 'PROCESS-NAME' | 'GEOIP' | 'MATCH'
   payload: string;
@@ -251,6 +291,15 @@ export interface DashboardWidgetConfigItem {
 
 export interface LexiProxyChainDraft {
   profileId: string;
+  targetGroup: string;
+  nodeNames: string[];
+}
+
+// A saved plan belongs to its profile. Endpoints and authentication stay in
+// that profile's YAML and are resolved again before loading the draft.
+export interface ProxyChainPlan {
+  label: string;
+  mode: 'global' | 'rule';
   targetGroup: string;
   nodeNames: string[];
 }

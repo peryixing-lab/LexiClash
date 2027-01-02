@@ -61,12 +61,15 @@ From left to right: Dashboard, Proxies, Profiles, and Tools pages (screenshots s
 
 ## What Can This App Do?
 
+The current source adds [batch subscription imports, profile switching, saved choice checks, subscription reviews and selective restores](docs/profile-workflows.md) and [dashboard quick switching, local data usage, cross-group search and network diagnostics](docs/network-diagnostics.md). Both guides are in Chinese. Published builds may predate these changes.
+
 - **Dashboard & Multi-Device Adaptive Layout**: Displays real-time runtime status, speed/traffic, subscription quota/expiration reminders, and a LAN proxy sharing QR code; one-tap switching between Rule / Global / Direct modes; balanced-height Bento grid cards for tablets (2-column) and 2in1 PCs (3-column), with a persistent sidebar speed toggle and keyboard shortcuts (`Ctrl/Cmd+K/T/1-4`).
 - **HarmonyOS Desktop Service Widgets & Shortcuts**: Built-in `2×2` quick toggle and `2×4` console service widgets plus long-press app icon shortcuts for high-frequency actions without opening the app.
 - **Full Profile Management & Multi-Channel Import**: Supports `clash://` DeepLinks, Scan Kit camera scanning and album QR recognition, `DocumentViewPicker` local file selection, window drag-and-drop `.yaml` import, dual-channel (proxy/direct) subscription fetching, and `12h/24h/72h` silent auto-updates.
 - **Encrypted Local Backup & WebDAV Cloud Sync**: Supports plaintext JSON or **PBKDF2-SHA256 + AES-256-GCM** passphrase-encrypted export/import, plus WebDAV cloud sync built on `RemoteCommunicationKit`.
 - **Advanced Proxy Groups & Node Dispatch**: Browse proxy groups, one-tap select fastest node, pin favorites, filter by protocol/region, inspect node details, run 16-concurrency fast latency tests, and scroll large lists smoothly with `LazyForEach` virtualization.
-- **Visual Chained Proxy Orchestration**: Reorder chained proxy nodes visually, preview generated configs and apply immediately, with automatic rollback to the previous config and direct retry on update failure.
+- **Local nodes** can join a specific manual group per import batch. If a subscription drops a group, review the affected nodes and choose replacements for this and future updates.
+- **Proxy chains** support multiple named plans per profile. Reorder hops, repair missing nodes or groups, compare the draft with the live route and preview the configuration before applying it. Failed changes roll back and can be retried.
 - **Native HarmonyOS VPN Extension & 3-Tier Background Keep-Alive**: System VPN always runs with TUN enabled, supporting System / gVisor / Mixed stacks, MTU tuning, and apply-and-reconnect; combines `specialScenarioProcessing` / `taskKeeping` / `dataTransfer` 3-tier keep-alive strategies for stronger stability (see [TUN Usage Guide](docs/tun.md)).
 - **Per-App Proxy Routing by Package Name**: Includes a preset library of common HarmonyOS app package names, plus automatic package-name extraction from screenshots or clipboard and batch import/export (see [Per-App Routing Guide](docs/app-routing.md)).
 - **Leak Prevention & Privacy Protection**: Covers WebRTC / STUN leak prevention, dual-stack TUN takeover, proxy DNS, and UDP fallback blocking (see [Network Privacy Guide](docs/privacy.md) for behavioral details and device verification steps).
@@ -96,7 +99,17 @@ Enter and check app package names under **Tools → Per-App Proxy** to control r
 4. Add it to the "App Package Names" list, check it, and save (see [Per-App Routing Guide](docs/app-routing.md) for more limitations and usage details).
 
 <details open>
-<summary><code>v1.5.0</code> Release Notes (Current Source)</summary>
+<summary><code>v1.6.0</code> Release Notes (Current Source)</summary>
+
+- **Apple HIG UI & Immersive Light Polish**: Unified Phone and Tablet/2in1 visual design and spring/modal transitions, removed the solid dock backdrop patch, redesigned the adaptive launch screen, and fixed late `GRADUAL_BLUR` title-bar triggering (`0vp → 8vp` SDK defaults + removing vertical `contentStartOffset` dead zones); moved proxy view settings into a top-right glass popover and made proxy chains an inline composer with saved plans;
+- **Faster VPN Reconnect & 71-App Per-App Routing**: Chunked + cached GeoData validation deferred past first paint and faster dead-session recovery for much quicker VPN reconnects; expanded per-app presets from 27 to 71 HarmonyOS apps with instant search and batch actions;
+- **Dashboard, Profile & Diagnostics Upgrades**: Added Dashboard quick node switcher, daily/7-day usage charts with monthly threshold alerts, built-in YAML editor, per-profile overrides, subscription diff preview & batch import/update, backup diff review, and upgraded Connections/Rules/DNS/Logs/Providers diagnostics (see [CHANGELOG.md](CHANGELOG.md));
+- Bumped app version to `1.6.0`.
+
+</details>
+
+<details>
+<summary>Expand: <code>v1.5.0</code> Release Notes</summary>
 
 - Added the keyless 6-module **IP Purity Check** workbench (referencing [IPQuality](https://github.com/peryixing-lab/IPQuality) and [MyIP](https://github.com/peryixing-lab/MyIP)), covering multi-DB risk factor cross-checks, native vs broadcast origin checks, 11 AI & streaming unlock tests, DNS leak detection, live DNSBL blacklists, and SMTP 25 / 587 reachability probes;
 - Added a "for reference only" disclaimer in both the IP check page footer and exported Markdown reports, improved timeout resilience, post-handshake TTFB latency measurement, and layout polish;

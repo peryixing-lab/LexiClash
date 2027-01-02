@@ -32,7 +32,7 @@ export class VideoEditorService {
 
   supportsTranscode(): boolean {
     try {
-      return canIUse('SystemCapability.Multimedia.Media.AVTranscoder');
+      return canIUse('SystemCapability.Multimedia.Media.Core') && canIUse('SystemCapability.Multimedia.Media.AVTranscoder');
     } catch (_error) {
       return false;
     }
@@ -85,10 +85,16 @@ export class VideoEditorService {
 
   async chooseVideo(_context: common.UIAbilityContext): Promise<LexiVideoSource | null> {
     if (this.running) { throw new Error('请先完成或取消当前导出'); }
-    const photoPicker: photoAccessHelper.PhotoViewPicker = new photoAccessHelper.PhotoViewPicker();
-    const result: photoAccessHelper.PhotoSelectResult = await photoPicker.select({
-      MIMEType: photoAccessHelper.PhotoViewMIMETypes.VIDEO_TYPE, maxSelectNumber: 1
-    });
+    let result: photoAccessHelper.PhotoSelectResult;
+    try {
+      const photoPicker: photoAccessHelper.PhotoViewPicker = new photoAccessHelper.PhotoViewPicker();
+      result = await photoPicker.select({
+        MIMEType: photoAccessHelper.PhotoViewMIMETypes.VIDEO_TYPE, maxSelectNumber: 1
+      });
+    } catch (error) {
+      if (Number((error as BusinessError)?.code) === 13900001) { return null; }
+      throw new Error((error as BusinessError).message || String(error));
+    }
     if (!result || !result.photoUris || result.photoUris.length === 0) { return null; }
     const uri: string = result.photoUris[0];
     return await this.openSource(uri, this.extractDisplayName(uri, '相册视频'));
@@ -114,12 +120,18 @@ export class VideoEditorService {
 
   async openSource(uri: string, name: string): Promise<LexiVideoSource> {
     if (this.running) { throw new Error('请先完成或取消当前导出'); }
-    const file: fs.File = await fs.open(uri, fs.OpenMode.READ_ONLY);
     let metadata: LexiVideoMetadata;
     try {
-      const probeTask: Promise<LexiVideoMetadata> = probeVideo(file.fd);
-      metadata = await probeTask;
-    } finally { await fs.close(file); }
+      const file: fs.File = await fs.open(uri, fs.OpenMode.READ_ONLY);
+      try {
+        const probeTask: Promise<LexiVideoMetadata> = probeVideo(file.fd);
+        metadata = await probeTask;
+      } finally { await fs.close(file); }
+    } catch (error) {
+      // Preserve picker cancellation codes for chooseVideoFile.
+      if (Number((error as BusinessError)?.code) === 13900001) { throw error as Error; }
+      throw new Error((error as BusinessError).message || String(error));
+    }
     if (metadata.durationMs < 1000) { throw new Error('请选择至少 1 秒的视频'); }
     this.source = { uri: uri, name: name, durationMs: metadata.durationMs, width: metadata.width,
       height: metadata.height, rotation: metadata.rotation, hasAudio: metadata.hasAudio !== false };
@@ -131,32 +143,41 @@ export class VideoEditorService {
   async openExample(context: common.UIAbilityContext): Promise<LexiVideoSource> {
     if (this.running) { throw new Error('请先完成或取消当前导出'); }
     const path: string = `${context.cacheDir}/video-demo.mp4`;
-    const bytes: Uint8Array = await context.resourceManager.getRawFileContent('video_demo.mp4');
-    const output: fs.File = await fs.open(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
-    try { await fs.write(output.fd, bytes.buffer); } finally { await fs.close(output); }
+    let opened: boolean = false;
+    try {
+      const bytes: Uint8Array = await context.resourceManager.getRawFileContent('video_demo.mp4');
+      const output: fs.File = await fs.open(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+      opened = true;
+      try { await fs.write(output.fd, bytes.buffer); } finally { await fs.close(output); }
+    } catch (error) {
+      if (opened) { this.removeFile(path); }
+      throw new Error('载入示例视频失败：' + ((error as BusinessError).message || String(error)));
+    }
     return await this.openSource(fileUri.getUriFromPath(path), '20 秒示例视频');
   }
 
+  // SDK 26.0.1 includes "[since 12]" in the media namespace SysCap diagnostic.
+  // Check the actual Media.Core and AVImageGenerator capabilities before accessing MediaKit.
   async createThumbnail(uri: string, timeMs: number = 0): Promise<image.PixelMap | null> {
     if (uri.length === 0) { return null; }
-    try {
-      if (!canIUse('SystemCapability.Multimedia.Media.AVImageGenerator')) { return null; }
-    } catch (_error) {
-      return null;
-    }
     let file: fs.File | null = null;
     let generator: media.AVImageGenerator | null = null;
     try {
+      if (!canIUse('SystemCapability.Multimedia.Media.Core') ||
+        !canIUse('SystemCapability.Multimedia.Media.AVImageGenerator')) { return null; }
       file = await fs.open(uri, fs.OpenMode.READ_ONLY);
       const size: number = fs.statSync(file.fd).size;
       if (size <= 0) { return null; }
+      // @SuppressWarnings syscap
       generator = await media.createAVImageGenerator();
       generator.fdSrc = { fd: file.fd, offset: 0, length: size };
       const timeUs: number = Math.max(0, Math.round(timeMs * 1000));
       const params: media.PixelMapParams = { width: 640, height: 360 };
       try {
+        // @SuppressWarnings syscap
         return await generator.fetchFrameByTime(timeUs, media.AVImageQueryOptions.AV_IMAGE_QUERY_NEXT_SYNC, params);
       } catch (_firstError) {
+        // @SuppressWarnings syscap
         return await generator.fetchFrameByTime(0, media.AVImageQueryOptions.AV_IMAGE_QUERY_CLOSEST_SYNC, params);
       }
     } catch (_error) {
@@ -285,6 +306,38 @@ export class VideoEditorService {
     }
   }
 
+  private runEncoder(active: media.AVTranscoder, config: media.AVTranscoderConfig): Promise<void> {
+    return new Promise<void>((resolve: () => void, reject: (error: Error) => void): void => {
+      let settled: boolean = false;
+      const finishResolve = (): void => {
+        if (settled) { return; }
+        settled = true;
+        resolve();
+      };
+      const finishReject = (error: Error): void => {
+        if (settled) { return; }
+        settled = true;
+        reject(error);
+      };
+      this.rejectEncoding = finishReject;
+      active.on('complete', (): void => { finishResolve(); });
+      active.on('error', (error: BusinessError): void => {
+        const code: number = Number(error?.code ?? 0);
+        this.lastEncodeErrorCode = code;
+        finishReject(new Error(error.message || `视频编码失败 (${code})`));
+      });
+      active.on('progressUpdate', (progress: number): void => {
+        if (!this.cancelled && this.transcoder === active && this.state.phase === 'encoding') {
+          this.update('encoding', Math.min(99, 20 + Math.round(progress * 0.79)), '正在编码并导出 MP4');
+        }
+      });
+      active.prepare(config).then((): Promise<void> => {
+        this.checkCancelled();
+        return active.start();
+      }).catch((error: Error): void => { finishReject(error); });
+    });
+  }
+
   private async encode(
     inputPath: string,
     outputPath: string,
@@ -293,67 +346,48 @@ export class VideoEditorService {
     hasAudio: boolean
   ): Promise<void> {
     this.lastEncodeErrorCode = 0;
-    const input: fs.File = await fs.open(inputPath, fs.OpenMode.READ_ONLY);
-    let output: fs.File | null = null;
-    let transcoder: media.AVTranscoder | null = null;
+    // exportVideo checks Media.Core and AVTranscoder before calling this method.
     try {
-      // AVTranscoder fdDst requires READ_WRITE mode per MediaKit contract.
-      output = await fs.open(outputPath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
-      transcoder = await media.createAVTranscoder();
-      this.transcoder = transcoder;
-      this.checkCancelled();
-      transcoder.fdSrc = { fd: input.fd, offset: 0, length: fs.statSync(input.fd).size };
-      transcoder.fdDst = output.fd;
-      const config: media.AVTranscoderConfig = {
-        fileFormat: media.ContainerFormatType.CFT_MPEG_4,
-        videoCodec: media.CodecMimeType.VIDEO_AVC,
-        videoBitrate: bitrate,
-        videoFrameWidth: dimensions.width,
-        videoFrameHeight: dimensions.height
-      };
-      if (hasAudio) {
-        config.audioCodec = media.CodecMimeType.AUDIO_AAC;
-        config.audioBitrate = 128000;
-      }
-      const active: media.AVTranscoder = transcoder;
-      await new Promise<void>((resolve: () => void, reject: (error: Error) => void): void => {
-        let settled: boolean = false;
-        const finishResolve = (): void => {
-          if (settled) { return; }
-          settled = true;
-          resolve();
-        };
-        const finishReject = (error: Error): void => {
-          if (settled) { return; }
-          settled = true;
-          reject(error);
-        };
-        this.rejectEncoding = finishReject;
-        active.on('complete', (): void => { finishResolve(); });
-        active.on('error', (error: BusinessError): void => {
-          const code: number = Number(error?.code ?? 0);
-          this.lastEncodeErrorCode = code;
-          finishReject(new Error(error.message || `视频编码失败 (${code})`));
-        });
-        active.on('progressUpdate', (progress: number): void => {
-          if (!this.cancelled && this.transcoder === active && this.state.phase === 'encoding') {
-            this.update('encoding', Math.min(99, 20 + Math.round(progress * 0.79)), '正在编码并导出 MP4');
-          }
-        });
-        active.prepare(config).then((): Promise<void> => {
-          this.checkCancelled();
-          return active.start();
-        }).catch((error: Error): void => { finishReject(error); });
-      });
-    } finally {
-      this.rejectEncoding = null;
+      const input: fs.File = await fs.open(inputPath, fs.OpenMode.READ_ONLY);
+      let output: fs.File | null = null;
+      let transcoder: media.AVTranscoder | null = null;
       try {
-        await this.cancelPending;
-        if (transcoder !== null) { await transcoder.release(); }
+        // AVTranscoder fdDst requires READ_WRITE mode per MediaKit contract.
+        output = await fs.open(outputPath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+        // @SuppressWarnings syscap
+        transcoder = await media.createAVTranscoder();
+        this.transcoder = transcoder;
+        this.checkCancelled();
+        transcoder.fdSrc = { fd: input.fd, offset: 0, length: fs.statSync(input.fd).size };
+        transcoder.fdDst = output.fd;
+        // @SuppressWarnings syscap
+        const config: media.AVTranscoderConfig = {
+          fileFormat: media.ContainerFormatType.CFT_MPEG_4,
+          videoCodec: media.CodecMimeType.VIDEO_AVC,
+          videoBitrate: bitrate,
+          videoFrameWidth: dimensions.width,
+          videoFrameHeight: dimensions.height
+        };
+        if (hasAudio) {
+          // @SuppressWarnings syscap
+          config.audioCodec = media.CodecMimeType.AUDIO_AAC;
+          config.audioBitrate = 128000;
+        }
+        await this.runEncoder(transcoder, config);
       } finally {
-        this.transcoder = null;
-        try { await fs.close(input); } finally { if (output !== null) { await fs.close(output); } }
+        this.rejectEncoding = null;
+        try {
+          await this.cancelPending;
+          if (transcoder !== null) { await transcoder.release(); }
+        } finally {
+          this.transcoder = null;
+          try { await fs.close(input); } finally { if (output !== null) { await fs.close(output); } }
+        }
       }
+    } catch (error) {
+      // Keep 801 for the remux fallback, including failures during setup or release.
+      if (this.lastEncodeErrorCode === 0) { this.lastEncodeErrorCode = Number((error as BusinessError)?.code ?? 0); }
+      throw new Error((error as BusinessError).message || String(error));
     }
   }
 
@@ -391,15 +425,18 @@ export class VideoEditorService {
       throw new Error((error as BusinessError).message || String(error));
     }
     if (!destinations || destinations.length === 0) { return false; }
-    const input: fs.File = await fs.open(this.state.outputPath, fs.OpenMode.READ_ONLY);
-    let output: fs.File | null = null;
     try {
-      output = await fs.open(destinations[0], fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
-      await fs.copyFile(input.fd, output.fd);
-      return true;
-    } finally {
-      await fs.close(input);
-      if (output !== null) { await fs.close(output); }
+      const input: fs.File = await fs.open(this.state.outputPath, fs.OpenMode.READ_ONLY);
+      let output: fs.File | null = null;
+      try {
+        output = await fs.open(destinations[0], fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+        await fs.copyFile(input.fd, output.fd);
+        return true;
+      } finally {
+        try { await fs.close(input); } finally { if (output !== null) { await fs.close(output); } }
+      }
+    } catch (error) {
+      throw new Error('保存视频失败：' + ((error as BusinessError).message || String(error)));
     }
   }
 

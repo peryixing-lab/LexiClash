@@ -13,9 +13,32 @@ const appJson = JSON.parse(fs.readFileSync(path.join(root, 'AppScope/app.json5')
 const cases = [];
 function test(name, fn) { cases.push({ name, fn }); }
 
+// Reuse immutable compiled code for the duration of this process. Module instances,
+// globals, timers, mock devices and imports still belong to each runtime() call.
+const scripts = new Map();
+function compiledScript(file) {
+  if (!scripts.has(file)) {
+    const { outputText } = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+      fileName: file.replace(/\.ets$/, '.ts'),
+      compilerOptions: { target: ts.ScriptTarget.ES2021, module: ts.ModuleKind.CommonJS }
+    });
+    scripts.set(file, new vm.Script(outputText, { filename: file }));
+  }
+  return scripts.get(file);
+}
+
+// Mirror ArkUI's mutable effect chains so reusing a transition across dialogs is detectable.
+function effect(kind, value) {
+  return {
+    kind, value,
+    combine(other) { this.paired = other; return this; },
+    animation(options) { this.options = options; return this; }
+  };
+}
+
 function runtime({
   loaded = false, fail = () => null, nativeThrows = false, resultFor, wrongId = false, realTimers = false,
-  vpnHooks = {}
+  vpnHooks = {}, taskHook, appStorage = new Map()
 } = {}) {
   const cache = new Map();
   const calls = [];
@@ -61,8 +84,19 @@ function runtime({
     }
   };
   const fakeFs = {
+    open: async file => ({ fd: file }),
+    stat: async file => vpnHooks.backupStat?.(file) ?? fakeFs.statSync(file),
+    read: async (fd, target, options) => vpnHooks.backupRead(fd, target, options),
+    write: async (fd, bytes) => vpnHooks.writeFileChunk(fd, new Uint8Array(bytes)),
+    close: async file => { vpnHooks.onFileClosed?.(file.fd); },
     OpenMode: { READ_ONLY: 0, CREATE: 1, READ_WRITE: 2, TRUNC: 4, WRITE_ONLY: 8, APPEND: 16 },
-    accessSync: file => disk.has(file), readTextSync: file => {
+    accessSync: file => disk.has(file),
+    readText: async file => {
+      if (!disk.has(file)) throw Error('not found');
+      const val = disk.get(file);
+      return Buffer.isBuffer(val) ? val.toString('utf8') : val;
+    },
+    readTextSync: file => {
       const val = disk.get(file);
       return Buffer.isBuffer(val) ? val.toString('utf8') : val;
     }, mkdirSync() {}, unlinkSync: file => disk.delete(file),
@@ -72,6 +106,12 @@ function runtime({
       return { fd: file };
     },
     writeSync: (file, data) => {
+      const short = vpnHooks.shortWrite?.(file, data);
+      if (typeof short === 'number') {
+        const bytes = typeof data === 'string' ? Buffer.from(data) : Buffer.from(new Uint8Array(data));
+        disk.set(file, bytes.subarray(0, Math.max(short, 0)));
+        return short;
+      }
       const append = (openModes.get(file) & 16) !== 0;
       if (typeof data === 'string') {
         const prev = disk.get(file);
@@ -91,6 +131,7 @@ function runtime({
       return chunk.length;
     },
     readSync: (file, arrayBuffer, options) => {
+      vpnHooks.onFileRead?.(file);
       const raw = disk.get(file);
       if (raw === undefined) return 0;
       const src = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw), 'utf8');
@@ -105,7 +146,11 @@ function runtime({
       return { size: val === undefined ? 0 : Buffer.isBuffer(val) ? val.length : Buffer.byteLength(val) };
     },
     closeSync: fd => { if (typeof fd === 'number') vpnState.closedFds.push(fd); },
-    renameSync: (from, to) => { disk.set(to, disk.get(from)); disk.delete(from); },
+    renameSync: (from, to) => {
+      vpnHooks.onRename?.(from, to);
+      disk.set(to, disk.get(from));
+      disk.delete(from);
+    },
   };
   const httpState = { requests: [], destroyed: 0, response: { responseCode: 200, result: '', header: {} }, throws: false };
   const network = {
@@ -220,19 +265,25 @@ function runtime({
     if (cache.has(file)) return cache.get(file).exports;
     const module = { exports: {} };
     cache.set(file, module);
-    const source = fs.readFileSync(file, 'utf8');
-    const output = ts.transpileModule(source, { fileName: file.replace(/\.ets$/, '.ts'), compilerOptions: { target: ts.ScriptTarget.ES2021, module: ts.ModuleKind.CommonJS } });
     const requireLocal = specifier => {
       if (specifier === 'BuildProfile') return { VERSION_NAME: appJson.app.versionName };
       if (specifier === '@kit.ArkTS') return {
-        buffer: { Buffer, from: Buffer.from },
+        url: { URL: { parseURL: input => new URL(input) } },
+        buffer: { Buffer, from: Buffer.from, byteLength: Buffer.byteLength },
+        taskpool: {
+          execute: async (fn, ...args) => {
+            const snapshot = structuredClone(args);
+            if (taskHook) { await taskHook(fn.name, snapshot); }
+            return structuredClone(await fn(...snapshot));
+          }
+        },
         util: {
           TextEncoder: class TextEncoder {
             encodeInto(str) { return Uint8Array.from(Buffer.from(String(str), 'utf8')); }
           },
           TextDecoder: {
-            create: () => ({
-              decodeToString: bytes => Buffer.from(bytes).toString('utf8')
+            create: (encoding, options) => ({
+              decodeToString: bytes => options?.fatal ? new TextDecoder(encoding, options).decode(bytes) : Buffer.from(bytes).toString('utf8')
             })
           },
           Base64Helper: class Base64Helper {
@@ -241,7 +292,12 @@ function runtime({
           }
         }
       };
-      if (specifier === '@kit.CoreFileKit') return { fileIo: fakeFs };
+      if (specifier === '@kit.CoreFileKit') return {
+        fileIo: fakeFs,
+        picker: { DocumentViewPicker: class DocumentViewPicker {
+          async save(options) { return vpnHooks.chooseLogFile(options); }
+        } }
+      };
       if (specifier === '@kit.NetworkKit') return network;
       if (specifier === '@kit.NotificationKit') return { notificationManager: {
         SlotType: { SERVICE_INFORMATION: 2, LIVE_VIEW: 6 },
@@ -331,7 +387,48 @@ function runtime({
           getAllContinuousTasks: async () => vpnState.keepAliveStarts.length > vpnState.keepAliveStops ? [{ id: 1 }] : []
         }
       };
+      if (specifier === '@kit.ArkUI') {
+        const EMPTY_MATERIAL = Object.freeze({ kind: 'empty' });
+        class MockMaterial {
+          static get empty() { return EMPTY_MATERIAL; }
+        }
+        class MockImmersiveMaterial extends MockMaterial {
+          constructor(options) {
+            super();
+            this.options = options || {};
+          }
+        }
+        return {
+          window: {
+            AvoidAreaType: {
+              TYPE_SYSTEM: 0,
+              TYPE_CUTOUT: 1,
+              TYPE_SYSTEM_GESTURE: 2,
+              TYPE_KEYBOARD: 3,
+              TYPE_NAVIGATION_INDICATOR: 4
+            },
+            WindowStatusType: { FULL_SCREEN: 1, MAXIMIZE: 2, FLOATING: 4 }
+          },
+          LengthMetrics: { vp: value => ({ value, unit: 'vp' }) },
+          uiMaterial: {
+            ImmersiveStyle: { ULTRA_THIN: 0, THIN: 1, REGULAR: 2, THICK: 3, ULTRA_THICK: 4 },
+            MaterialLevel: { EXQUISITE: 0, GENTLE: 1, SMOOTH: 2 },
+            Material: MockMaterial,
+            ImmersiveMaterial: MockImmersiveMaterial,
+            isImmersiveMaterialSupported: () => vpnHooks.materialSupported === true,
+            getGlobalMaterialLevel: () => vpnHooks.materialLevel ?? 0
+          },
+          curves: {
+            cubicBezierCurve: (...coordinates) => coordinates,
+            springMotion: (response, damping, overlap) => ({ response, damping, overlap })
+          },
+          FrameCallback: class FrameCallback {}
+        };
+      }
       if (specifier === '@kit.AbilityKit') return {
+        ConfigurationConstant: {
+          ColorMode: { COLOR_MODE_DARK: 0, COLOR_MODE_LIGHT: 1, COLOR_MODE_NOT_SET: -1 }
+        },
         abilityAccessCtrl: {
           GrantStatus: { PERMISSION_GRANTED: 0, PERMISSION_DENIED: -1 },
           createAtManager: () => ({
@@ -354,6 +451,13 @@ function runtime({
         }
       };
       if (specifier === '@kit.BasicServicesKit') return {
+        pasteboard: {
+          MIMETYPE_TEXT_PLAIN: 'text/plain', ShareOption: { LOCALDEVICE: 1 },
+          createData: (mime, value) => ({
+            mime, value, getProperty() { return {}; }, setProperty(p) { this.property = p; }
+          }),
+          getSystemPasteboard: () => ({ getData: vpnHooks.getPasteData, setData: vpnHooks.setPasteData })
+        },
         deviceInfo: {
           get deviceType() { return vpnHooks.deviceType || 'phone'; },
           apiAvailable: version => {
@@ -478,6 +582,30 @@ function runtime({
     const timeouts = new Set();
     const context = vm.createContext({
       module, exports: module.exports, require: requireLocal, console, Buffer,
+      canIUse: vpnHooks.canIUse ?? (() => true),
+      $r: resource => ({ resource }),
+      Color: { Transparent: 'transparent' },
+      BarStyle: { STACK: 'stack' },
+      ScrollEffectType: { GRADUAL_BLUR: 'gradual_blur' },
+      PasteButtonOnClickResult: { SUCCESS: 0, TEMPORARY_AUTHORIZATION_FAILED: 1 },
+      AppStorage: { get: key => appStorage.get(key), setOrCreate: (key, value) => appStorage.set(key, value) },
+      ClickEffectLevel: { LIGHT: 'light' },
+      NavigationSystemTransitionType: { NONE: 'none', DEFAULT: 'default', FADE: 'fade' },
+      NavigationOperation: { PUSH: 1, POP: 2, REPLACE: 3 },
+      Curve: { Linear: 'linear' },
+      ScrollSizeMode: { CONTINUOUS: 'continuous' },
+      TransitionEffect: {
+        IDENTITY: Object.freeze({ kind: 'identity' }),
+        opacity: value => effect('opacity', value),
+        scale: value => effect('scale', value),
+        translate: value => effect('translate', value),
+        asymmetric: (enter, exit) => ({ enter, exit })
+      },
+      SheetType: { BOTTOM: 'bottom', CENTER: 'center' },
+      SheetSize: { FIT_CONTENT: 'fit' },
+      SheetKeyboardAvoidMode: { TRANSLATE_AND_RESIZE: 'moveAndResize', RESIZE_ONLY: 'resize' },
+      DialogAlignment: { Center: 'center', Bottom: 'bottom' },
+      DialogButtonStyle: { DEFAULT: 0, HIGHLIGHT: 1 },
       ...(vpnHooks.Date ? { Date: vpnHooks.Date } : {}),
       setInterval: realTimers ? ((fn, ms) => { const id = setInterval(fn, Math.min(ms || 10, 10)); intervals.add(id); return id; }) : (() => 1),
       setTimeout: realTimers ? ((fn, ms) => { const id = setTimeout(() => { timeouts.delete(id); fn(); }, ms > 5000 ? ms : Math.min(ms || 1, 5)); timeouts.add(id); return id; }) : (() => 1),
@@ -485,7 +613,7 @@ function runtime({
       clearInterval: realTimers ? (id => { intervals.delete(id); clearInterval(id); }) : (() => {})
     });
     vpnState._timers.push({ intervals, timeouts });
-    vm.runInContext(output.outputText, context, { filename: file });
+    compiledScript(file).runInContext(context);
     return module.exports;
   }
   vpnState._timers = [];
@@ -504,6 +632,12 @@ function runtime({
   const { CoreController } = load(path.join(root, 'entry/src/main/ets/core/CoreController.ets'));
   const { ThemeManager } = load(path.join(root, 'entry/src/main/ets/common/ThemeManager.ets'));
   const { ResponsiveLayout } = load(path.join(root, 'entry/src/main/ets/common/ResponsiveLayout.ets'));
+  const { LexiMotion, SectionAnimator } = load(path.join(root, 'entry/src/main/ets/common/LexiMotion.ets'));
+  const { PageLayer, PageMotion } = load(path.join(root, 'entry/src/main/ets/common/PageMotion.ets'));
+  const { PresentationStyle } = load(path.join(root, 'entry/src/main/ets/common/PresentationStyle.ets'));
+  const { ImmersiveTitleStyle } = load(path.join(root, 'entry/src/main/ets/common/ImmersiveTitleStyle.ets'));
+  const { ServicePresentation } = load(path.join(root, 'entry/src/main/ets/common/ServicePresentation.ets'));
+  const windowTheme = () => load(path.join(root, 'entry/src/main/ets/common/ImmersiveWindowController.ets')).ImmersiveWindowController;
   const { BackgroundKeepAlive } = load(path.join(root, 'entry/src/main/ets/core/BackgroundKeepAlive.ets'));
   const { RuntimeDiagnostics } = load(path.join(root, 'entry/src/main/ets/core/RuntimeDiagnostics.ets'));
   BackgroundKeepAlive.setAbilityContext({ bundleName: 'com.lovexjy.lexiclash' });
@@ -512,8 +646,27 @@ function runtime({
   const { AppAccessPresets } = load(path.join(root, 'entry/src/main/ets/core/AppAccessPresets.ets'));
   const { TunConfig } = load(path.join(root, 'entry/src/main/ets/core/TunConfig.ets'));
   const { GeoDataAssets } = load(path.join(root, 'entry/src/main/ets/core/GeoDataAssets.ets'));
+  const { LogPrivacy } = load(path.join(root, 'entry/src/main/ets/core/LogPrivacy.ets'));
+  const { LogMonitor, LogTimeline } = load(path.join(root, 'entry/src/main/ets/core/LogMonitor.ets'));
+  const { readBackupFile, backupPage } = load(path.join(root, 'entry/src/main/ets/core/BackupFile.ets'));
+  const { LocalLogExport } = load(path.join(root, 'entry/src/main/ets/core/LocalLogExport.ets'));
+  const { DnsDiagnostics } = load(path.join(root, 'entry/src/main/ets/core/DnsDiagnostics.ets'));
+  const { YamlDocument } = load(path.join(root, 'entry/src/main/ets/core/YamlDocument.ets'));
+  const { NodeDraft } = load(path.join(root, 'entry/src/main/ets/core/NodeDraft.ets'));
+  const { NodeImports } = load(path.join(root, 'entry/src/main/ets/core/NodeImports.ets'));
+  const { ProxyCatalog, ProxyListLayout, ProxyRowCache } = load(path.join(root, 'entry/src/main/ets/core/ProxyCatalog.ets'));
+  const { LexiLazyDataSource } = load(path.join(root, 'entry/src/main/ets/common/LazyDataSource.ets'));
+  const { ProviderCatalog } = load(path.join(root, 'entry/src/main/ets/core/ProviderCatalog.ets'));
+  const { YamlInspection } = load(path.join(root, 'entry/src/main/ets/core/YamlInspection.ets'));
+  const { ProfileVersions } = load(path.join(root, 'entry/src/main/ets/core/ProfileVersions.ets'));
+  const { ProfileSummary } = load(path.join(root, 'entry/src/main/ets/core/ProfileSummary.ets'));
   const { RuleMatcher } = load(path.join(root, 'entry/src/main/ets/core/RuleMatcher.ets'));
+  const { LocalUsage } = load(path.join(root, 'entry/src/main/ets/core/LocalUsage.ets'));
+  const { QuickNodes } = load(path.join(root, 'entry/src/main/ets/core/QuickNodes.ets'));
+  const { TrafficHistory } = load(path.join(root, 'entry/src/main/ets/core/TrafficHistory.ets'));
+  const { ConnectionMonitor } = load(path.join(root, 'entry/src/main/ets/core/ConnectionMonitor.ets'));
   const { ImportCoordinator } = load(path.join(root, 'entry/src/main/ets/core/ImportCoordinator.ets'));
+  const { readPastedText } = load(path.join(root, 'entry/src/main/ets/common/ClipboardPaste.ets'));
   const { BackupSyncService } = load(path.join(root, 'entry/src/main/ets/core/BackupSyncService.ets'));
   const { RuntimeConfig } = load(path.join(root, 'entry/src/main/ets/core/RuntimeConfig.ets'));
   const { IpPurityService } = load(path.join(root, 'entry/src/main/ets/core/IpPurityService.ets'));
@@ -522,7 +675,7 @@ function runtime({
   const LexiVpnExtension = load(path.join(root, 'entry/src/main/ets/vpnextension/LexiVpnExtension.ets')).default;
   const store = AppStateStore.getInstance();
   store.initialize('/sandbox');
-  return { chain: ProxyChainConfig, uriParser: ClashUriParser, parser: YamlProfileParser, ThemeManager, ResponsiveLayout, BackgroundKeepAlive, RuntimeDiagnostics, GeoDataAssets, RuleMatcher, ImportCoordinator, BackupSyncService, RuntimeConfig, IpPurityService, WidgetStateBridge, EntryFormAbility, AppAccessPresets, store, AppStateStore, controller: CoreController.getInstance(), VpnAuthorization, AppAccessControl, TunConfig, LexiVpnExtension, vpnState, calls, disk, httpState, dispose };
+  return { chain: ProxyChainConfig, uriParser: ClashUriParser, parser: YamlProfileParser, ThemeManager, ResponsiveLayout, LexiMotion, SectionAnimator, PageLayer, PageMotion, PresentationStyle, ImmersiveTitleStyle, ServicePresentation, windowTheme, BackgroundKeepAlive, RuntimeDiagnostics, GeoDataAssets, LogPrivacy, LogMonitor, LogTimeline, LocalLogExport, readBackupFile, backupPage, DnsDiagnostics, YamlDocument, YamlInspection, NodeImports, NodeDraft, ProxyCatalog, ProxyListLayout, ProxyRowCache, LexiLazyDataSource, ProviderCatalog, ProfileSummary, ProfileVersions, RuleMatcher, ConnectionMonitor, TrafficHistory, LocalUsage, QuickNodes, ImportCoordinator, readPastedText, BackupSyncService, RuntimeConfig, IpPurityService, WidgetStateBridge, EntryFormAbility, AppAccessPresets, store, AppStateStore, controller: CoreController.getInstance(), VpnAuthorization, AppAccessControl, TunConfig, LexiVpnExtension, vpnState, calls, disk, httpState, dispose };
 }
 
 const fixture = `mixed-port: 7890
@@ -645,6 +798,25 @@ test('Parser: nested name/server fields do not overwrite proxy metadata', () => 
   assert.equal(summary.parsedNodes[1].udp, false);
   assert.deepEqual(Array.from(summary.parsedGroups[0].nodeNames), ['入口, A', '出口 B', 'C', 'DIRECT']);
 });
+test('Profiles: empty groups have no default selection and generated groups contain only imported nodes', async () => {
+  const r = runtime();
+  try {
+    const empty = 'proxies: []\nproxy-groups:\n  - name: Empty\n    type: select\n    proxies: []\n';
+    assert.equal(await r.store.addNewProfile('empty', '', 'file', empty), '');
+    assert.equal(r.store.proxyGroups[0].nodeNames.length, 0);
+    assert.equal(r.store.proxyGroups[0].selectedName, '');
+    assert.equal(r.store.buildSelectedMap(empty).Empty, undefined);
+    const nodes = 'socks5://one.example:1080#One\nsocks5://two.example:1080#Two';
+    assert.equal(await r.store.addNewProfile('nodes', '', 'file', nodes), '');
+    for (const group of r.store.proxyGroups) {
+      assert.deepEqual(Array.from(group.nodeNames), ['One', 'Two']);
+    }
+    assert.equal(r.store.getNodeByName('DIRECT'), null);
+    assert.equal(r.store.getNodeByName('REJECT'), null);
+    const bare = r.parser.parseYaml(fixture.split('proxy-groups:')[0]);
+    assert.deepEqual(Array.from(bare.parsedGroups[0].nodeNames), ['入口, A', '出口 B', 'C']);
+  } finally { r.dispose(); }
+});
 test('Parser: inline member names can contain commas', () => {
   const summary = runtime().parser.parseYaml("proxies: []\nproxy-groups:\n  - name: Group\n    type: select\n    proxies: ['A, 1', B]\n");
   assert.deepEqual(Array.from(summary.parsedGroups[0].nodeNames), ['A, 1', 'B']);
@@ -743,7 +915,7 @@ test('Persistence: profiles, drafts, order and selection survive cold store relo
   r.AppStateStore.instance = null;
   const restored = r.AppStateStore.getInstance(); restored.initialize('/sandbox');
   assert.equal(restored.currentProfileId, savedId);
-  assert.equal(restored.profiles.length, 2);
+  assert.equal(restored.profiles.length, 1);
   assert.deepEqual(Array.from(restored.getProxyChainDraft().nodeNames), ['出口 B', '入口, A']);
   assert.equal(restored.proxyGroups[0].selectedName, 'C');
   assert.equal(restored.themeMode, 'light'); assert.equal(restored.chainConnected, false);
@@ -763,7 +935,7 @@ test('Persistence: upgrades the previous state filename without losing saved dat
   const restored = r.AppStateStore.getInstance();
   restored.initialize('/sandbox');
   assert.equal(restored.localeLang, 'en_US');
-  assert.equal(restored.profiles.length, 2);
+  assert.equal(restored.profiles.length, 1);
   assert.equal(r.disk.get(currentPath), saved);
   assert.equal(r.disk.has(legacyPath), false);
 });
@@ -771,11 +943,13 @@ test('Profiles: deleting the last scratch profile leaves no selected group, even
   const r = runtime();
   try {
     const s = r.store;
-    s.deleteProfile(s.currentProfileId);
     for (let i = 0; i < 3; i++) {
       assert.equal(await s.addNewProfile('', '', 'custom', ''), '');
       const id = s.currentProfileId;
-      assert.ok(s.getGroupById(s.currentGroupId));
+      assert.equal(s.currentGroupId, '');
+      assert.equal(s.proxyNodes.length + s.proxyGroups.length, 0);
+      assert.equal(s.importUriTextToProfile(id, 'prepend', 'socks5://exit.local:1080#LocalNode'), '');
+      assert.deepEqual(Array.from(s.getGroupById(s.currentGroupId).nodeNames), ['LocalNode']);
       s.deleteProfile(id);
       s.deleteProfile(id);
       assert.equal(s.currentProfileId, '');
@@ -794,34 +968,115 @@ test('Profiles: deleting the last scratch profile leaves no selected group, even
   } finally { r.dispose(); }
 });
 
-test('Profiles: default sample is seeded on fresh install, supports node edits, and stays deleted across restart', () => {
+test('Profiles: fresh installs have no profiles, nodes, groups or active rules', () => {
   const r = runtime();
   try {
     const s = r.store;
-    assert.equal(s.hasProfiles(), true);
-    assert.equal(s.profiles.length, 1);
-    const prof = s.getCurrentProfile();
-    assert.equal(prof.label, '示例配置');
-    assert.equal(prof.url, '');
-    assert.equal(prof.autoUpdate, false);
+    assert.equal(s.hasProfiles(), false);
+    assert.equal(s.currentProfileId, '');
+    assert.equal(s.getCurrentProfile(), null);
+    assert.equal(s.currentGroupId, '');
+    assert.equal(s.proxyGroups.length + s.proxyNodes.length + s.getEffectiveRules().length, 0);
     assert.equal(s.isRunning, false);
     assert.equal(r.httpState.requests.length, 0);
     assert.equal(r.vpnState.startCalls.length, 0);
-    assert.deepEqual(Array.from(s.proxyGroups).map(g => g.name), ['默认策略', '广告拦截', '漏网之鱼']);
-    assert.equal(s.proxyGroups[0].selectedName, 'DIRECT');
-    assert.equal(s.proxyGroups[1].selectedName, 'REJECT');
-    assert.equal(s.proxyGroups[2].selectedName, '默认策略');
-    assert.equal(s.testRuleMatch('example.invalid').rule.targetProxy, '广告拦截');
-    assert.equal(s.testRuleMatch('192.168.1.1').rule.ruleType, 'IP-CIDR');
-    assert.equal(s.testRuleMatch('example.com').rule.targetProxy, '漏网之鱼');
-    assert.equal(s.importUriTextToProfile(prof.id, 'prepend', 'socks5://alice:pw@exit.local:1080#LocalNode'), '');
-    assert.equal(s.proxyGroups[0].nodeNames[0], 'LocalNode');
-    s.deleteProfile(prof.id);
-    assert.equal(s.hasProfiles(), false);
-    r.AppStateStore.instance = null;
-    const restored = r.AppStateStore.getInstance();
+  } finally { r.dispose(); }
+});
+
+const legacySample = {
+  id: 'prof_default_sample', sourceType: 'custom', label: '示例配置', lastUpdatedText: '默认内置',
+  url: '', proxiesCount: 0, groupsCount: 3, rulesCount: 7, autoUpdate: false,
+  yamlContent: `mixed-port: 7890
+allow-lan: false
+mode: rule
+log-level: info
+ipv6: false
+unified-delay: true
+tcp-concurrent: true
+
+proxies: []
+
+proxy-groups:
+  - name: 默认策略
+    type: select
+    proxies:
+      - DIRECT
+      - REJECT
+  - name: 广告拦截
+    type: select
+    proxies:
+      - REJECT
+      - DIRECT
+  - name: 漏网之鱼
+    type: select
+    proxies:
+      - 默认策略
+      - DIRECT
+      - REJECT
+
+rules:
+  - DOMAIN-SUFFIX,example.invalid,广告拦截
+  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
+  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+  - GEOIP,CN,DIRECT
+  - MATCH,漏网之鱼
+`
+};
+
+test('Profiles: upgrade removes only the original sample and its saved selections and drafts', async () => {
+  const r = await imported();
+  try {
+    pair(r);
+    const userId = r.store.currentProfileId;
+    r.store.selectProxyInGroup(r.store.proxyGroups[0].id, 'C');
+    r.store.persistState();
+    const path = '/sandbox/yueying-state.json';
+    const saved = JSON.parse(r.disk.get(path));
+    saved.profiles.unshift(legacySample);
+    saved.currentProfileId = legacySample.id;
+    saved.chains.push({ profileId: legacySample.id, nodeNames: [] });
+    saved.selections.push({ profileId: legacySample.id, groupName: '默认策略', nodeName: 'DIRECT' });
+    r.disk.set(path, JSON.stringify(saved));
+    const restored = new r.AppStateStore();
     restored.initialize('/sandbox');
-    assert.equal(restored.hasProfiles(), false);
+    assert.equal(restored.currentProfileId, userId);
+    assert.equal(restored.getCurrentProfile().yamlContent, fixture);
+    assert.equal(restored.proxyGroups[0].selectedName, 'C');
+    assert.deepEqual(Array.from(restored.getProxyChainDraft().nodeNames), ['入口, A', '出口 B']);
+    const migrated = JSON.parse(r.disk.get(path));
+    assert.equal(migrated.currentProfileId, userId);
+    assert.deepEqual(migrated.profiles.map(p => p.id), [userId]);
+    assert.ok(!r.disk.get(path).includes(legacySample.id));
+  } finally { r.dispose(); }
+});
+
+test('Profiles: old backups drop untouched samples but preserve edited profiles and explicit routing options', async () => {
+  const r = runtime();
+  try {
+    const s = r.store;
+    s.persistState();
+    const state = JSON.parse(r.disk.get('/sandbox/yueying-state.json'));
+    const restore = async profile => {
+      state.profiles = [profile];
+      state.currentProfileId = profile.id;
+      const backup = await r.BackupSyncService.encodeBackup(JSON.stringify(state), '', appJson.app.versionName);
+      assert.equal(await s.restoreBackupContentAsync(backup), '');
+    };
+    await restore({ ...legacySample, label: 'Sample Profile', lastUpdatedText: 'Built-in' });
+    assert.equal(s.currentProfileId, '');
+    assert.equal(s.profiles.length + s.proxyGroups.length + s.proxyNodes.length, 0);
+    await restore({ ...legacySample, yamlContent: legacySample.yamlContent.replace('7890', '7891') });
+    assert.equal(s.mixedPort, 7891);
+    assert.deepEqual(Array.from(s.proxyGroups[0].nodeNames), ['DIRECT', 'REJECT']);
+    assert.equal(s.importUriTextToProfile(legacySample.id, 'prepend', 'socks5://exit.local:1080#LocalNode'), '');
+    const edited = s.getCurrentProfile().yamlContent;
+    await restore(s.getCurrentProfile());
+    assert.equal(s.getCurrentProfile().yamlContent, edited);
+    assert.ok(s.getNodeByName('LocalNode'));
+    await restore({ ...legacySample, id: 'user-created' });
+    assert.equal(s.currentProfileId, 'user-created');
   } finally { r.dispose(); }
 });
 
@@ -1003,7 +1258,7 @@ test('Profiles: base64 YAML and share-link URIs convert to complete YAML while i
   assert.ok(convertedYaml.includes('proxy-groups:'));
   assert.equal(r.store.proxyNodes.some(n => n.name === 'HK-SOCKS5' && n.protocol === 'SOCKS5'), true);
   assert.notEqual(await r.store.addNewProfile('baduri', '', 'file', 'ftp://unsupported.invalid:21#Bad'), '');
-  assert.equal(r.store.profiles.length, 3);
+  assert.equal(r.store.profiles.length, 2);
 });
 test('HTTP: subscription requests destroy resources on success and failure', async () => {
   const r = runtime(); r.httpState.response.result = fixture;
@@ -1466,26 +1721,22 @@ test('VPN Outbound Mode: switching rule/global/direct syncs GLOBAL group & flush
     assert.equal(JSON.parse(r.disk.get('/sandbox/proxy-selections.json')).GLOBAL, '出口 B');
 
     // Switch to global -> must patch mode AND select GLOBAL to the active node ('出口 B'), never DIRECT
-    r.store.setOutboundMode('global');
-    await new Promise(res => setTimeout(res, 60));
+    assert.equal(await r.store.setOutboundMode('global'), '');
     assert.equal(currentMode, 'global');
     assert.equal(groupState.GLOBAL, '出口 B');
     assert.ok(closeAllCount >= 1);
 
     // Selecting another node in Proxies while in global mode must also sync GLOBAL
-    r.store.selectProxyInGroup(r.store.proxyGroups[0].id, 'C');
-    await new Promise(res => setTimeout(res, 60));
+    assert.equal(await r.store.selectProxyInGroup(r.store.proxyGroups[0].id, 'C'), '');
     assert.equal(groupState.Proxy, 'C');
     assert.equal(groupState.GLOBAL, 'C');
 
     // Switch to direct and back to rule cleanly
-    r.store.setOutboundMode('direct');
-    await new Promise(res => setTimeout(res, 60));
+    assert.equal(await r.store.setOutboundMode('direct'), '');
     assert.equal(currentMode, 'direct');
     let reloaded = r.httpState.requests.filter(req => req.url.includes('/configs?force=true')).at(-1);
     assert.equal(JSON.parse(JSON.parse(reloaded.options.extraData).payload.split('\n').find(line => line.startsWith('lexiclash: ')).slice(11)).mode, 'direct');
-    r.store.setOutboundMode('rule');
-    await new Promise(res => setTimeout(res, 60));
+    assert.equal(await r.store.setOutboundMode('rule'), '');
     assert.equal(currentMode, 'rule');
     reloaded = r.httpState.requests.filter(req => req.url.includes('/configs?force=true')).at(-1);
     assert.equal(JSON.parse(JSON.parse(reloaded.options.extraData).payload.split('\n').find(line => line.startsWith('lexiclash: ')).slice(11)).mode, 'rule');
@@ -1494,6 +1745,19 @@ test('VPN Outbound Mode: switching rule/global/direct syncs GLOBAL group & flush
   } finally {
     r.dispose();
   }
+});
+
+test('Outbound location: normalized flags match localized names, missing countries leave no placeholders', () => {
+  const { ThemeManager: theme } = runtime();
+  assert.equal(theme.countryFlagEmoji(' us '), '🇺🇸');
+  assert.equal(theme.countryDisplayName(' us ', 'United States'), '美国');
+  assert.equal(theme.countryFlagEmoji('uk'), '🇬🇧');
+  assert.equal(theme.countryDisplayName(' UK ', '', 'en_US'), 'United Kingdom');
+  for (const missing of ['ZZ', 'XX', 'unknown', ' -- ', 'N/A', '']) {
+    assert.equal(theme.countryFlagEmoji(missing), '');
+    assert.equal(theme.countryDisplayName(missing, 'Unknown'), '');
+  }
+  assert.equal(theme.countryDisplayName('', 'Example Region'), 'Example Region');
 });
 
 test('ThemeManager: countryFlagEmoji & countryDisplayName treat TW as China PR flag', () => {
@@ -1524,10 +1788,641 @@ test('IP Classification: derives genuine ipType & qualityLevel without fabricati
   assert.deepEqual(plain(CoreCls.classifyOutboundIp('Mystery Operator', 'AS999999')), { ipType: '', qualityLevel: 'normal' });
 });
 
+test('Node labels: region codes survive numbering and separators without matching parts of words', () => {
+  const r = runtime();
+  try {
+    for (const [name, region] of [
+      ['Node 12 · Long description', 'GL'], ['Singapore node', 'SG'], ['深圳 · hk02', 'HK'],
+      ['DE01', 'DE'], ['05-de-备用', 'DE'], ['USAGE', 'GL'], ['Node 04 · UK', 'UK'],
+      ['US01', 'US'], ['剩余流量 20GB', 'GL'], ['Node 01 · business', 'GL'],
+      ['TW-01', 'TW'], ['普通线路 / JP 2', 'JP'], ['東京 🇯🇵', 'JP']
+    ]) {
+      assert.equal(r.parser.inferRegionFromName(name), region, name);
+    }
+  } finally { r.dispose(); }
+});
+
+test('ThemeManager: readable text on surfaces, selections and status badges across all presets', () => {
+  const { ThemeManager } = runtime();
+  for (const seed of ThemeManager.SEED_PRESETS) {
+    for (const style of ['vivid', 'tinted', 'soft', 'monochrome']) {
+      for (const [mode, black] of [['light', false], ['dark', false], ['dark', true]]) {
+        const p = ThemeManager.resolvePalette(mode, seed.id, style, black);
+        const check = (fg, bg) => {
+          const ratio = ThemeManager.contrast(p[fg], p[bg]);
+          assert.ok(ratio >= 4.5, [seed.id, style, mode, black, fg, bg, ratio].join(' '));
+        };
+        check('onPrimary', 'primary');
+        for (const bg of ['page', 'card', 'block', 'inset', 'floating', 'chrome', 'primarySoft']) {
+          for (const fg of ['onSurface', 'onSurfaceVariant', 'primaryText', 'ok', 'warn', 'error']) {
+            check(fg, bg);
+          }
+        }
+        check('onErrorContainer', 'errorContainer');
+        check('onOkContainer', 'okContainer');
+        check('onWarnContainer', 'warnContainer');
+        for (const ms of [-1, 0, 120, 360, 850]) {
+          assert.ok(ThemeManager.contrast(ThemeManager.delayColor(ms, p), p.block) >= 4.5);
+        }
+      }
+    }
+  }
+});
+
+test('Motion: direct tab changes have a bounded direction, while wide sections enter vertically', () => {
+  const { LexiMotion: motion } = runtime();
+  const next = motion.section(0, 3, false, false);
+  const previous = motion.section(3, 0, false, false);
+  const shortcut = motion.section(2, 7, true, false);
+  assert.ok(next.x > 0 && next.x <= 16);
+  assert.equal(next.x, motion.section(0, 1, false, false).x);
+  assert.equal(previous.x, -next.x);
+  assert.equal(next.y, 0);
+  assert.equal(shortcut.x, 0);
+  assert.equal(motion.section(7, 2, true, false).y, -shortcut.y);
+  assert.ok(next.scale >= 0.98 && next.scale < shortcut.scale && shortcut.scale < 1);
+  assert.equal(next.scale, previous.scale);
+  assert.ok(shortcut.y > 0 && shortcut.y < next.x);
+  for (const spec of [next, previous, shortcut]) {
+    assert.ok(spec.opacity > 0.5 && spec.opacity < 1);
+    assert.ok(spec.duration > 0 && spec.duration < 250);
+  }
+  const idle = { duration: 0, opacity: 1, scale: 1, x: 0, y: 0 };
+  for (const wide of [false, true]) {
+    assert.deepEqual({ ...motion.section(0, 0, wide, false) }, idle);
+    assert.deepEqual({ ...motion.section(0, 3, wide, true) }, idle);
+  }
+});
+
+test('Motion: glass, docked and solid indicators track a single position and honor reduced motion', () => {
+  const { LexiMotion: motion } = runtime();
+  for (const selected of [0, 1, 2, 3]) {
+    for (const slot of [0, 1, 2, 3]) {
+      const offset = parseFloat(motion.indicatorOffset(selected, slot));
+      assert.equal(slot + offset / 100, selected);
+      assert.equal(motion.indicatorOffset(selected), motion.indicatorOffset(selected, 0));
+    }
+  }
+  const icon = motion.tabIcon(true, false);
+  assert.ok(icon.x > 1 && icon.x < 1.15 && icon.x === icon.y);
+  assert.equal(motion.tabIcon(false, false).x, 1);
+  assert.equal(motion.tabIcon(true, true).x, 1);
+  assert.ok(motion.tabSelection(false).curve.damping > 0.7);
+  assert.equal(motion.tabSelection(true).duration, 0);
+  assert.equal(motion.tabSelection(true).curve.response, undefined);
+});
+
+test('Motion: a late frame cannot finish a newer tab entry or resume a dismissed page', () => {
+  const { LexiMotion: motion, SectionAnimator } = runtime();
+  const animation = new SectionAnimator();
+  const pending = [], finished = [], durations = [];
+  const context = {
+    postFrameCallback(frame) { pending.push(frame); },
+    animateTo(options, apply) { durations.push(options.duration); apply(); }
+  };
+  for (const [from, to] of [[0, 2], [2, 3], [3, 2]]) {
+    animation.settle(context, motion.section(from, to, false, false), () => finished.push(to));
+  }
+  assert.deepEqual(finished, []);
+  pending[0].onFrame(1);
+  pending[2].onFrame(2);
+  pending[1].onFrame(3);
+  assert.deepEqual(finished, [2]);
+  animation.settle(context, motion.section(2, 1, true, false), () => finished.push(1));
+  animation.cancel();
+  pending[3].onFrame(4);
+  assert.deepEqual(finished, [2]);
+  animation.settle(context, motion.section(2, 3, false, true), () => finished.push(3));
+  assert.deepEqual(finished, [2, 3]);
+  assert.equal(pending.length, 4);
+  assert.deepEqual(durations, [motion.section(3, 2, false, false).duration]);
+});
+
+test('Motion: button scale respects target size and reduced motion keeps disclosure actions immediate', () => {
+  const { LexiMotion: motion } = runtime();
+  const icon = motion.press(false, 'icon'), button = motion.press(false), row = motion.press(false, 'row');
+  assert.ok(icon.scale >= 0.95 && icon.scale < button.scale && button.scale < row.scale && row.scale < 1);
+  for (const role of ['icon', 'button', 'row']) assert.equal(motion.press(true, role), null);
+  const durations = [];
+  let changes = 0;
+  const context = { animateTo(options, apply) { durations.push(options.duration); apply(); } };
+  for (const reduced of [true, false]) motion.disclose(context, reduced, () => { changes++; });
+  assert.equal(changes, 2);
+  assert.deepEqual(durations, [motion.DISCLOSURE]);
+  assert.equal(motion.timing(motion.SELECTION, true).duration, 0);
+  assert.equal(motion.navigation(false, 719), 'default');
+  assert.equal(motion.navigation(false, 720), 'fade');
+  for (const width of [320, 720, 1366]) assert.equal(motion.navigation(true, width), 'none');
+});
+
+test('Motion: dialogs get fresh effects and immediately respect live accessibility changes', () => {
+  const appStorage = new Map();
+  const { LexiMotion: motion, PresentationStyle, ThemeManager } = runtime({ appStorage });
+  const palette = ThemeManager.resolvePalette('light', 'amber', 'vivid', false);
+  const alert = () => PresentationStyle.discard(palette, false, 'draft', () => {}).transition;
+  const first = alert(), second = alert();
+  assert.notEqual(first.enter, second.enter);
+  assert.notEqual(first.enter.paired, second.enter.paired);
+  assert.equal(first.enter.kind, 'opacity');
+  assert.equal(first.enter.paired.kind, 'scale');
+  assert.ok(first.enter.paired.value.x > 1 && first.enter.paired.value.x < 1.1);
+  assert.equal(first.enter.paired.value.x, first.enter.paired.value.y);
+  assert.equal(first.enter.options.curve.damping, 1);
+  assert.equal(first.exit.kind, 'opacity');
+  assert.equal(first.exit.paired, undefined);
+  assert.ok(first.exit.options.duration < 200);
+  appStorage.set('lexiWindowWidthVp', 1024);
+  const wide = alert();
+  assert.ok(wide.enter.paired.value.x > first.enter.paired.value.x && wide.enter.paired.value.x < 1.2);
+  assert.equal(motion.launch(false).enter.kind, 'identity');
+  assert.equal(motion.step(false, true).enter.paired.value.x, -motion.step(false, false).enter.paired.value.x);
+  assert.ok(motion.step(false).enter.paired.value.y > 0);
+  appStorage.set('lexiReduceMotion', true);
+  const notice = PresentationStyle.notice(palette, { message: 'done' });
+  for (const effect of [alert(), notice.transition, motion.step(true), motion.dock(true), motion.launch(true)]) {
+    assert.equal(effect.kind, 'identity');
+  }
+  appStorage.set('lexiReduceMotion', false);
+  assert.equal(alert().enter.kind, 'opacity');
+
+  // ActionSheet and inline popup panel transitions adapt to viewport width and reduceMotion.
+  appStorage.set('lexiWindowWidthVp', 390);
+  const compactSheet = PresentationStyle.actionSheet(palette, 390, 'DNS', 'Choose', ['A', 'B'], false, () => {});
+  assert.equal(compactSheet.alignment, 'bottom');
+  assert.equal(compactSheet.offset.dy, -16);
+  assert.equal(compactSheet.transition.enter.kind, 'opacity');
+  assert.equal(compactSheet.transition.enter.paired.kind, 'translate');
+  assert.ok(compactSheet.transition.enter.paired.value.y > 0);
+  assert.equal(compactSheet.transition.exit.kind, 'opacity');
+  assert.equal(compactSheet.transition.exit.paired.kind, 'translate');
+
+  appStorage.set('lexiWindowWidthVp', 1024);
+  const wideSheet = PresentationStyle.actionSheet(palette, 1024, 'DNS', 'Choose', ['A', 'B'], false, () => {});
+  assert.equal(wideSheet.alignment, 'center');
+  assert.equal(wideSheet.offset.dy, 0);
+  assert.equal(wideSheet.transition.enter.paired.kind, 'scale');
+
+  const panel = motion.panel(false);
+  assert.equal(panel.enter.kind, 'opacity');
+  assert.equal(panel.enter.paired.kind, 'scale');
+  assert.equal(panel.enter.paired.paired.kind, 'translate');
+  assert.equal(panel.exit.kind, 'opacity');
+  assert.equal(panel.exit.paired.kind, 'translate');
+
+  const popover = motion.popover(false);
+  assert.equal(popover.enter.kind, 'opacity');
+  assert.equal(popover.enter.paired.kind, 'scale');
+  assert.equal(popover.enter.paired.value.centerX, '88%');
+  assert.equal(popover.enter.paired.value.centerY, '0%');
+  assert.equal(popover.exit.kind, 'opacity');
+  assert.equal(popover.exit.paired.kind, 'scale');
+
+  appStorage.set('lexiReduceMotion', true);
+  assert.equal(motion.actionSheet(true).kind, 'identity');
+  assert.equal(motion.panel(true).kind, 'identity');
+  assert.equal(motion.popover(true).kind, 'identity');
+  assert.equal(PresentationStyle.actionSheet(palette, 390, 'DNS', 'Choose', ['A'], false, () => {}).transition.kind, 'identity');
+});
+
+test('Presentation: overlapping sheets share one backdrop per window and preserve native dismissal', () => {
+  const { PresentationStyle: style, LexiMotion: motion, ThemeManager } = runtime();
+  const palette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
+  const a = { getWindowId: () => 12 }, b = { getWindowId: () => 14 };
+  const transitions = [], other = [];
+  const detach = style.observeSheets(a, covered => transitions.push(covered));
+  const close = style.observeSheets(b, covered => other.push(covered));
+  const hooks = { onDisappear() {}, onWillDismiss() {} };
+  const first = style.windowSheet(a, palette, 360, 'form', hooks);
+  const second = style.windowSheet(a, palette, 360);
+  const third = style.windowSheet(b, palette, 920);
+  assert.equal(first.onDisappear, hooks.onDisappear);
+  assert.equal(first.onWillDismiss, hooks.onWillDismiss);
+  first.onWillAppear();
+  first.onWillDismiss();
+  second.onWillAppear();
+  third.onWillAppear();
+  first.onWillDisappear();
+  assert.deepEqual(transitions, [true]);
+  second.onWillDisappear();
+  second.onWillDisappear();
+  assert.deepEqual(transitions, [true, false]);
+  assert.deepEqual(other, [true]);
+  third.onWillDisappear();
+  assert.deepEqual(other, [true, false]);
+  detach();
+  close();
+  first.onWillAppear();
+  assert.deepEqual(transitions, [true, false]);
+  const compact = motion.backdropScale(1, false, false);
+  const wide = motion.backdropScale(1, false, true);
+  assert.ok(compact > 0.96 && compact < wide && wide < 1);
+  assert.equal(motion.backdropScale(0, false, false), 1);
+  assert.equal(motion.backdropScale(1, true, false), 1);
+  assert.equal(motion.backdropTiming().curve.damping, 1);
+});
+
+test('Presentation: short windows and large fonts leave room for log sheet actions', () => {
+  const { PresentationStyle: style } = runtime();
+  assert.equal(style.logPreviewHeight(0, 1), 232);
+  assert.equal(style.logPreviewHeight(810, 1), 232);
+  assert.equal(style.logPreviewHeight(1440, 1), 232);
+  assert.ok(style.logPreviewHeight(640, 1.45) < 160);
+  assert.ok(style.logPreviewHeight(640, 1.45) < style.logPreviewHeight(640, 1));
+  assert.equal(style.logPreviewHeight(320, 2), 132);
+});
+
+test('Presentation: sheet sizes, keyboard avoidance and dismissal callbacks follow the window', () => {
+  const { PresentationStyle, ThemeManager } = runtime();
+  const palette = ThemeManager.resolvePalette('light', 'amber', 'vivid', false);
+  assert.equal(PresentationStyle.editorMaxHeight(599, 910), '100%');
+  assert.equal(PresentationStyle.editorMaxHeight(600, 0), '100%');
+  for (const height of [360, 540, 960, 1200]) {
+    const limit = PresentationStyle.editorMaxHeight(960, height);
+    assert.ok(limit > height * 0.8 && limit < height * 0.9);
+  }
+  const small = PresentationStyle.sheet(palette, 359);
+  assert.equal(small.preferType, 'bottom');
+  assert.equal(small.height, 'fit');
+  assert.equal(small.keyboardAvoidMode, 'moveAndResize');
+  assert.equal(small.detents, undefined);
+  assert.equal(small.radius.bottomLeft, 0);
+  assert.equal(small.backgroundColor, palette.card);
+  assert.equal(small.maskColor, palette.scrim);
+  assert.equal(small.enableOutsideInteractive, false);
+  const shortForm = PresentationStyle.sheet(palette, 360, 'form');
+  assert.equal(shortForm.height, '74%');
+  assert.equal(shortForm.keyboardAvoidMode, 'resize');
+  assert.deepEqual(Array.from(shortForm.detents), ['74%', '95%']);
+  const tallForm = PresentationStyle.sheet(palette, 320, 'largeForm');
+  assert.equal(tallForm.height, '86%');
+  assert.deepEqual(Array.from(tallForm.detents), ['86%', '95%']);
+  const hooks = { onWillDismiss() {}, onDisappear() {} };
+  const form = PresentationStyle.sheet(palette, 599, 'large', hooks);
+  assert.equal(form.preferType, 'bottom');
+  assert.deepEqual(Array.from(form.detents), ['86%', '95%']);
+  assert.equal(form.dragBar, true);
+  assert.equal(form.keyboardAvoidMode, 'resize');
+  assert.equal(form.onWillDismiss, hooks.onWillDismiss);
+  assert.equal(form.onDisappear, hooks.onDisappear);
+  for (const width of [600, 840, 1200]) {
+    const wide = PresentationStyle.sheet(palette, width, 'large');
+    assert.equal(wide.preferType, 'center');
+    assert.equal(wide.height, '86%');
+    assert.equal(wide.dragBar, false);
+    assert.equal(wide.detents, undefined);
+    assert.equal(wide.radius.bottomRight, wide.radius.topRight);
+    assert.equal(wide.onWillDismiss, undefined);
+    for (const size of ['form', 'largeForm']) {
+      const editor = PresentationStyle.sheet(palette, width, size);
+      assert.equal(editor.preferType, 'center');
+      assert.equal(editor.height, 'fit');
+      assert.equal(editor.keyboardAvoidMode, 'resize');
+      assert.equal(editor.detents, undefined);
+    }
+  }
+});
+
+test('Presentation: keyboard visibility is independent of navigation insets and resets on detach', () => {
+  const appStorage = new Map([['lexiBottomInset', 20]]);
+  const r = runtime({ appStorage });
+  try {
+    const controller = r.windowTheme();
+    const keyboard = height => controller.avoidListener({ type: 3, area: { bottomRect: { height } } });
+    keyboard(880);
+    assert.equal(appStorage.get('lexiKeyboardVisible'), true);
+    assert.equal(appStorage.get('lexiBottomInset'), 20);
+    controller.avoidListener({ type: 0, area: { bottomRect: { height: 0 } } });
+    assert.equal(appStorage.get('lexiKeyboardVisible'), true);
+    keyboard(0);
+    assert.equal(appStorage.get('lexiKeyboardVisible'), false);
+    keyboard(720);
+    controller.detach();
+    assert.equal(appStorage.get('lexiKeyboardVisible'), false);
+  } finally { r.dispose(); }
+});
+
+test('Presentation: alerts preserve actions and keep destructive choices out of default focus', () => {
+  const { PresentationStyle, ThemeManager } = runtime();
+  for (const mode of ['light', 'dark']) {
+    const palette = ThemeManager.resolvePalette(mode, 'blue', 'vivid', false);
+    let result = 'draft';
+    const alert = PresentationStyle.discard(palette, mode === 'dark', 'test', () => { result = 'discarded'; });
+    assert.equal(alert.alignment, 'center');
+    assert.equal(alert.primaryButton.defaultFocus, true);
+    assert.notEqual(alert.secondaryButton.defaultFocus, true);
+    assert.equal(alert.primaryButton.value, mode === 'dark' ? 'Keep editing' : '继续编辑');
+    assert.equal(alert.secondaryButton.backgroundColor, palette.errorContainer);
+    assert.equal(alert.secondaryButton.fontColor, palette.onErrorContainer);
+    alert.primaryButton.action();
+    assert.equal(result, 'draft');
+    alert.secondaryButton.action();
+    assert.equal(result, 'discarded');
+    const normal = PresentationStyle.choice(palette, 'normal', {
+      message: 'test',
+      primaryButton: { value: 'Cancel', action: () => { result = 'cancelled'; } },
+      secondaryButton: { value: 'Save', action: () => { result = 'saved'; } }
+    });
+    assert.equal(normal.secondaryButton.backgroundColor, palette.primary);
+    normal.primaryButton.action();
+    assert.equal(result, 'cancelled');
+    normal.secondaryButton.action();
+    assert.equal(result, 'saved');
+    const notice = PresentationStyle.notice(palette, {
+      message: 'test', confirm: { value: 'OK', action: () => { result = 'ok'; } }
+    });
+    assert.equal(notice.confirm.fontColor, palette.primaryText);
+    notice.confirm.action();
+    assert.equal(result, 'ok');
+  }
+});
+
+test('Immersive Light: guards API 26.0.0, caches tier-aware materials, and respects reduceMotion', () => {
+  // Below API 26.0.0: never reports supported and never returns Material.empty.
+  const pre26 = runtime({ vpnHooks: { apiAvailable: () => false, materialSupported: true } });
+  try {
+    const { ImmersiveTitleStyle, ThemeManager } = pre26;
+    const palette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
+    assert.equal(ImmersiveTitleStyle.isSupported(), false);
+    assert.equal(ImmersiveTitleStyle.emptyMaterial(), undefined);
+    assert.equal(ImmersiveTitleStyle.dockMaterial(palette, false), undefined);
+    assert.equal(ImmersiveTitleStyle.sheetMaterial(palette, true), undefined);
+    assert.equal(ImmersiveTitleStyle.background(palette, true, false), palette.card);
+    assert.equal(ImmersiveTitleStyle.background(palette, true, true), palette.primary);
+  } finally { pre26.dispose(); }
+
+  // High-computing API 26.0.0 device: translucent tints, caching, colorInvert & reduceMotion.
+  const high = runtime({
+    vpnHooks: { apiAvailable: v => v === '26.0.0', materialSupported: true, materialLevel: 0 }
+  });
+  try {
+    const { ImmersiveTitleStyle, ThemeManager } = high;
+    const dark = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
+    const light = ThemeManager.resolvePalette('light', 'amber', 'vivid', false);
+    assert.equal(ImmersiveTitleStyle.isSupported(), true);
+    assert.equal(ImmersiveTitleStyle.isLowPower(), false);
+    assert.equal(ImmersiveTitleStyle.background(dark, true, false), 'transparent');
+    assert.equal(ImmersiveTitleStyle.background(dark, false, false), dark.card);
+
+    const idleDark = ImmersiveTitleStyle.material(dark, true, false, false);
+    const idleDarkAgain = ImmersiveTitleStyle.material(dark, true, false, false);
+    assert.strictEqual(idleDark, idleDarkAgain);
+    assert.equal(idleDark.options.style, 0);
+    assert.equal(idleDark.options.materialColor, '#5C' + dark.card.substring(1));
+    assert.equal(idleDark.options.colorInvert, true);
+    assert.equal(idleDark.options.interactive, true);
+    assert.equal(idleDark.options.lightEffect.color, dark.primary);
+    assert.equal(ImmersiveTitleStyle.iconForeground(dark, true, false).resource, 'sys.color.icon_primary');
+    assert.equal(ImmersiveTitleStyle.foreground(dark, true, false).resource, 'sys.color.font_primary');
+
+    const reduced = ImmersiveTitleStyle.material(dark, true, false, true);
+    assert.equal(reduced.options.interactive, false);
+
+    const activeDark = ImmersiveTitleStyle.material(dark, true, true, false);
+    assert.equal(activeDark.options.colorInvert, false);
+    assert.ok(activeDark.options.materialColor.startsWith('#BA'));
+    assert.equal(ImmersiveTitleStyle.foreground(dark, true, true), dark.onPrimary);
+
+    const disabled = ImmersiveTitleStyle.material(dark, false, false, false);
+    assert.equal(disabled.kind, 'empty');
+
+    const dock = ImmersiveTitleStyle.dockMaterial(light, false);
+    assert.equal(dock.options.style, 1);
+    assert.equal(dock.options.materialColor, '#40' + light.floating.substring(1));
+    assert.equal(dock.options.interactive, true);
+    assert.equal(dock.options.lightEffect.color, light.primary);
+    assert.equal(ImmersiveTitleStyle.dockMaskColor(dark), '#A6' + dark.page.substring(1));
+
+    const sel = ImmersiveTitleStyle.selectMaterial(dark, true, false);
+    assert.equal(sel.options.style, 0);
+    assert.equal(sel.options.applyShadow, false);
+    const menu = ImmersiveTitleStyle.menuMaterial(dark, true);
+    assert.equal(menu.options.style, 3);
+    assert.equal(menu.options.applyShadow, true);
+    assert.equal(ImmersiveTitleStyle.selectMaterial(dark, false, false).kind, 'empty');
+    assert.equal(ImmersiveTitleStyle.menuMaterial(dark, false).kind, 'empty');
+    assert.equal(ImmersiveTitleStyle.controlMaterial(true), undefined);
+    assert.equal(ImmersiveTitleStyle.controlMaterial(false).kind, 'empty');
+
+    const scrollTitle = ImmersiveTitleStyle.titleBarOptions(true, true);
+    assert.equal(scrollTitle.backgroundColor, undefined);
+    assert.equal(scrollTitle.scrollEffectOptions.scrollEffectType, 'gradual_blur');
+    assert.equal(scrollTitle.scrollEffectOptions.blurEffectiveStartOffset.value, 0);
+    assert.equal(scrollTitle.scrollEffectOptions.blurEffectiveEndOffset.value, 8);
+    assert.equal(scrollTitle.systemMaterial, undefined);
+    const fixedTitle = ImmersiveTitleStyle.titleBarOptions(true, false);
+    assert.equal(fixedTitle.backgroundColor, 'transparent');
+    assert.equal(fixedTitle.scrollEffectOptions, undefined);
+    assert.equal(fixedTitle.systemMaterial.kind, 'empty');
+    assert.equal(ImmersiveTitleStyle.scrim(dark), '#99' + dark.page.substring(1));
+    assert.equal(ImmersiveTitleStyle.scrimMid(dark), '#4D' + dark.page.substring(1));
+    assert.equal(ImmersiveTitleStyle.scrimTransparent(dark), '#00' + dark.page.substring(1));
+  } finally { high.dispose(); }
+
+  // Low-computing SMOOTH device: degrades to opaque theme tints without blur ghosting.
+  const low = runtime({
+    vpnHooks: { apiAvailable: v => v === '26.0.0', materialSupported: true, materialLevel: 2 }
+  });
+  try {
+    const { ImmersiveTitleStyle, ThemeManager } = low;
+    const light = ThemeManager.resolvePalette('light', 'blue', 'vivid', false);
+    assert.equal(ImmersiveTitleStyle.isLowPower(), true);
+    const btn = ImmersiveTitleStyle.material(light, true, false, false);
+    assert.equal(btn.options.materialColor, light.card);
+    assert.equal(btn.options.colorInvert, false);
+    assert.equal(btn.options.interactive, false);
+    assert.equal(btn.options.lightEffect, null);
+    assert.equal(ImmersiveTitleStyle.iconForeground(light, true, false), light.onSurface);
+    assert.equal(ImmersiveTitleStyle.dockMaterial(light, false).options.materialColor, light.floating);
+  } finally { low.dispose(); }
+});
+
+test('Immersive Light: sheets and alerts follow the in-app liquid glass toggle without conflicting backgrounds', () => {
+  const appStorage = new Map([['lexiLiquidGlass', true]]);
+  const r = runtime({
+    appStorage,
+    vpnHooks: { apiAvailable: v => v === '26.0.0', materialSupported: true, materialLevel: 0 }
+  });
+  try {
+    const { PresentationStyle, ThemeManager } = r;
+    const palette = ThemeManager.resolvePalette('dark', 'indigo', 'tinted', false);
+
+    // Liquid Glass ON: ULTRA_THICK material set, solid backgroundColor omitted.
+    const glassSheet = PresentationStyle.sheet(palette, 390, 'large');
+    assert.equal(glassSheet.backgroundColor, undefined);
+    assert.equal(glassSheet.systemMaterial.options.style, 4);
+    assert.equal(glassSheet.systemMaterial.options.materialColor, '#9E' + palette.card.substring(1));
+
+    const glassAlert = PresentationStyle.notice(palette, { message: 'ok' });
+    assert.equal(glassAlert.backgroundColor, undefined);
+    assert.equal(glassAlert.systemMaterial.options.style, 4);
+
+    // Liquid Glass OFF: solid backgroundColor restored, AlertDialog passes Material.empty.
+    appStorage.set('lexiLiquidGlass', false);
+    const solidSheet = PresentationStyle.sheet(palette, 390, 'large');
+    assert.equal(solidSheet.backgroundColor, palette.card);
+    assert.equal(solidSheet.systemMaterial, undefined);
+
+    const solidAlert = PresentationStyle.choice(palette, 'normal', {
+      message: 'save',
+      primaryButton: { value: 'No', action: () => {} },
+      secondaryButton: { value: 'Yes', action: () => {} }
+    });
+    assert.equal(solidAlert.backgroundColor, palette.card);
+    assert.equal(solidAlert.systemMaterial.kind, 'empty');
+  } finally { r.dispose(); }
+});
+
+test('Immersive Light: window controller computes 4-edge cutout insets and resets on detach', () => {
+  const appStorage = new Map();
+  const r = runtime({ appStorage });
+  try {
+    const controller = r.windowTheme();
+    const emptyRect = { left: 0, top: 0, width: 0, height: 0 };
+    const fakeWindow = {
+      getWindowSystemBarProperties: () => ({}),
+      setWindowSystemBarProperties: () => Promise.resolve(),
+      getWindowProperties: () => ({ windowRect: { width: 2400, height: 1080 } }),
+      getUIContext: () => ({ px2vp: px => px / 3 }),
+      getWindowAvoidArea: type => {
+        if (type === 0) return { topRect: { left: 0, top: 0, width: 2400, height: 90 }, leftRect: emptyRect, rightRect: emptyRect, bottomRect: emptyRect };
+        if (type === 1) return { topRect: emptyRect, leftRect: { left: 12, top: 300, width: 84, height: 120 }, rightRect: { left: 2340, top: 0, width: 60, height: 100 }, bottomRect: emptyRect };
+        return { topRect: emptyRect, leftRect: emptyRect, rightRect: emptyRect, bottomRect: { left: 0, top: 1020, width: 2400, height: 60 } };
+      },
+      on() {},
+      off() {},
+      getWindowStatus: () => 1,
+      getTitleButtonRect: () => ({ width: 0, right: 0 })
+    };
+    const fakeContext = {
+      config: { colorMode: 0, fontSizeScale: 1 },
+      getApplicationContext: () => ({ setColorMode() {} })
+    };
+    controller.attach(fakeWindow, fakeContext);
+    assert.equal(appStorage.get('lexiTopInset'), 30);
+    assert.equal(appStorage.get('lexiBottomInset'), 20);
+    assert.equal(appStorage.get('lexiLeftInset'), 32);
+    assert.equal(appStorage.get('lexiRightInset'), 20);
+    controller.detach();
+    assert.equal(appStorage.get('lexiLeftInset'), 0);
+    assert.equal(appStorage.get('lexiRightInset'), 0);
+  } finally { r.dispose(); }
+});
+
+test('Presentation: service status takes precedence over stale timings and color', () => {
+  const { ServicePresentation, ThemeManager } = runtime();
+  const palette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
+  for (const [enabled, status, delayMs, zh, en, color] of [
+    [false, 'available', 31, '已关闭', 'Off', palette.onSurfaceVariant],
+    [true, 'checking', 21, '检测中…', 'Checking…', palette.onSurfaceVariant],
+    [true, 'restricted', 28, '受限', 'Restricted', palette.warn],
+    [true, 'available', 0, '可用', 'Available', palette.ok],
+    [true, 'available', -1, '可用', 'Available', palette.ok],
+    [true, 'unavailable', 20, '不可用', 'Unavailable', palette.error],
+    [true, 'available', 34, '34 ms', '34 ms'],
+    [true, 'unavailable', 0, '待检测', 'Pending'],
+    [true, 'unavailable', -1, '检测失败', 'Failed']
+  ]) {
+    const item = { enabled, status, delayMs };
+    assert.equal(ServicePresentation.label(item, false), zh);
+    assert.equal(ServicePresentation.label(item, true), en);
+    assert.equal(ServicePresentation.color(item, palette), color ?? ThemeManager.delayColor(delayMs, palette));
+  }
+});
+
+test('Presentation: accent names reflow for narrow cards, English and larger text', () => {
+  const { ResponsiveLayout } = runtime();
+  assert.equal(ResponsiveLayout.appearanceColumns(297, 1, false), 2);
+  assert.equal(ResponsiveLayout.appearanceColumns(297, 1, true), 1);
+  assert.equal(ResponsiveLayout.appearanceColumns(420, 1, false), 3);
+  assert.equal(ResponsiveLayout.appearanceColumns(420, 1.6, false), 2);
+  assert.equal(ResponsiveLayout.appearanceColumns(700, 1.35, true), 3);
+  assert.equal(ResponsiveLayout.appearanceColumns(228, 2, true), 1);
+});
+
+test('Appearance: reuse the palette and only notify the window when the selected mode changes', () => {
+  const r = runtime();
+  try {
+    const { ThemeManager } = r;
+    const base = ThemeManager.resolvePalette('light', 'amber', 'vivid', false);
+    assert.strictEqual(ThemeManager.resolvePalette('light', 'amber', 'vivid', false), base);
+    assert.notStrictEqual(ThemeManager.resolvePalette('light', 'amber', 'soft', false), base);
+    assert.notStrictEqual(ThemeManager.resolvePalette('light', 'blue', 'vivid', false), base);
+    const dark = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
+    assert.notStrictEqual(dark, base);
+    assert.notStrictEqual(ThemeManager.resolvePalette('dark', 'amber', 'vivid', true), dark);
+    const changes = [];
+    const context = { getApplicationContext: () => ({ setColorMode: value => changes.push(value) }) };
+    const controller = r.windowTheme();
+    for (const mode of ['light', 'light', 'dark', 'dark', 'auto', 'auto', 'light']) {
+      controller.applyColorMode(context, mode);
+    }
+    assert.deepEqual(changes, [1, 0, -1, 1]);
+    assert.equal(controller.applyColorMode({ getApplicationContext: () => {
+      throw Error('Window unavailable');
+    } }, 'dark'), false);
+    assert.equal(controller.applyColorMode(context, 'dark'), true);
+    assert.deepEqual(changes, [1, 0, -1, 1, 0]);
+  } finally { r.dispose(); }
+});
+
+test('ThemeManager: launch backgrounds and widget defaults match the light and dark app palettes', () => {
+  const r = runtime();
+  try {
+    const roles = {
+      start_window_background: 'page', widget_bg: 'card', widget_block: 'block',
+      widget_on_surface: 'onSurface', widget_on_surface_variant: 'onSurfaceVariant',
+      widget_primary: 'primary', widget_on_primary: 'onPrimary', widget_primary_soft: 'primarySoft', widget_ok: 'ok'
+    };
+    for (const [folder, mode] of [['base', 'light'], ['dark', 'dark']]) {
+      const filename = path.join(root, 'entry/src/main/resources', folder, 'element/color.json');
+      const colors = JSON.parse(fs.readFileSync(filename, 'utf8')).color;
+      const values = Object.fromEntries(colors.map(({ name, value }) => [name, value]));
+      const p = r.ThemeManager.resolvePalette(mode, 'amber', 'vivid', false);
+      for (const [resource, role] of Object.entries(roles)) {
+        assert.equal(values[resource], p[role], folder + ' ' + resource);
+      }
+      assert.ok(r.ThemeManager.contrast(values.widget_muted, values.widget_bg) >= 3);
+    }
+  } finally { r.dispose(); }
+});
+
+test('Dashboard: profile counts exclude group aliases and built-in routes', async () => {
+  const r = await imported();
+  try {
+    const profile = r.store.getCurrentProfile();
+    assert.ok(r.store.proxyNodes.length > profile.proxiesCount);
+    assert.equal(r.ProfileSummary.dashboardCounts(profile, false), '2 个策略组 · 3 个节点');
+    assert.equal(r.ProfileSummary.dashboardCounts(profile, true), '2 groups · 3 nodes');
+    assert.equal(r.ProfileSummary.dashboardCounts({ groupsCount: 1, proxiesCount: 1 }, true), '1 group · 1 node');
+    assert.match(r.ProfileSummary.dashboardCounts(null, false), /导入/);
+  } finally { r.dispose(); }
+});
+
+test('Dashboard: the extra VPN shortcut is optional and saved visibility and order survive a restart', () => {
+  const r = runtime();
+  try {
+    const shortcut = r.store.dashboardWidgets.findIndex(item => item.id === 'vpnButton');
+    assert.ok(shortcut > 0);
+    assert.equal(r.store.dashboardWidgets[shortcut].enabled, false);
+    assert.equal(r.store.dashboardWidgets.find(item => item.id === 'currentOutbound').enabled, true);
+    r.store.toggleDashboardWidget('vpnButton');
+    r.store.moveDashboardWidget(shortcut, -1);
+    r.store.persistState();
+    r.AppStateStore.instance = null;
+    const restored = r.AppStateStore.getInstance();
+    restored.initialize('/sandbox');
+    assert.equal(restored.dashboardWidgets[shortcut - 1].id, 'vpnButton');
+    assert.equal(restored.dashboardWidgets[shortcut - 1].enabled, true);
+  } finally { r.dispose(); }
+});
+
 test('ResponsiveLayout: computes phone, tablet, and PC 2in1 breakpoints', () => {
   const { ResponsiveLayout } = runtime();
   assert.equal(ResponsiveLayout.isCompact(390), true);
   assert.equal(ResponsiveLayout.dashboardColumns(390), 1);
+  assert.equal(ResponsiveLayout.proxyColumnsTemplate(320), '1fr');
+  assert.equal(ResponsiveLayout.proxyColumnsTemplate(359), '1fr');
+  assert.equal(ResponsiveLayout.proxyColumnsTemplate(360), '1fr 1fr');
   assert.equal(ResponsiveLayout.proxyColumnsTemplate(390), '1fr 1fr');
 
   assert.equal(ResponsiveLayout.isMedium(768), true);
@@ -1542,9 +2437,9 @@ test('ResponsiveLayout: computes phone, tablet, and PC 2in1 breakpoints', () => 
   assert.equal(ResponsiveLayout.bottomContentPadding(390, 14), 118);
   assert.equal(ResponsiveLayout.secondaryBottomPadding(0), 28);
   assert.equal(ResponsiveLayout.secondaryBottomPadding(14), 42);
-  assert.equal(ResponsiveLayout.cardRadius(390), 30);
-  assert.equal(ResponsiveLayout.cardRadius(768), 22);
-  assert.equal(ResponsiveLayout.cardRadius(1280), 22);
+  assert.equal(ResponsiveLayout.cardRadius(390), 22);
+  assert.equal(ResponsiveLayout.cardRadius(768), 20);
+  assert.equal(ResponsiveLayout.cardRadius(1280), 20);
   assert.equal(ResponsiveLayout.dashboardGap(1280), 16);
 
   const sampleWidgets = [
@@ -2394,6 +3289,7 @@ test('KeepAlive & Watchdog: recovers killed VPN extension on LowMemoryKill and k
     const firstSession = JSON.parse(r.disk.get('/sandbox/vpn-command.json')).sessionId;
 
     // Simulate OS LowMemoryKill terminating com.lovexjy.lexiclash:vpn in the background.
+    const initialNotifications = r.vpnState.notifications.length;
     r.vpnState.systemVpnActive = false;
     r.vpnState.faultWatcher.onReceive('OS', [{
       appEventInfos: [{
@@ -2412,14 +3308,22 @@ test('KeepAlive & Watchdog: recovers killed VPN extension on LowMemoryKill and k
       }]
     }]);
 
-    const waitDeadline = Date.now() + 2000;
-    while (Date.now() < waitDeadline && r.vpnState.startCalls.length < 2) {
-      await new Promise(res => setTimeout(res, 20));
-    }
+    // startCalls counts attempts before TUN readiness, keep-alive and recovery logging.
+    // Wait for the actual watchdog task without starting another recovery from the test.
+    const recovery = r.store.vpnManager.recoveringPromise;
+    assert.ok(recovery, 'The fault callback should initiate recovery');
+    let timeout;
+    try {
+      assert.equal(await Promise.race([recovery, new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(Error('Watchdog recovery did not complete')), 2000);
+      })]), true);
+    } finally { clearTimeout(timeout); }
     assert.equal(r.vpnState.startCalls.length, 2, 'Watchdog should automatically relaunch LexiVpnExtension');
     const recoveredSession = JSON.parse(r.disk.get('/sandbox/vpn-command.json')).sessionId;
     assert.notEqual(recoveredSession, firstSession);
     assert.equal(r.vpnState.systemVpnActive, true);
+    assert.equal(r.BackgroundKeepAlive.isActive(), true);
+    assert.ok(r.vpnState.notifications.length > initialNotifications, 'Recovery should publish transfer progress');
     const combinedLog = (r.disk.get('/sandbox/runtime-ui.log') || '') + '\n' + (r.disk.get('/sandbox/runtime-vpn.log') || '');
     assert.match(combinedLog, /process=com\.lovexjy\.lexiclash:vpn/);
     assert.match(combinedLog, /VPN session recovered in background/);
@@ -2800,6 +3704,40 @@ test('GeoDataAssets: validates bundled rawfile geoip.metadb & geosite.dat in rep
   } finally { r.dispose(); }
 });
 
+test('Startup speed: coalesces concurrent session restores and exits releaseVpn early for recently killed extensions', async () => {
+  const r = runtime({ loaded: true, realTimers: true });
+  try {
+    r.vpnState.systemVpnActive = true;
+    r.httpState.response.result = JSON.stringify({ version: 'mihomo-fast', 'mixed-port': 7890, uploadTotal: 0, downloadTotal: 0, connections: [] });
+    r.disk.set('/sandbox/vpn-status.json', JSON.stringify({
+      sessionId: 'alive-1', status: 'running', updatedAt: Date.now(), cleanupComplete: false
+    }));
+    await Promise.all([
+      r.store.restoreExistingVpnSessionAsync(),
+      r.store.restoreExistingVpnSessionAsync(),
+      r.store.restoreExistingVpnSessionAsync()
+    ]);
+    assert.equal(r.store.isRunning, true);
+    const versionProbes = r.httpState.requests.filter(req => req.url.endsWith('/version')).length;
+    assert.equal(versionProbes, 1, 'concurrent cold-start restores must share a single controller probe');
+    await r.BackgroundKeepAlive.stop();
+
+    // Simulate OS killing the VPN extension moments ago (runtimeIsFresh still true, TUN & controller gone).
+    r.vpnState.systemVpnActive = false;
+    r.httpState.throws = true;
+    r.disk.set('/sandbox/vpn-status.json', JSON.stringify({
+      sessionId: 'dead-recent', status: 'running', updatedAt: Date.now(), cleanupComplete: false
+    }));
+    r.disk.set('/sandbox/vpn-command.json', JSON.stringify({
+      sessionId: 'dead-recent', action: 'start', requestedAt: Date.now(), secret: 'sec'
+    }));
+    const t0 = Date.now();
+    await r.store.vpnManager.releaseVpn();
+    const elapsed = Date.now() - t0;
+    assert.ok(elapsed < 2000, `releaseVpn must exit quickly when prior extension is already dead (took ${elapsed}ms)`);
+  } finally { r.dispose(); }
+});
+
 test('RuntimeConfig: normalizes subscription geodata-mode to false so bundled geoip.metadb is used offline', () => {
   const r = runtime();
   try {
@@ -3155,6 +4093,40 @@ test('P1 AppAccessPresets: extracts bundle names from screenshots/URIs, imports 
     assert.ok(exported.includes('yylx.danmaku.bili # 哔哩哔哩'));
     const roundTrip = r.AppAccessPresets.parseBatchText(exported, false);
     assert.equal(roundTrip.length, 2);
+
+    // Expanded HarmonyOS NEXT preset catalog integrity & keyword search
+    assert.ok(r.AppAccessPresets.PRESETS.length >= 60);
+    const uniqueBundles = new Set(r.AppAccessPresets.PRESETS.map(item => item.bundleName));
+    assert.equal(uniqueBundles.size, r.AppAccessPresets.PRESETS.length);
+    for (const preset of r.AppAccessPresets.PRESETS) {
+      assert.equal(r.AppAccessControl.isBundleName(preset.bundleName), true, `invalid bundle ${preset.bundleName}`);
+    }
+    for (const cat of ['social', 'finance', 'media', 'shopping', 'tools', 'system']) {
+      assert.ok(r.AppAccessPresets.listByCategory(cat).length >= 5, `category ${cat} should have presets`);
+    }
+    const pddSearch = r.AppAccessPresets.listByCategory('all', 'pdd');
+    assert.ok(pddSearch.some(item => item.bundleName === 'com.xunmeng.pinduoduo.hos'));
+    const bankSearch = r.AppAccessPresets.listByCategory('finance', '银行');
+    assert.ok(bankSearch.length >= 5);
+    assert.ok(r.AppAccessPresets.featuredPresets().length >= 20);
+    assert.ok(r.AppAccessPresets.domesticPresets().every(item => item.category !== 'system'));
+
+    // Batch selection & cleanup helpers in AppStateStore
+    const batchImported = r.store.importAppAccessBatch(r.AppAccessPresets.listByCategory('tools'));
+    assert.ok(batchImported >= 5);
+    const uncheckedTools = r.store.setAppAccessBatchSelected(
+      r.AppAccessPresets.listByCategory('tools').map(item => item.bundleName),
+      false
+    );
+    assert.equal(uncheckedTools, r.AppAccessPresets.listByCategory('tools').length);
+    const removedUnselected = r.store.clearAppAccessList(true);
+    assert.equal(removedUnselected, uncheckedTools);
+    assert.equal(r.store.appAccessList.length, 2);
+    assert.equal(r.store.setAllAppAccessSelected(false), 2);
+    assert.equal(r.store.getAppAccessPolicy().bundleNames.length, 0);
+    assert.equal(r.store.setAllAppAccessSelected(true), 2);
+    assert.equal(r.store.clearAppAccessList(false), 2);
+    assert.equal(r.store.appAccessList.length, 0);
   } finally { r.dispose(); }
 });
 
@@ -3309,6 +4281,8 @@ rules:
     assert.equal(live.length, 2);
     assert.equal(live[0].hitCount, 7);
     assert.equal(live[0].source, 'live');
+    assert.equal(live[0].ruleType, 'DOMAIN-SUFFIX');
+    assert.equal(r.store.testRuleMatch('www.openai.com').rule.targetProxy, 'Exit');
   } finally { r.dispose(); }
 });
 
@@ -3374,9 +4348,9 @@ test('P2 External Resources & CSPRNG: validates downloaded GeoData before replac
 test('P3 Release Hygiene: version metadata, en/base string parity, and ArkGuard keep-rules stay aligned', () => {
   const entryPkg = JSON.parse(fs.readFileSync(path.join(root, 'entry/oh-package.json5'), 'utf8'));
   const entryBuild = JSON.parse(fs.readFileSync(path.join(root, 'entry/build-profile.json5'), 'utf8'));
-  assert.equal(appJson.app.versionName, '1.5.0');
-  assert.equal(appJson.app.versionCode, 200612085);
-  assert.equal(appJson.app.buildVersion, '5');
+  assert.equal(appJson.app.versionName, '1.6.0');
+  assert.equal(appJson.app.versionCode, 200612086);
+  assert.equal(appJson.app.buildVersion, '6');
   assert.equal(entryPkg.version, appJson.app.versionName);
 
   const checkParity = (baseRel, enRel) => {
@@ -3400,6 +4374,7 @@ test('P3 Release Hygiene: version metadata, en/base string parity, and ArkGuard 
   const ruleLines = new Set(rulesText.split(/\r?\n/).map(line => line.trim()));
   for (const criticalProp of [
     'localProxyNames', 'prepend', 'append',
+    'limitGB', 'days', 'date', 'upload', 'download',
     'favoriteNodeNames', 'tunSettings', 'networkSettings', 'overrideRules',
     'sessionId', 'cleanupComplete', 'accessControl', 'bundleNames',
     'lexiAction', 'trafficText', 'statusLabel', 'modeLabel',
@@ -3433,6 +4408,82 @@ test('P0 ImportCoordinator: parses clash:// DeepLinks, file URIs, QR share URIs,
     const qrYaml = r.ImportCoordinator.classifyScannedPayload('mixed-port: 7890\nproxies:\n  - {name: A, type: http, server: 1.1.1.1, port: 80}');
     assert.equal(qrYaml.kind, 'yaml_content');
     assert.equal(r.ImportCoordinator.classifyScannedPayload('hello world'), null);
+  } finally { r.dispose(); }
+});
+
+test('Clipboard import only reads after successful PasteButton authorization', async () => {
+  let reads = 0;
+  const r = runtime({ vpnHooks: { getPasteData: async () => {
+    reads++;
+    return { getPrimaryText: () => 'com.example.one\ncom.example.two' };
+  } } });
+  try {
+    await assert.rejects(r.readPastedText(1), /authorization/);
+    assert.equal(reads, 0);
+    assert.equal(await r.readPastedText(0), 'com.example.one\ncom.example.two');
+    assert.equal(reads, 1);
+  } finally { r.dispose(); }
+});
+
+test('Profile imports respect the byte limit and close files on success, empty content and read errors', async () => {
+  const closed = [];
+  const r = runtime({ vpnHooks: {
+    onFileClosed: file => closed.push(file),
+    onFileRead: file => { if (file === 'broken') throw Object.assign(Error('cancelled'), { code: 13900001 }); }
+  } });
+  try {
+    r.disk.set('profile', '测试 abc');
+    r.disk.set('empty', '');
+    r.disk.set('broken', 'unreadable');
+    assert.equal(await r.ImportCoordinator.readProfileText('profile', 6), '测试');
+    assert.equal(await r.ImportCoordinator.readProfileText('empty'), '');
+    await assert.rejects(r.ImportCoordinator.readProfileText('broken'), { code: 13900001 });
+    assert.deepEqual(closed, ['profile', 'empty', 'broken']);
+  } finally { r.dispose(); }
+});
+
+test('Widget atomic write failure preserves the last complete snapshot and removes staging files', () => {
+  let attempted = false;
+  const r = runtime({ vpnHooks: {
+    onRename: (_, to) => {
+      if (to.startsWith('/widget/')) { attempted = true; throw Error('rename failed'); }
+    }
+  } });
+  try {
+    const target = '/widget/' + r.WidgetStateBridge.STATE_FILE;
+    r.disk.set(target, 'previous');
+    r.WidgetStateBridge.writeSnapshot('/widget', { running: true });
+    assert.ok(attempted);
+    assert.equal(r.disk.get(target), 'previous');
+    assert.ok(![...r.disk.keys()].some(key => key.startsWith('/widget/') && key.endsWith('.tmp')));
+  } finally { r.dispose(); }
+});
+
+test('Missing crypto capabilities never downgrade password-protected backups to plain text', async () => {
+  let missing = '';
+  const r = runtime({ vpnHooks: { canIUse: cap => cap !== missing } });
+  try {
+    const backup = r.BackupSyncService;
+    const encrypted = await backup.encodeBackup('{}', 'pass', 'test');
+    for (const part of ['Rand', 'Kdf', 'Key.SymKey', 'Cipher']) {
+      missing = 'SystemCapability.Security.CryptoFramework.' + part;
+      await assert.rejects(backup.encodeBackup('{}', 'pass', 'test'), /不支持/);
+      assert.equal(JSON.parse(await backup.encodeBackup('{}', '', 'test')).encrypted, false);
+      const result = await backup.decodeBackup(encrypted, 'pass');
+      assert.equal(result.ok, part === 'Rand');
+      if (!result.ok) assert.match(result.errorMessage, /不支持/);
+    }
+  } finally { r.dispose(); }
+});
+
+test('KeepAlive skips unsupported running locks without dropping transfer notifications', async () => {
+  const r = runtime({ vpnHooks: { specialScenarioPermission: false, runningLockSupported: false } });
+  try {
+    await r.BackgroundKeepAlive.start('com.lovexjy.lexiclash', 'EntryAbility', async () => 64);
+    assert.equal(r.BackgroundKeepAlive.getActiveMode(), 'dataTransfer');
+    assert.equal(r.vpnState.runningLockHolds.length, 0);
+    assert.equal(r.vpnState.notifications.length, 1);
+    await r.BackgroundKeepAlive.stop();
   } finally { r.dispose(); }
 });
 
@@ -3489,7 +4540,7 @@ test('P0 BackupSyncService: round-trips plain & AES-256-GCM backups, rejects bad
     assert.equal(r.store.profiles.length, 0);
     const restoreErr = await r.store.restoreBackupContentAsync(encrypted, 'passphrase-123');
     assert.equal(restoreErr, '');
-    assert.equal(r.store.profiles.length, 2);
+    assert.equal(r.store.profiles.length, 1);
     assert.equal(r.store.isNodeFavorite('出口 B'), true);
     assert.ok(r.store.overrideRules.some(rule => rule.payload === 'backup.test'));
 
@@ -3505,7 +4556,7 @@ test('P0 BackupSyncService: round-trips plain & AES-256-GCM backups, rejects bad
       r.store.deleteProfile(r.store.profiles[0].id);
     }
     assert.equal(await r.store.restoreBackupFromWebdavAsync(list[0], 'cloud-key'), '');
-    assert.equal(r.store.profiles.length, 2);
+    assert.equal(r.store.profiles.length, 1);
     assert.ok(davMethods.some(m => m.startsWith('PROPFIND ')) && davMethods.some(m => m.startsWith('MKCOL ')) && davMethods.some(m => m.startsWith('PUT ')) && davMethods.some(m => m.startsWith('GET ')));
   } finally { r.dispose(); }
 });
@@ -3590,6 +4641,8 @@ test('General Settings: unifiedDelay, tcpConcurrent, autoCloseConnections, and t
   const closedEvents = [];
   const reloadedPayloads = [];
   const delayUrls = [];
+  let mode = 'rule';
+  const selected = new Map();
   const r = runtime({
     loaded: true,
     vpnHooks: {
@@ -3606,6 +4659,14 @@ test('General Settings: unifiedDelay, tcpConcurrent, autoCloseConnections, and t
         if (url.includes('/proxies/') && url.includes('/delay?')) {
           delayUrls.push(url);
           return { responseCode: 200, result: JSON.stringify({ delay: 42 }) };
+        }
+        if (url.endsWith('/configs')) {
+          if (options.method === 'PATCH') mode = JSON.parse(options.extraData).mode;
+          return { responseCode: 200, result: JSON.stringify({ mode }) };
+        }
+        if (url.includes('/proxies/')) {
+          if (options.method === 'PUT') selected.set(url, JSON.parse(options.extraData).name);
+          return { responseCode: 200, result: JSON.stringify({ now: selected.get(url) }) };
         }
         return { responseCode: 200, result: JSON.stringify({ ok: true }) };
       }
@@ -3632,16 +4693,16 @@ test('General Settings: unifiedDelay, tcpConcurrent, autoCloseConnections, and t
     }));
     r.store.isRunning = true;
     r.store.vpnEnabled = true;
-    r.store.setOutboundMode('global');
-    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.equal(await r.store.setOutboundMode('global'), '');
+    assert.equal(mode, 'global');
     assert.equal(closedEvents.length, 0, 'Must not close connections when autoCloseConnections is false');
     assert.ok(reloadedPayloads.length > 0 && reloadedPayloads[reloadedPayloads.length - 1].includes('tcp-concurrent: false'));
 
     // Switching mode with autoCloseConnections=true closes existing connections.
     r.store.autoCloseConnections = true;
-    r.store.setOutboundMode('rule');
-    await new Promise(resolve => setTimeout(resolve, 60));
-    assert.ok(closedEvents.length > 0, 'Must close connections when autoCloseConnections is true');
+    assert.equal(await r.store.setOutboundMode('rule'), '');
+    assert.equal(mode, 'rule');
+    assert.equal(closedEvents.length, 1, 'Must close connections once when autoCloseConnections is true');
 
     // Group delay test uses customized testUrl.
     const grp = r.store.proxyGroups[0];
@@ -4513,12 +5574,45 @@ test('Real-device polish: deduplicated region/city, Disney+ skypeuripreview fals
   } finally { r.dispose(); }
 });
 
+require('./tests/connections.cjs')(test, runtime);
+require('./tests/traffic.cjs')(test, runtime);
+require('./tests/dashboard.cjs')(test, runtime);
+require('./tests/providers.cjs')(test, runtime);
+require('./tests/file-writes.cjs')(test, runtime, buildTestMmdbBuffer);
+require('./tests/backup-review.cjs')(test, runtime);
+require('./tests/rules.cjs')(test, runtime);
+require('./tests/subscription-review.cjs')(test, runtime);
+require('./tests/subscription-headers.cjs')(test, runtime);
+require('./tests/subscription-updates.cjs')(test, runtime);
+require('./tests/profile-versions.cjs')(test, runtime);
+require('./tests/node-edits.cjs')(test, runtime);
+require('./tests/profile-startup.cjs')(test, runtime);
+require('./tests/proxy-choice.cjs')(test, runtime);
+require('./tests/proxy-catalog.cjs')(test, runtime);
+require('./tests/profile-activation.cjs')(test, runtime);
+require('./tests/saved-choices.cjs')(test, runtime);
+require('./tests/profile-input.cjs')(test, runtime);
+require('./tests/subscription-imports.cjs')(test, runtime);
+require('./tests/chain-plans.cjs')(test, runtime);
+require('./tests/yaml-editor.cjs')(test, runtime);
+require('./tests/proxy-delay.cjs')(test, runtime);
+require('./tests/overrides.cjs')(test, runtime);
+require('./tests/dns.cjs')(test, runtime);
+require('./tests/logs.cjs')(test, runtime);
+
 (async () => {
+  // A pending Promise alone does not keep Node running. A test that never
+  // resolves must not turn a partial run into a successful process exit.
+  process.exitCode = 1;
   let failed = 0;
-  for (const { name, fn } of cases) {
+  const filter = process.argv.find(arg => arg.startsWith('--filter='))?.slice('--filter='.length);
+  const selected = filter ? cases.filter(c => c.name.includes(filter)) : cases;
+  if (selected.length === 0) throw new Error('No tests matched ' + filter);
+  for (const { name, fn } of selected) {
     try { await fn(); console.log('PASS ' + name); }
     catch (error) { failed++; console.error('FAIL ' + name + '\n' + error.stack); }
   }
-  console.log(`${cases.length - failed}/${cases.length} passed (host logic; native networking is mocked)`);
+  const native = selected.some(c => c.name.startsWith('Native ') || c.name.startsWith('Node edits: mihomo reads'));
+  console.log(`${selected.length - failed}/${selected.length} passed (host logic${native ? " and offline Go core checks" : ""}; system networking is mocked)`);
   process.exitCode = failed ? 1 : 0;
 })();

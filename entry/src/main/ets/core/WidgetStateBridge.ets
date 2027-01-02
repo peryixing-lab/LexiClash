@@ -1,4 +1,5 @@
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { writeTextAtomic } from './AtomicTextFile';
 import { formBindingData, formProvider } from '@kit.FormKit';
 import { OutboundModeType } from './CoreProtocol';
 
@@ -103,14 +104,7 @@ export class WidgetStateBridge {
       return;
     }
     const targetPath: string = `${filesDir}/${fileName}`;
-    const tmpPath: string = `${targetPath}.tmp`;
-    const file: fs.File = fs.openSync(tmpPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-    try {
-      fs.writeSync(file.fd, content);
-    } finally {
-      fs.closeSync(file);
-    }
-    fs.renameSync(tmpPath, targetPath);
+    writeTextAtomic(targetPath, content, fs.OpenMode.WRITE_ONLY);
   }
 
   static writeSnapshot(filesDir: string, snapshot: LexiWidgetSnapshot): void {

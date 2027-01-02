@@ -1,16 +1,17 @@
+import { LexiMotion } from '../common/LexiMotion';
+import { DetailBarButton, DetailSegment, DetailTitleBar, SheetAction } from './DetailChrome';
 // IpPurityCheckView.ets — Multi-dimensional IP Purity, Risk Matrix, Streaming/AI Unlock,
 // DNS Leak, Live DNSBL & Mail Connectivity Workbench (inspired by IPQuality & MyIP).
 
+import { writeDocumentText } from '../core/FileWrites';
 import { common } from '@kit.AbilityKit';
 import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
-import { ImmersiveTitleStyle } from '../common/ImmersiveTitleStyle';
 import { ResponsiveLayout } from '../common/ResponsiveLayout';
 import { PAGE_DECOR_HEIGHT, WORKSPACE_MAX_WIDTH, WorkspaceLayout } from '../common/WorkspaceLayout';
 import { FlClashColorPalette, ThemeManager } from '../common/ThemeManager';
 import { Radius, TypeScale } from '../common/DesignTokens';
-import { ImmersiveTitleHeader } from './ImmersiveTitlePage';
-import { ImmersiveBackButton } from './ImmersiveBackButton';
+import { ImmersiveNavDestination } from './ImmersiveTitlePage';
 import { WavyProgressView } from './DashboardComponents';
 import {
   IpPurityService,
@@ -221,6 +222,7 @@ export struct IpPurityCheckView {
   @StorageProp('lexiTopInset') titleTopInset: number = 0;
   @StorageProp('lexiBottomInset') bottomInset: number = 0;
   @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
+  @StorageProp('lexiFontScale') fontScale: number = 1;
   @StorageProp('lexiTitleButtonWidth') titleButtonWidth: number = 0;
   @StorageProp('lexiDecorIntegrated') decorIntegrated: boolean = false;
   @StorageProp('lexiLiquidGlass') liquidGlassEnabled: boolean = AppStateStore.getInstance().liquidGlass;
@@ -410,7 +412,7 @@ export struct IpPurityCheckView {
       }
       const outFile: fs.File = await fs.open(uris[0], fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
       try {
-        fs.writeSync(outFile.fd, content);
+        await writeDocumentText(outFile.fd, content);
       } finally {
         await fs.close(outFile);
       }
@@ -707,95 +709,64 @@ export struct IpPurityCheckView {
     return rep.domesticDirectExit;
   }
 
+  private compactControls(): boolean {
+    return this.windowWidthVp < 360 || (this.fontScale > 1.18 && this.windowWidthVp < 480);
+  }
+
+  private channelLabel(channel: string): string {
+    if (this.compactControls()) {
+      if (channel === 'auto') { return this.tr('当前', 'Exit'); }
+      return channel === 'direct' ? this.tr('直连', 'Direct') : this.tr('指定 IP', 'IP');
+    }
+    if (channel === 'auto') { return this.tr('当前出口', 'Current'); }
+    return channel === 'direct' ? this.tr('直连对照', 'Direct') : this.tr('指定 IP', 'Custom IP');
+  }
+
+  @Builder
+  headerActions() {
+    DetailBarButton({
+      palette: this.palette, immersive: this.liquidGlassEnabled, active: this.privacyMasked,
+      glyph: $r('sys.symbol.shield_checkered'),
+      labelText: this.privacyMasked ? this.tr('显示 IP', 'Show IP') : this.tr('隐藏 IP', 'Mask IP'),
+      caption: this.compactControls() && this.hasReportData() ? '' :
+        (this.privacyMasked ? this.tr('已打码', 'Masked') : this.tr('隐藏 IP', 'Mask IP')),
+      onPress: (): void => { this.privacyMasked = !this.privacyMasked; }
+    })
+    if (this.hasReportData()) {
+      DetailBarButton({
+        palette: this.palette, immersive: this.liquidGlassEnabled, glyph: $r('sys.symbol.plus_square_on_square'),
+        labelText: this.tr('复制报告', 'Copy report'),
+        onPress: (): void => { this.copyReportMarkdown(); }
+      })
+    }
+  }
+
   @Builder
   pageHeader() {
-    Row({ space: 10 }) {
-      if (this.showBackButton) {
-        ImmersiveBackButton({
-          palette: this.palette,
-          immersiveEnabled: this.liquidGlassEnabled,
-          onBack: (): void => {
-            this.onBack();
-          }
-        })
-      }
-
-      Text(this.tr('IP 纯净度检测', 'IP Purity Check'))
-        .fontSize(TypeScale.NUMBER)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.palette.onSurface)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .layoutWeight(1)
-
-      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        Text(this.privacyMasked ? this.tr('已打码', 'Masked') : this.tr('隐藏 IP', 'Mask IP'))
-          .fontSize(TypeScale.CAPTION)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(ImmersiveTitleStyle.foreground(this.palette, this.liquidGlassEnabled, this.privacyMasked))
-      }
-      .height(34)
-      .padding({ left: 12, right: 12 })
-      .borderRadius(17)
-      .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, this.privacyMasked))
-      .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, this.privacyMasked))
-      .onClick((): void => {
-        this.privacyMasked = !this.privacyMasked;
-      })
-
-      if (this.hasReportData()) {
-        Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-          SymbolGlyph($r('sys.symbol.plus_square_on_square'))
-            .fontSize(17)
-            .fontColor([this.palette.onSurface])
-        }
-        .width(36)
-        .height(36)
-        .padding(0)
-        .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
-        .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, false))
-        .accessibilityText(this.tr('复制报告', 'Copy report'))
-        .onClick((): void => {
-          this.copyReportMarkdown();
-        })
-      }
-    }
-    .width('100%')
-    .padding({ left: 18, right: 18 })
-    .alignItems(VerticalAlign.Center)
+    DetailTitleBar({
+      palette: this.palette, immersive: this.liquidGlassEnabled,
+      english: this.store.localeLang === 'en_US', showBack: this.showBackButton,
+      titleText: this.compactControls() ? this.tr('IP 纯净度', 'IP purity') : this.tr('IP 纯净度检测', 'IP Purity Check'),
+      onBack: (): void => { this.onBack(); },
+      actions: (): void => { this.headerActions(); }
+    })
   }
 
   @Builder
   controlPanelCard() {
     Column({ space: 14 }) {
-      // Channel segment selector + embedded actions
-      Row({ space: 6 }) {
-        ForEach(
-          ['auto', 'direct', 'custom'],
-          (ch: string) => {
-            Text(
-              ch === 'auto'
-                ? this.tr('当前出口', 'Active Exit')
-                : (ch === 'direct' ? this.tr('直连对照', 'Direct ISP') : this.tr('指定 IP', 'Custom IP'))
-            )
-              .fontSize(TypeScale.CAPTION)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.selectedChannel === ch ? this.palette.onPrimary : this.palette.onSurface)
-              .padding({ top: 9, bottom: 9, left: 10, right: 10 })
-              .backgroundColor(this.selectedChannel === ch ? this.palette.primary : this.palette.block)
-              .borderRadius(Radius.M)
-              .layoutWeight(1)
-              .textAlign(TextAlign.Center)
-              .onClick((): void => {
-                if (this.phaseState !== 'running') {
-                  this.selectedChannel = ch as LexiIpPurityChannel;
-                }
-              })
-          },
-          (ch: string): string => `ch_${ch}_${this.selectedChannel === ch}_${this.store.localeLang}`
-        )
-      }
-      .width('100%')
+      Row({ space: 2 }) {
+        ForEach(['auto', 'direct', 'custom'], (ch: string) => {
+          DetailSegment({
+            palette: this.palette,
+            textLabel: this.channelLabel(ch),
+            selected: this.selectedChannel === ch,
+            onSelect: (): void => {
+              if (this.phaseState !== 'running') { this.selectedChannel = ch as LexiIpPurityChannel; }
+            }
+          }).layoutWeight(1).enabled(this.phaseState !== 'running')
+        }, (ch: string): string => ch)
+      }.width('100%').padding(4).backgroundColor(this.palette.block).borderRadius(Radius.M)
 
       if (this.selectedChannel === 'custom') {
         Row({ space: 8 }) {
@@ -804,12 +775,12 @@ export struct IpPurityCheckView {
             .fontColor([this.palette.onSurfaceVariant])
             .margin({ left: 12 })
           TextInput({
-            placeholder: this.tr('输入公网 IPv4 或 IPv6，例如 1.1.1.1 / 8.8.8.8', 'Enter public IPv4 or IPv6, e.g. 1.1.1.1'),
+            placeholder: this.tr('输入公网 IPv4 或 IPv6', 'Public IPv4 or IPv6'),
             text: this.customIpInput
           })
-            .layoutWeight(1)
-            .height(40)
-            .fontSize(TypeScale.SUB)
+            .layoutWeight(1).height(46)
+            .accessibilityText(this.tr('公网 IP 地址', 'Public IP address'))
+            .fontSize(TypeScale.BODY)
             .fontColor(this.palette.onSurface)
             .placeholderColor(this.palette.onSurfaceVariant)
             .backgroundColor(Color.Transparent)
@@ -828,55 +799,23 @@ export struct IpPurityCheckView {
         .alignItems(VerticalAlign.Center)
       }
 
+      Text(this.activeChannelHint()).width('100%')
+        .fontSize(TypeScale.SUB).fontColor(this.palette.onSurfaceVariant)
       Row({ space: 10 }) {
-        Text(this.activeChannelHint())
-          .fontSize(TypeScale.CAPTION)
-          .fontColor(this.palette.onSurfaceVariant)
-          .lineHeight(18)
-          .layoutWeight(1)
-
         if (this.embeddedWorkspace) {
-          Button() {
-            Text(this.privacyMasked ? this.tr('已打码', 'Masked') : this.tr('隐藏 IP', 'Mask IP'))
-              .fontSize(TypeScale.CAPTION)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.privacyMasked ? this.palette.onPrimary : this.palette.onSurface)
-          }
-          .height(38)
-          .padding({ left: 12, right: 12 })
-          .backgroundColor(this.privacyMasked ? this.palette.primary : this.palette.block)
-          .borderRadius(Radius.M)
-          .onClick((): void => {
-            this.privacyMasked = !this.privacyMasked;
-          })
+          SheetAction({
+            palette: this.palette, labelText: this.privacyMasked ? this.tr('已打码', 'Masked') : this.tr('隐藏 IP', 'Mask IP'),
+            role: this.privacyMasked ? 'tinted' : 'secondary',
+            onPress: (): void => { this.privacyMasked = !this.privacyMasked; }
+          }).layoutWeight(1)
         }
-
-        Button() {
-          Row({ space: 6 }) {
-            SymbolGlyph(this.phaseState === 'running' ? $r('sys.symbol.xmark') : $r('sys.symbol.bolt_fill'))
-              .fontSize(14)
-              .fontColor([this.phaseState === 'running' ? this.palette.onSurface : this.palette.onPrimary])
-            Text(
-              this.phaseState === 'running'
-                ? this.tr('停止', 'Stop')
-                : (this.hasReportData() ? this.tr('重新体检', 'Re-check') : this.tr('开始体检', 'Start Check'))
-            )
-              .fontSize(TypeScale.SUB)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.phaseState === 'running' ? this.palette.onSurface : this.palette.onPrimary)
-          }
-        }
-        .height(40)
-        .padding({ left: 16, right: 16 })
-        .backgroundColor(this.phaseState === 'running' ? this.palette.block : this.palette.primary)
-        .borderRadius(20)
-        .hoverEffect(HoverEffect.Highlight)
-        .onClick((): void => {
-          this.startPurityCheck();
-        })
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Center)
+        SheetAction({
+          palette: this.palette, role: this.phaseState === 'running' ? 'secondary' : 'primary',
+          labelText: this.phaseState === 'running' ? this.tr('停止', 'Stop')
+            : (this.hasReportData() ? this.tr('重新体检', 'Check again') : this.tr('开始体检', 'Start check')),
+          onPress: (): void => { this.startPurityCheck(); }
+        }).layoutWeight(1)
+      }.width('100%')
 
       if (this.phaseState === 'running') {
         Column({ space: 8 }) {
@@ -929,60 +868,35 @@ export struct IpPurityCheckView {
   }
 
   @Builder
+  reportSection(icon: Resource, heading: string, detail: string) {
+    Row({ space: 12 }) {
+      Row() {
+        SymbolGlyph(icon).fontSize(19).fontColor([this.palette.primaryText])
+      }.width(38).height(38).justifyContent(FlexAlign.Center)
+      .backgroundColor(this.palette.primarySoft).borderRadius(Radius.M).accessibilityLevel('no')
+      Column({ space: 4 }) {
+        Text(heading).fontSize(TypeScale.BODY).fontWeight(FontWeight.Medium).fontColor(this.palette.onSurface)
+        Text(detail).fontSize(TypeScale.SUB).fontColor(this.palette.onSurfaceVariant)
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+    }.width('100%').padding({ top: 8, bottom: 8 }).accessibilityGroup(true)
+  }
+
+  @Builder
   emptyOnboardingCard() {
-    Column({ space: 12 }) {
-      Stack({ alignContent: Alignment.Center }) {
-        SymbolGlyph($r('sys.symbol.shield_checkered'))
-          .fontSize(32)
-          .fontColor([this.palette.primary])
+    Column({ space: 6 }) {
+      Text(this.tr('报告内容', 'In your report'))
+        .fontSize(TypeScale.HEADLINE).fontWeight(FontWeight.Bold).fontColor(this.palette.onSurface)
+      this.reportSection($r('sys.symbol.globe_badge_heart'), this.tr('地址与归属', 'IP address and origin'),
+        this.tr('查看 IP 的归属地、运营商与地址类型。', 'See the region, provider and address type.'))
+      this.reportSection($r('sys.symbol.shield_checkered'), this.tr('风险与信誉', 'Risk and reputation'),
+        this.tr('查看风险评分、风险因素与 DNSBL 名单记录。', 'Review risk scores, contributing factors and DNSBL listings.'))
+      if (this.selectedChannel !== 'custom') {
+        this.reportSection($r('sys.symbol.link'), this.tr('网络与服务', 'Network and services'),
+          this.tr('查看流媒体、AI 服务、DNS 和邮件服务的检测结果。',
+            'Review streaming, AI, DNS and mail service results.'))
       }
-      .width(68)
-      .height(68)
-      .borderRadius(Radius.XXL)
-      .backgroundColor(this.palette.primarySoft)
-
-      Text(this.tr('免 Key 零配置 · 六维 IP 纯净度深度体检', 'Keyless 6-Module IP Purity & Unlock Workbench'))
-        .fontSize(TypeScale.TITLE)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.palette.onSurface)
-        .textAlign(TextAlign.Center)
-
-      Text(this.tr(
-        '融合 IPQuality 与 MyIP 核心能力：自动聚合 Scamalytics 欺诈评分、多数据库风险因子（Proxy / VPN / Tor / IDC / Abuse / Bot）、IANA RDAP 原生/广播 IP 鉴定、11 项流媒体与 AI 解锁、多源 DNS 泄漏探测以及 18+ 实时 DNSBL 黑名单与邮局连通性。',
-        'Combines IPQuality & MyIP: Scamalytics fraud score, multi-DB risk matrix (Proxy / VPN / Tor / IDC / Abuse / Bot), IANA RDAP native vs broadcast check, 11 AI & streaming unlock tests, multi-upstream DNS leak check, and 18+ live DNSBL & SMTP mail checks.'
-      ))
-        .fontSize(TypeScale.CAPTION)
-        .lineHeight(19)
-        .fontColor(this.palette.onSurfaceVariant)
-        .textAlign(TextAlign.Center)
-
-      Row({ space: 8 }) {
-        Text(this.tr('零第三方追踪上报', 'Zero Tracking'))
-          .fontSize(TypeScale.MICRO)
-          .fontColor(this.palette.onSurfaceVariant)
-          .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-          .backgroundColor(this.palette.block)
-          .borderRadius(Radius.S)
-        Text(this.tr('本机直连公开源', 'Direct Public Sources'))
-          .fontSize(TypeScale.MICRO)
-          .fontColor(this.palette.onSurfaceVariant)
-          .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-          .backgroundColor(this.palette.block)
-          .borderRadius(Radius.S)
-        Text(this.tr('一键打码分享', '1-Tap IP Masking'))
-          .fontSize(TypeScale.MICRO)
-          .fontColor(this.palette.onSurfaceVariant)
-          .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-          .backgroundColor(this.palette.block)
-          .borderRadius(Radius.S)
-      }
-      .margin({ top: 4 })
-    }
-    .width('100%')
-    .padding(24)
-    .backgroundColor(this.palette.card)
-    .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
-    .alignItems(HorizontalAlign.Center)
+    }.width('100%').padding(18).alignItems(HorizontalAlign.Start)
+    .backgroundColor(this.palette.card).borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
   }
 
   @Builder
@@ -1004,6 +918,7 @@ export struct IpPurityCheckView {
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
+              .clickEffect(LexiMotion.press(this.reduceMotion))
               .onClick((): void => {
                 this.copyPlainText(
                   this.maskedIp(this.currentReport().targetIp),
@@ -1221,6 +1136,7 @@ export struct IpPurityCheckView {
           .height(36)
           .backgroundColor(this.palette.primarySoft)
           .borderRadius(Radius.M)
+          .clickEffect(LexiMotion.press(this.reduceMotion))
           .onClick((): void => {
             this.copyReportMarkdown();
           })
@@ -1240,6 +1156,7 @@ export struct IpPurityCheckView {
           .height(36)
           .backgroundColor(this.palette.block)
           .borderRadius(Radius.M)
+          .clickEffect(LexiMotion.press(this.reduceMotion))
           .onClick((): void => {
             this.saveReportToFileAsync();
           })
@@ -1575,11 +1492,13 @@ export struct IpPurityCheckView {
               .padding({ left: 12, right: 12, top: 6, bottom: 6 })
               .backgroundColor(this.mediaFilterTab === cat ? this.palette.primary : this.palette.block)
               .borderRadius(Radius.M)
+              .animation(LexiMotion.selection(this.reduceMotion))
+              .clickEffect(LexiMotion.press(this.reduceMotion))
               .onClick((): void => {
                 this.mediaFilterTab = cat as 'all' | 'ai' | 'streaming';
               })
           },
-          (cat: string): string => `mcat_${cat}_${this.mediaFilterTab === cat}_${this.store.localeLang}`
+          (cat: string): string => cat + '_' + this.store.localeLang
         )
       }
       .width('100%')
@@ -2063,25 +1982,15 @@ export struct IpPurityCheckView {
       .padding({
         left: this.embeddedWorkspace ? 0 : ResponsiveLayout.horizontalPadding(this.windowWidthVp),
         right: this.embeddedWorkspace ? 0 : ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-        top: this.embeddedWorkspace ? 6 : 6,
-        bottom: ResponsiveLayout.secondaryBottomPadding(this.bottomInset)
+        top: (this.embeddedWorkspace ? 0 : this.resolvedTitleHeight()) + 6,
+        bottom: 0
       })
     }
-    .contentStartOffset(this.embeddedWorkspace ? 0 : this.resolvedTitleHeight())
-    .contentEndOffset(this.bottomInset)
+    .contentEndOffset(ResponsiveLayout.secondaryBottomPadding(this.bottomInset))
     .scrollBar(this.useWorkspace() || this.embeddedWorkspace ? BarState.Auto : BarState.Off)
     .layoutWeight(1)
     .width('100%')
     .align(Alignment.Top)
-  }
-
-  @Builder
-  materialTitle() {
-    ImmersiveTitleHeader({
-      palette: this.palette,
-      immersiveEnabled: this.liquidGlassEnabled,
-      header: (): void => { this.pageHeader(); }
-    })
   }
 
   build() {
@@ -2092,30 +2001,14 @@ export struct IpPurityCheckView {
       .width('100%')
       .height('100%')
     } else {
-      NavDestination() {
-        WithTheme({ theme: ImmersiveTitleStyle.titleTheme(this.palette) }) {
-          Column() {
-            this.pageBody()
-          }
-          .width('100%')
-          .height('100%')
-        }
-      }
-      .mode(NavDestinationMode.STANDARD)
-      .hideBackButton(true)
-      .hideToolBar(true)
-      .systemTransition(this.reduceMotion ? NavigationSystemTransitionType.NONE : NavigationSystemTransitionType.DEFAULT)
-      .title(
-        { builder: (): void => { this.materialTitle(); }, height: this.resolvedTitleHeight() },
-        ImmersiveTitleStyle.titleBarOptions(this.liquidGlassEnabled, true)
-      )
-      .width('100%')
-      .height('100%')
-      .backgroundColor(this.palette.page)
-      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
-      .onBackPressed((): boolean => {
-        this.onBack();
-        return true;
+      ImmersiveNavDestination({
+        palette: this.palette,
+        immersiveEnabled: this.liquidGlassEnabled,
+        revisionTick: this.revisionTick,
+        scrollUnderTitle: true,
+        header: (): void => { this.pageHeader(); },
+        bodyContent: (): void => { this.pageBody(); },
+        onBackRequest: (): boolean => { this.onBack(); return true; }
       })
     }
   }

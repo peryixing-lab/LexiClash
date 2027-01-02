@@ -1,3 +1,5 @@
+import { ImmersiveTitleStyle } from '../common/ImmersiveTitleStyle';
+import { LexiMotion } from '../common/LexiMotion';
 // LexiWorkspacePanel.ets — Split Workspace Container for Quick-Access Diagnostic Tools (modeled on LumiWorkspacePanel)
 
 import { deviceInfo } from '@kit.BasicServicesKit';
@@ -7,9 +9,12 @@ import { Radius, TypeScale } from '../common/DesignTokens';
 import { ResponsiveLayout } from '../common/ResponsiveLayout';
 import { OutboundModeType } from '../core/CoreProtocol';
 import { AppStateStore } from '../store/AppStateStore';
+import { DnsActions } from './DnsQueryCard';
 
 @Component
 export struct LexiWorkspacePanel {
+  @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
+  @StorageProp('lexiLiquidGlass') liquidGlassEnabled: boolean = AppStateStore.getInstance().liquidGlass;
   @Prop shortcutId: string = 'connections';
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
@@ -19,17 +24,55 @@ export struct LexiWorkspacePanel {
   @Prop buttonInset: number = 0;
   @Prop entering: boolean = false;
   @Prop offsetY: number = 0;
-  @Prop revisionTick: number = 0;
+  @Prop entryOpacity: number = 1;
+  @Prop entryScale: number = 1;
+  @Prop @Watch('syncVisualMode') revisionTick: number = 0;
   @Prop liveStatsTick: number = 0;
   @StorageProp('lexiTopInset') topInset: number = 0;
   @StorageProp('lexiDecorIntegrated') decorIntegrated: boolean = false;
   @State private inspectorCollapsed: boolean = false;
+  @State private visualMode: OutboundModeType = 'rule';
   @BuilderParam content: () => void = this.defaultContent;
   onSelectShortcut: (id: string) => void = (_id: string): void => {};
   onBack: () => void = (): void => {};
 
   private store: AppStateStore = AppStateStore.getInstance();
   private readonly inspectorScroll: Scroller = new Scroller();
+
+  aboutToAppear(): void {
+    this.visualMode = this.store.outboundMode;
+  }
+
+  private syncVisualMode(): void {
+    if (!this.store.routeBusy) {
+      this.visualMode = this.store.outboundMode;
+    }
+  }
+
+  private modeIndex(): number {
+    if (this.visualMode === 'global') { return 1; }
+    if (this.visualMode === 'direct') { return 2; }
+    return 0;
+  }
+
+  private async selectOutboundMode(mode: OutboundModeType): Promise<void> {
+    if (this.store.routeBusy || this.visualMode === mode) { return; }
+    this.visualMode = mode;
+    const error: string = await this.store.setOutboundMode(mode);
+    if (error) {
+      this.visualMode = this.store.outboundMode;
+      try { this.getUIContext().getPromptAction().showToast({ message: error }); } catch (_closed) {}
+    }
+  }
+
+  private shortcutIcon(id: string): Resource {
+    if (id === 'ipPurity') { return $r('sys.symbol.shield_checkered'); }
+    if (id === 'connections') { return $r('sys.symbol.link'); }
+    if (id === 'requests') { return $r('sys.symbol.arrow_left_arrow_right'); }
+    if (id === 'dns') { return $r('sys.symbol.magnifyingglass'); }
+    if (id === 'rules') { return $r('sys.symbol.slider_horizontal_2'); }
+    return $r('sys.symbol.doc_plaintext');
+  }
 
   @Builder
   defaultContent() {}
@@ -92,8 +135,8 @@ export struct LexiWorkspacePanel {
         : `${this.store.getEffectiveRules().length} 条生效规则 · 输入域名或 IP 实时验证分流命中`;
     }
     return this.isEn()
-      ? `${this.store.coreLogs.length} entries · filter runtime logs or export sanitized diagnostics`
-      : `${this.store.coreLogs.length} 条日志 · 按级别检索运行事件并导出脱敏诊断包`;
+      ? `${this.store.coreLogs.length} app entries · inspect the UI and VPN journals or export diagnostics`
+      : `${this.store.coreLogs.length} 条应用日志 · 可查看界面与 VPN 进程记录，预览并导出诊断`;
   }
 
   private formatSpeed(bytesPerSec: number): string {
@@ -145,13 +188,13 @@ export struct LexiWorkspacePanel {
       return this.isEn()
         ? [
           'Query A / AAAA records via system DNS, or HTTPS / CNAME via mihomo core when connected.',
-          'Use preset quick domains or enter any custom host to inspect upstream latency.',
-          'Clear DNS cache from the top bar after switching nodes or editing rules.'
+          'Select A+AAAA to check both address families. Comparisons ignore TTL and answer ordering.',
+          'Clear query history and the core DNS cache separately. Fake-IP mappings stay in place.'
         ]
         : [
           '未连接 VPN 时支持系统 DNS 的 A / AAAA 解析，连接后可直接调用内核查询 HTTPS / CNAME。',
-          '点击常用域名快捷标签或输入自定义域名，查看解析 IP 与耗时。',
-          '切换节点或更新分流策略后，可在顶部一键清空 DNS 缓存。'
+          '选择 A+AAAA 可同时检查双栈。对比结果时忽略 TTL 和记录顺序的变化。',
+          '查询记录和内核 DNS 缓存可分别清理，保留 Fake-IP 映射。'
         ];
     }
     if (this.shortcutId === 'rules') {
@@ -169,14 +212,14 @@ export struct LexiWorkspacePanel {
     }
     return this.isEn()
       ? [
-        'Filter core and runtime logs by INFO, WARNING, ERROR, or DEBUG level.',
-        'Use Export Diagnostics to copy or save a sanitized report with secrets redacted.',
-        'All subscription URLs, passwords, and proxy share URIs are stripped automatically.'
+        'App events update live. Refresh to read the latest UI and VPN process journals.',
+        'Pause to inspect an entry or fold repeats. Filtered exports keep every occurrence.',
+        'Review names and addresses before copying or saving. Common secrets are masked.'
       ]
       : [
-        '按 INFO / WARNING / ERROR / DEBUG 级别过滤内核与客户端运行事件。',
-        '展开诊断导出面板可一键复制或保存 .txt 诊断报告，便于定位连接问题。',
-        '导出内容会自动脱敏订阅地址、密码、Token 与节点分享链接。'
+        '应用日志实时更新。点击刷新可读取最新的界面与 VPN 进程记录。',
+        '暂停可固定当前列表。折叠重复项后导出当前筛选，仍会保留每一次匹配。',
+        '导出时会遮盖常见凭据。复制或保存前，请在预览里核对名称与地址。'
       ];
   }
 
@@ -196,10 +239,35 @@ export struct LexiWorkspacePanel {
   }
 
   @Builder
+  inspectorModeTab(mode: OutboundModeType, label: string) {
+    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+      Text(label + (this.store.pendingOutboundMode === mode ? '…' : ''))
+        .fontSize(TypeScale.CAPTION)
+        .fontWeight(this.visualMode === mode ? FontWeight.Bold : FontWeight.Medium)
+        .fontColor(this.visualMode === mode ? this.palette.onSurface : this.palette.onSurfaceVariant)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .animation(LexiMotion.selection(this.reduceMotion))
+    }
+    .layoutWeight(1)
+    .height(32)
+    .responseRegion({ x: 0, y: -6, width: '100%', height: 44 })
+    .padding({ left: 4, right: 4 })
+    .backgroundColor(Color.Transparent)
+    .borderRadius(14)
+    .accessibilityText(label)
+    .accessibilitySelected(this.visualMode === mode)
+    .enabled(this.revisionTick >= 0 && !this.store.routeBusy)
+    .hoverEffect(HoverEffect.Highlight)
+    .clickEffect(LexiMotion.press(this.reduceMotion || this.store.routeBusy, 'icon'))
+    .onClick((): void => { this.selectOutboundMode(mode); })
+  }
+
+  @Builder
   contextInspector() {
     Scroll(this.inspectorScroll) {
-      Column({ space: 16 }) {
-        // Live Network & Mode Status Card
+      Column({ space: 14 }) {
+        // Live Network & Mode Status Card (aligned with Phone Dashboard Apple-HIG style)
         Column({ space: 14 }) {
           Row({ space: 8 }) {
             Circle({ width: 8, height: 8 })
@@ -217,33 +285,43 @@ export struct LexiWorkspacePanel {
               .fontWeight(FontWeight.Medium)
               .fontColor((this.revisionTick + this.liveStatsTick) >= 0 && this.store.isRunning
                 ? this.palette.onOkContainer : this.palette.onSurfaceVariant)
-              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .padding({ left: 9, right: 9, top: 4, bottom: 4 })
               .backgroundColor((this.revisionTick + this.liveStatsTick) >= 0 && this.store.isRunning
                 ? this.palette.okContainer : this.palette.block)
-              .borderRadius(Radius.S)
+              .borderRadius(Radius.M)
           }
           .width('100%')
 
-          Row({ space: 6 }) {
-            ForEach(['rule', 'global', 'direct'], (mode: string) => {
-              Text(I18n.t(mode, this.store.localeLang))
-                .fontSize(TypeScale.CAPTION)
-                .fontWeight(FontWeight.Medium)
-                .fontColor((this.revisionTick >= 0 && this.store.outboundMode === mode)
-                  ? this.palette.onPrimary : this.palette.onSurface)
-                .layoutWeight(1)
-                .textAlign(TextAlign.Center)
-                .padding({ top: 8, bottom: 8 })
-                .backgroundColor((this.revisionTick >= 0 && this.store.outboundMode === mode)
-                  ? this.palette.primary : this.palette.block)
-                .borderRadius(Radius.M)
-                .hoverEffect(HoverEffect.Highlight)
-                .onClick((): void => {
-                  this.store.setOutboundMode(mode as OutboundModeType);
-                })
-            }, (mode: string): string => `ws_mode_${mode}_${this.store.outboundMode}_${this.revisionTick}`)
+          Stack({ alignContent: Alignment.Start }) {
+            Row()
+              .width('33.33%')
+              .height(32)
+              .borderRadius(14)
+              .backgroundColor(this.palette.isDark ? this.palette.inset : this.palette.card)
+              .border({ width: 0.5, color: this.palette.cardBorder })
+              .shadow({
+                radius: 6,
+                color: this.palette.isDark ? '#38000000' : '#14000000',
+                offsetX: 0,
+                offsetY: 1.5
+              })
+              .translate({ x: LexiMotion.indicatorOffset(this.modeIndex()) })
+              .animation(LexiMotion.tabSelection(this.reduceMotion))
+              .hitTestBehavior(HitTestMode.None)
+              .accessibilityLevel('no')
+            Row({ space: 0 }) {
+              this.inspectorModeTab('rule', I18n.t('rule', this.store.localeLang))
+              this.inspectorModeTab('global', I18n.t('global', this.store.localeLang))
+              this.inspectorModeTab('direct', I18n.t('direct', this.store.localeLang))
+            }
+            .width('100%')
+            .height(32)
           }
           .width('100%')
+          .height(38)
+          .padding(3)
+          .backgroundColor(this.palette.block)
+          .borderRadius(17)
 
           Row({ space: 8 }) {
             Column({ space: 4 }) {
@@ -285,6 +363,7 @@ export struct LexiWorkspacePanel {
               Text(`${(this.revisionTick + this.liveStatsTick) >= 0 ? this.store.liveConnections.length : 0}`)
                 .fontSize(TypeScale.HEADLINE)
                 .fontWeight(FontWeight.Bold)
+                .fontFeature('"tnum" on')
                 .fontColor(this.palette.onSurface)
               Text(this.isEn() ? 'Conn' : '连接')
                 .fontSize(TypeScale.CAPTION)
@@ -293,10 +372,13 @@ export struct LexiWorkspacePanel {
             .layoutWeight(1)
             .alignItems(HorizontalAlign.Center)
 
+            Divider().vertical(true).height(26).strokeWidth(0.5).color(this.palette.divider)
+
             Column({ space: 2 }) {
               Text(`${(this.revisionTick + this.liveStatsTick) >= 0 ? this.store.recentRequestsCount : 0}`)
                 .fontSize(TypeScale.HEADLINE)
                 .fontWeight(FontWeight.Bold)
+                .fontFeature('"tnum" on')
                 .fontColor(this.palette.onSurface)
               Text(this.isEn() ? 'Req' : '请求')
                 .fontSize(TypeScale.CAPTION)
@@ -305,10 +387,13 @@ export struct LexiWorkspacePanel {
             .layoutWeight(1)
             .alignItems(HorizontalAlign.Center)
 
+            Divider().vertical(true).height(26).strokeWidth(0.5).color(this.palette.divider)
+
             Column({ space: 2 }) {
               Text(`${(this.revisionTick + this.liveStatsTick) >= 0 ? this.store.dnsQueriesCount : 0}`)
                 .fontSize(TypeScale.HEADLINE)
                 .fontWeight(FontWeight.Bold)
+                .fontFeature('"tnum" on')
                 .fontColor(this.palette.onSurface)
               Text('DNS')
                 .fontSize(TypeScale.CAPTION)
@@ -321,38 +406,40 @@ export struct LexiWorkspacePanel {
           .padding({ top: 4, bottom: 2 })
         }
         .width('100%')
-        .padding(20)
+        .padding(18)
+        .border({ width: 0.5, color: this.palette.cardBorder })
         .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
         .backgroundColor(this.palette.card)
 
-        // Contextual Guide Card (modeled on LumiWorkspacePanel's 操作指南)
-        Column({ space: 14 }) {
+        // Contextual Guide Card
+        Column({ space: 12 }) {
           Row({ space: 8 }) {
             SymbolGlyph($r('sys.symbol.info_circle'))
-              .fontSize(18)
-              .fontColor([this.palette.primary])
+              .fontSize(17)
+              .fontColor([this.palette.primaryText])
             Text(this.isEn() ? 'Quick Guide' : '使用提示')
               .fontSize(TypeScale.HEADLINE)
               .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette.primaryText)
+              .fontColor(this.palette.onSurface)
           }
           .width('100%')
 
           ForEach(this.guideSteps(), (step: string, idx: number) => {
             Row({ space: 10 }) {
               Text(String(idx + 1))
-                .width(24)
-                .height(24)
-                .borderRadius(12)
+                .width(22)
+                .height(22)
+                .borderRadius(11)
                 .backgroundColor(this.palette.primarySoft)
                 .fontSize(TypeScale.CAPTION)
                 .fontWeight(FontWeight.Medium)
+                .fontFeature('"tnum" on')
                 .fontColor(this.palette.primaryText)
                 .textAlign(TextAlign.Center)
               Text(step)
                 .layoutWeight(1)
                 .fontSize(TypeScale.SUB)
-                .lineHeight(21)
+                .lineHeight(20)
                 .fontColor(this.palette.onSurface)
             }
             .width('100%')
@@ -360,44 +447,76 @@ export struct LexiWorkspacePanel {
           }, (step: string): string => step)
         }
         .width('100%')
-        .padding(20)
+        .padding(18)
+        .border({ width: 0.5, color: this.palette.cardBorder })
         .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
         .backgroundColor(this.palette.card)
 
-        // Other Diagnostics Switcher
-        Text(this.isEn() ? 'More Diagnostics' : '更多诊断工具')
-          .fontSize(TypeScale.HEADLINE)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette.onSurface)
-          .width('100%')
-          .padding({ left: 4 })
-
-        Column({ space: 8 }) {
-          ForEach(this.siblingShortcuts(), (otherId: string) => {
-            Button({ type: ButtonType.Normal }) {
-              Row({ space: 8 }) {
-                Text(this.shortcutName(otherId))
-                  .layoutWeight(1)
-                  .fontSize(TypeScale.BODY)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.onSurface)
-                SymbolGlyph($r('sys.symbol.chevron_right'))
-                  .fontSize(14)
-                  .fontColor([this.palette.primary])
-              }
-              .padding({ left: 18, right: 16, top: 14, bottom: 14 })
-              .width('100%')
-            }
+        // Other Diagnostics Switcher (Apple HIG Inset Grouped Card matching Phone Tools)
+        Column({ space: 7 }) {
+          Text(this.isEn() ? 'More Diagnostics' : '更多诊断工具')
+            .fontSize(TypeScale.SUB)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.onSurfaceVariant)
             .width('100%')
-            .padding(0)
-            .borderRadius(Radius.L)
-            .backgroundColor(this.palette.card)
-            .hoverEffect(HoverEffect.Highlight)
-            .onClick((): void => {
-              this.onSelectShortcut(otherId);
-              this.inspectorScroll.scrollEdge(Edge.Top);
-            })
-          }, (otherId: string): string => otherId)
+            .padding({ left: 16 })
+
+          Column({ space: 0 }) {
+            ForEach(this.siblingShortcuts(), (otherId: string, idx: number) => {
+              Column({ space: 0 }) {
+                if (idx > 0) {
+                  Row() {
+                    Divider().strokeWidth(0.5).color(this.palette.divider)
+                  }.width('100%').padding({ left: 54, right: 0 })
+                }
+                Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+                  Row({ space: 12 }) {
+                    Stack({ alignContent: Alignment.Center }) {
+                      SymbolGlyph(this.shortcutIcon(otherId))
+                        .fontSize(15)
+                        .fontColor([otherId === 'ipPurity' ? this.palette.primaryText : this.palette.onSurface])
+                    }
+                    .width(28)
+                    .height(28)
+                    .borderRadius(7)
+                    .backgroundColor(otherId === 'ipPurity' ? this.palette.primarySoft : this.palette.block)
+
+                    Text(this.shortcutName(otherId))
+                      .layoutWeight(1)
+                      .fontSize(TypeScale.SUB)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.onSurface)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    SymbolGlyph($r('sys.symbol.chevron_right'))
+                      .fontSize(13)
+                      .fontColor([this.palette.tertiaryInk])
+                  }
+                  .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+                }
+                .width('100%')
+                .padding(0)
+                .backgroundColor(Color.Transparent)
+                .stateStyles({
+                  normal: { .backgroundColor(Color.Transparent) },
+                  pressed: { .backgroundColor(this.palette.block) }
+                })
+                .hoverEffect(HoverEffect.Highlight)
+                .clickEffect(LexiMotion.press(this.reduceMotion, 'row'))
+                .onClick((): void => {
+                  this.onSelectShortcut(otherId);
+                  this.inspectorScroll.scrollEdge(Edge.Top);
+                })
+              }.width('100%')
+            }, (otherId: string, idx: number): string => `${otherId}_${idx}`)
+          }
+          .width('100%')
+          .backgroundColor(this.palette.card)
+          .border({ width: 0.5, color: this.palette.cardBorder })
+          .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
+          .clip(true)
         }
         .width('100%')
       }
@@ -413,12 +532,13 @@ export struct LexiWorkspacePanel {
 
   build() {
     Column() {
-      // Unified Workspace Header aligned with LumiWorkspacePanel
-      Row({ space: 12 }) {
+      // Unified Workspace Header aligned with Phone ImmersiveTitleStyle glass buttons & Page typography
+      Row({ space: 10 }) {
         Column({ space: 4 }) {
           Text(this.panelTitle())
-            .fontSize(TypeScale.NUMBER)
+            .fontSize(TypeScale.PAGE)
             .fontWeight(FontWeight.Bold)
+            .letterSpacing(TypeScale.TRACKING_DISPLAY)
             .fontColor(this.palette.onSurface)
             .maxLines(1)
           Text(this.panelCaption())
@@ -431,41 +551,82 @@ export struct LexiWorkspacePanel {
         .alignItems(HorizontalAlign.Start)
 
         if (this.shortcutId === 'connections' && this.revisionTick >= 0 && this.store.liveConnections.length > 0) {
-          Button(this.isEn() ? 'Close All' : '断开全部')
+          Button(this.isEn() ? 'Close All' : '断开全部', {
+            type: ButtonType.Normal,
+            buttonStyle: ButtonStyleMode.TEXTUAL
+          })
             .fontSize(TypeScale.SUB)
+            .fontWeight(FontWeight.Medium)
             .height(40)
+            .padding({ left: 14, right: 14 })
             .fontColor(this.palette.error)
-            .backgroundColor(this.palette.errorContainer)
+            .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
+            .systemMaterial(ImmersiveTitleStyle.material(
+              this.palette, this.liquidGlassEnabled, false, this.reduceMotion
+            ))
+            .border({
+              width: ImmersiveTitleStyle.isEnabled(this.liquidGlassEnabled) ? 0 : 0.5,
+              color: this.palette.cardBorder
+            })
             .borderRadius(20)
             .hoverEffect(HoverEffect.Highlight)
+            .clickEffect(ImmersiveTitleStyle.pressEffect(this.liquidGlassEnabled, this.reduceMotion))
             .onClick((): void => {
               this.store.closeAllConnections();
             })
         } else if (this.shortcutId === 'dns') {
-          Button(this.isEn() ? 'Clear Cache' : '清空缓存')
+          Button(this.isEn() ? 'Clear' : '清理', {
+            type: ButtonType.Normal,
+            buttonStyle: ButtonStyleMode.TEXTUAL
+          })
             .fontSize(TypeScale.SUB)
+            .fontWeight(FontWeight.Medium)
             .height(40)
-            .fontColor(this.palette.primaryText)
-            .backgroundColor(this.palette.primarySoft)
+            .padding({ left: 14, right: 14 })
+            .fontColor(ImmersiveTitleStyle.foreground(this.palette, this.liquidGlassEnabled, false))
+            .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
+            .systemMaterial(ImmersiveTitleStyle.material(
+              this.palette, this.liquidGlassEnabled, false, this.reduceMotion
+            ))
+            .border({
+              width: ImmersiveTitleStyle.isEnabled(this.liquidGlassEnabled) ? 0 : 0.5,
+              color: this.palette.cardBorder
+            })
             .borderRadius(20)
             .hoverEffect(HoverEffect.Highlight)
+            .clickEffect(ImmersiveTitleStyle.pressEffect(this.liquidGlassEnabled, this.reduceMotion))
             .onClick((): void => {
-              this.store.clearDnsCache();
+              DnsActions.clear(this.getUIContext(), this.palette);
             })
         }
 
         if (this.availableWidth >= 780) {
           Button(this.inspectorCollapsed
             ? (this.isEn() ? 'Show Panel' : '展开侧栏')
-            : (this.isEn() ? 'Hide Panel' : '收起侧栏'))
+            : (this.isEn() ? 'Hide Panel' : '收起侧栏'), {
+            type: ButtonType.Normal,
+            buttonStyle: ButtonStyleMode.TEXTUAL
+          })
             .fontSize(TypeScale.SUB)
+            .fontWeight(FontWeight.Medium)
             .height(40)
-            .backgroundColor(this.palette.card)
-            .fontColor(this.palette.primaryText)
+            .padding({ left: 14, right: 14 })
+            .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
+            .systemMaterial(ImmersiveTitleStyle.material(
+              this.palette, this.liquidGlassEnabled, false, this.reduceMotion
+            ))
+            .border({
+              width: ImmersiveTitleStyle.isEnabled(this.liquidGlassEnabled) ? 0 : 0.5,
+              color: this.palette.cardBorder
+            })
+            .fontColor(ImmersiveTitleStyle.foreground(this.palette, this.liquidGlassEnabled, false))
             .borderRadius(20)
             .hoverEffect(HoverEffect.Highlight)
+            .clickEffect(ImmersiveTitleStyle.pressEffect(this.liquidGlassEnabled, this.reduceMotion))
             .onClick((): void => {
-              this.inspectorCollapsed = !this.inspectorCollapsed;
+              LexiMotion.disclose(this.getUIContext(), this.reduceMotion, (): void => {
+                this.inspectorCollapsed = !this.inspectorCollapsed;
+              });
             })
         }
       }
@@ -493,7 +654,8 @@ export struct LexiWorkspacePanel {
       .width('100%')
       .layoutWeight(1)
       .padding({ left: this.sidePadding, right: this.sidePadding })
-      .opacity(this.entering ? 0 : 1)
+      .opacity(this.entering ? this.entryOpacity : 1)
+      .scale({ x: this.entering ? this.entryScale : 1, y: this.entering ? this.entryScale : 1 })
       .translate({ y: this.entering ? this.offsetY : 0 })
     }
     .width('100%')

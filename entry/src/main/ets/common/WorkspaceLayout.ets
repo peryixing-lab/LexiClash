@@ -6,12 +6,6 @@ export const WORKSPACE_DECOR_HEIGHT: number = 84;
 export const WORKSPACE_HEADER_HEIGHT: number = 76;
 export const PAGE_DECOR_HEIGHT: number = 64;
 
-export interface WorkspacePageEntry {
-  duration: number;
-  x: number;
-  y: number;
-}
-
 export class WorkspaceLayout {
   static isWorkspaceDevice(device: string): boolean {
     return device === 'tablet' || device === '2in1';
@@ -119,18 +113,5 @@ export class WorkspaceLayout {
       return 2;
     }
     return 1;
-  }
-
-  static pageEntry(width: number, device: string, from: number, to: number, reduced: boolean): WorkspacePageEntry {
-    if (reduced || from === to) {
-      return { duration: 0, x: 0, y: 0 };
-    }
-    if (width >= 720 && device === '2in1') {
-      return { duration: 200, x: 0, y: 8 };
-    }
-    if ((width >= 720 && device === 'tablet') || width >= 840) {
-      return { duration: 240, x: 0, y: 12 };
-    }
-    return { duration: 220, x: to > from ? 20 : -20, y: 0 };
   }
 }

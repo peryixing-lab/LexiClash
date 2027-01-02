@@ -1,6 +1,7 @@
 import type { resourceManager } from '@kit.LocalizationKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { http } from '@kit.NetworkKit';
+import { writeStagedSync } from './FileWrites';
 
 export interface LexiGeoResourceProvider {
   getRawFileContent(path: string): Promise<Uint8Array>;
@@ -21,6 +22,22 @@ export interface LexiGeoAssetInfo {
 
 export type LexiGeoResourceSource = resourceManager.ResourceManager | LexiGeoResourceProvider;
 
+interface LexiGeoVerifiedStamp {
+  fileName: string;
+  size: number;
+  mtime: number;
+}
+
+interface LexiGeoVerifiedManifest {
+  geoip?: LexiGeoVerifiedStamp;
+  geosite?: LexiGeoVerifiedStamp;
+}
+
+interface LexiGeoEnsureResult {
+  seeded: boolean;
+  stamp: LexiGeoVerifiedStamp | null;
+}
+
 export class GeoDataAssets {
   static readonly MMDB_RAWFILE: string = 'geoip.metadb';
   static readonly MMDB_TARGET: string = 'geoip.metadb';
@@ -31,12 +48,59 @@ export class GeoDataAssets {
   static readonly GEOIP_UPDATE_URL: string = 'https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb';
   static readonly GEOSITE_UPDATE_URL: string = 'https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat';
 
+  private static readonly VERIFIED_MANIFEST_FILE: string = '.geodata-verified.json';
+  private static readonly GEOSITE_READ_CHUNK: number = 65536;
   private static readonly MMDB_MIN_SIZE: number = 18;
   private static readonly MMDB_TAIL_WINDOW: number = 131072;
   private static readonly MMDB_MARKER: number[] = [
     0xab, 0xcd, 0xef, 0x4d, 0x61, 0x78, 0x4d, 0x69, 0x6e, 0x64, 0x2e, 0x63, 0x6f, 0x6d
   ];
   private static inFlight: Map<string, Promise<string[]>> = new Map<string, Promise<string[]>>();
+
+  private static readVerifiedManifest(filesDir: string): LexiGeoVerifiedManifest {
+    try {
+      const raw: string = fs.readTextSync(`${filesDir}/${GeoDataAssets.VERIFIED_MANIFEST_FILE}`);
+      const parsed: LexiGeoVerifiedManifest = JSON.parse(raw) as LexiGeoVerifiedManifest;
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (_err) {
+      return {};
+    }
+  }
+
+  private static writeVerifiedManifest(filesDir: string, manifest: LexiGeoVerifiedManifest): void {
+    try {
+      const targetPath: string = `${filesDir}/${GeoDataAssets.VERIFIED_MANIFEST_FILE}`;
+      const payload: string = JSON.stringify(manifest);
+      const encoded: Uint8Array = new Uint8Array(payload.length);
+      for (let i: number = 0; i < payload.length; i++) {
+        encoded[i] = payload.charCodeAt(i) & 0xff;
+      }
+      GeoDataAssets.writeBinaryAtomic(targetPath, encoded);
+    } catch (_err) {
+      // Best-effort acceleration manifest; never fail geodata operations.
+    }
+  }
+
+  private static readStatStamp(filePath: string, fileName: string): LexiGeoVerifiedStamp | null {
+    try {
+      const st: fs.Stat = fs.statSync(filePath);
+      const size: number = Number(st.size ?? 0);
+      const mtime: number = Number(st.mtime ?? 0);
+      if (Number.isFinite(size) && size > 0 && Number.isFinite(mtime) && mtime > 0) {
+        return { fileName: fileName, size: size, mtime: mtime };
+      }
+    } catch (_err) {
+      // Ignore stat error.
+    }
+    return null;
+  }
+
+  private static matchesStamp(current: LexiGeoVerifiedStamp | null, cached?: LexiGeoVerifiedStamp): boolean {
+    return current !== null && cached !== undefined &&
+      current.fileName === cached.fileName &&
+      current.size === cached.size &&
+      current.mtime === cached.mtime;
+  }
 
   static isValidMmdbFile(filePath: string): boolean {
     try {
@@ -90,24 +154,37 @@ export class GeoDataAssets {
       if (!Number.isFinite(size) || size < 4) {
         return false;
       }
-      const headerBuf: ArrayBuffer = new ArrayBuffer(12);
-      const headerView: Uint8Array = new Uint8Array(headerBuf);
+      const chunkSize: number = Math.min(size, GeoDataAssets.GEOSITE_READ_CHUNK);
+      const chunkBuf: ArrayBuffer = new ArrayBuffer(chunkSize);
+      const chunkView: Uint8Array = new Uint8Array(chunkBuf);
+      let windowStart: number = -1;
+      let windowEnd: number = -1;
       let offset: number = 0;
       let entryCount: number = 0;
       const file: fs.File = fs.openSync(filePath, fs.OpenMode.READ_ONLY);
       try {
         while (offset < size) {
           const wantLen: number = Math.min(12, size - offset);
-          const got: number = fs.readSync(file.fd, headerBuf, { offset: offset, length: wantLen });
-          if (got < 2 || headerView[0] !== 0x0a) {
+          if (windowStart < 0 || offset < windowStart || offset + wantLen > windowEnd) {
+            const readLen: number = Math.min(chunkSize, size - offset);
+            const got: number = fs.readSync(file.fd, chunkBuf, { offset: offset, length: readLen });
+            if (got < wantLen) {
+              return false;
+            }
+            windowStart = offset;
+            windowEnd = offset + got;
+          }
+          const localPos: number = offset - windowStart;
+          const avail: number = Math.min(12, windowEnd - offset);
+          if (avail < 2 || chunkView[localPos] !== 0x0a) {
             return false;
           }
           let entryLen: number = 0;
           let multiplier: number = 1;
           let varintLen: number = 0;
           let closed: boolean = false;
-          for (let i: number = 1; i < got && varintLen < 5; i++) {
-            const byte: number = headerView[i];
+          for (let i: number = 1; i < avail && varintLen < 5; i++) {
+            const byte: number = chunkView[localPos + i];
             varintLen++;
             entryLen += (byte & 0x7f) * multiplier;
             multiplier *= 128;
@@ -143,7 +220,7 @@ export class GeoDataAssets {
     try {
       const file: fs.File = fs.openSync(tmpPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
       try {
-        fs.writeSync(file.fd, payload);
+        writeStagedSync(file.fd, payload);
       } finally {
         fs.closeSync(file);
       }
@@ -165,15 +242,20 @@ export class GeoDataAssets {
 
   private static async ensureAsset(
     filesDir: string,
+    kind: 'geoip' | 'geosite',
     targetName: string,
     rawfileName: string,
     variants: string[],
     validator: (filePath: string) => boolean,
-    resources: LexiGeoResourceSource
-  ): Promise<boolean> {
+    resources: LexiGeoResourceSource,
+    manifest: LexiGeoVerifiedManifest
+  ): Promise<LexiGeoEnsureResult> {
+    const cachedStamp: LexiGeoVerifiedStamp | undefined = kind === 'geoip' ? manifest.geoip : manifest.geosite;
     let validExists: boolean = false;
+    let verifiedStamp: LexiGeoVerifiedStamp | null = null;
     for (let i: number = 0; i < variants.length; i++) {
-      const candidatePath: string = `${filesDir}/${variants[i]}`;
+      const candidateName: string = variants[i];
+      const candidatePath: string = `${filesDir}/${candidateName}`;
       let exists: boolean = false;
       try {
         exists = fs.accessSync(candidatePath);
@@ -183,8 +265,17 @@ export class GeoDataAssets {
       if (!exists) {
         continue;
       }
+      const statStamp: LexiGeoVerifiedStamp | null = GeoDataAssets.readStatStamp(candidatePath, candidateName);
+      if (GeoDataAssets.matchesStamp(statStamp, cachedStamp)) {
+        validExists = true;
+        verifiedStamp = statStamp;
+        continue;
+      }
       if (validator(candidatePath)) {
         validExists = true;
+        if (verifiedStamp === null && statStamp !== null) {
+          verifiedStamp = statStamp;
+        }
       } else {
         try {
           fs.unlinkSync(candidatePath);
@@ -194,9 +285,14 @@ export class GeoDataAssets {
       }
     }
     if (validExists) {
-      return false;
+      return { seeded: false, stamp: verifiedStamp };
     }
-    const bytes: Uint8Array = await resources.getRawFileContent(rawfileName);
+    let bytes: Uint8Array;
+    try {
+      bytes = await resources.getRawFileContent(rawfileName);
+    } catch (error) {
+      throw new Error(`读取内置离线数据库失败 ${rawfileName}：${String(error)}`);
+    }
     const targetPath: string = `${filesDir}/${targetName}`;
     GeoDataAssets.writeBinaryAtomic(targetPath, bytes);
     if (!validator(targetPath)) {
@@ -207,7 +303,7 @@ export class GeoDataAssets {
       }
       throw new Error(`内置离线数据库校验失败: ${targetName}`);
     }
-    return true;
+    return { seeded: true, stamp: GeoDataAssets.readStatStamp(targetPath, targetName) };
   }
 
   static ensureSeeded(filesDir: string, resources?: LexiGeoResourceSource | null): Promise<string[]> {
@@ -229,25 +325,44 @@ export class GeoDataAssets {
 
   private static async seedMissingAssets(filesDir: string, resources: LexiGeoResourceSource): Promise<string[]> {
     const seeded: string[] = [];
-    if (await GeoDataAssets.ensureAsset(
+    const manifest: LexiGeoVerifiedManifest = GeoDataAssets.readVerifiedManifest(filesDir);
+    let manifestDirty: boolean = false;
+    const mmdbResult: LexiGeoEnsureResult = await GeoDataAssets.ensureAsset(
       filesDir,
+      'geoip',
       GeoDataAssets.MMDB_TARGET,
       GeoDataAssets.MMDB_RAWFILE,
       GeoDataAssets.MMDB_VARIANTS,
       (filePath: string): boolean => GeoDataAssets.isValidMmdbFile(filePath),
-      resources
-    )) {
+      resources,
+      manifest
+    );
+    if (mmdbResult.seeded) {
       seeded.push(GeoDataAssets.MMDB_TARGET);
     }
-    if (await GeoDataAssets.ensureAsset(
+    if (mmdbResult.stamp !== null && !GeoDataAssets.matchesStamp(mmdbResult.stamp, manifest.geoip)) {
+      manifest.geoip = mmdbResult.stamp;
+      manifestDirty = true;
+    }
+    const geoSiteResult: LexiGeoEnsureResult = await GeoDataAssets.ensureAsset(
       filesDir,
+      'geosite',
       GeoDataAssets.GEOSITE_TARGET,
       GeoDataAssets.GEOSITE_RAWFILE,
       GeoDataAssets.GEOSITE_VARIANTS,
       (filePath: string): boolean => GeoDataAssets.isValidGeoSiteFile(filePath),
-      resources
-    )) {
+      resources,
+      manifest
+    );
+    if (geoSiteResult.seeded) {
       seeded.push(GeoDataAssets.GEOSITE_TARGET);
+    }
+    if (geoSiteResult.stamp !== null && !GeoDataAssets.matchesStamp(geoSiteResult.stamp, manifest.geosite)) {
+      manifest.geosite = geoSiteResult.stamp;
+      manifestDirty = true;
+    }
+    if (manifestDirty) {
+      GeoDataAssets.writeVerifiedManifest(filesDir, manifest);
     }
     return seeded;
   }
@@ -378,6 +493,7 @@ export class GeoDataAssets {
       ? downloadUrl.trim()
       : (kind === 'geoip' ? GeoDataAssets.GEOIP_UPDATE_URL : GeoDataAssets.GEOSITE_UPDATE_URL);
     const client: http.HttpRequest = http.createHttp();
+    let stagingPath: string = '';
     try {
       const options: http.HttpRequestOptions = {
         method: http.RequestMethod.GET,
@@ -399,22 +515,37 @@ export class GeoDataAssets {
         throw new Error('下载内容为空或格式无效');
       }
       const bytes: Uint8Array = new Uint8Array(rawBuf);
-      const stagingPath: string = `${filesDir}/${targetName}.download.${Date.now()}.tmp`;
+      stagingPath = `${filesDir}/${targetName}.download.${Date.now()}.tmp`;
       GeoDataAssets.writeBinaryAtomic(stagingPath, bytes);
       const valid: boolean = kind === 'geoip'
         ? GeoDataAssets.isValidMmdbFile(stagingPath)
         : GeoDataAssets.isValidGeoSiteFile(stagingPath);
       if (!valid) {
-        try { fs.unlinkSync(stagingPath); } catch (_err) {}
         throw new Error(`新下载的 ${targetName} 完整性校验失败，已保留原数据库`);
       }
       fs.renameSync(stagingPath, `${filesDir}/${targetName}`);
+      stagingPath = '';
+      const updatedStamp: LexiGeoVerifiedStamp | null = GeoDataAssets.readStatStamp(`${filesDir}/${targetName}`, targetName);
+      if (updatedStamp !== null) {
+        const manifest: LexiGeoVerifiedManifest = GeoDataAssets.readVerifiedManifest(filesDir);
+        if (kind === 'geoip') {
+          manifest.geoip = updatedStamp;
+        } else {
+          manifest.geosite = updatedStamp;
+        }
+        GeoDataAssets.writeVerifiedManifest(filesDir, manifest);
+      }
       const list: LexiGeoAssetInfo[] = GeoDataAssets.inspectLocalAssets(filesDir);
       const updated: LexiGeoAssetInfo | undefined = list.find((a: LexiGeoAssetInfo): boolean => a.kind === kind);
       if (updated !== undefined) {
         return updated;
       }
       throw new Error(`更新后的 ${targetName} 不可读`);
+    } catch (error) {
+      if (stagingPath.length > 0) {
+        try { fs.unlinkSync(stagingPath); } catch (_cleanupError) { /* Best effort. */ }
+      }
+      throw error as Error;
     } finally {
       client.destroy();
     }

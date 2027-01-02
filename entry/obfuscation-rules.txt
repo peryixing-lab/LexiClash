@@ -67,9 +67,14 @@ getVideoClipProgress
 # ---------------------------------------------------------------------------
 -keep-property-name
 version
+# Local daily usage totals, persisted independently of profile backups.
+limitGB
+days
+date
 profiles
 currentProfileId
 chains
+savedChains
 selections
 localeLang
 themeMode
@@ -108,8 +113,12 @@ usedUploadBytes
 usedDownloadBytes
 totalBytes
 expireTimestamp
+usageReported
+suggestedLabel
+suggestedIntervalMinutes
 lastUpdatedText
 lastUpdatedTimestamp
+lastEditedTimestamp
 updateChannel
 autoUpdate
 autoUpdateIntervalMinutes
@@ -119,6 +128,7 @@ proxiesCount
 rulesCount
 yamlContent
 localProxyNames
+groupPins
 prepend
 append
 
@@ -226,6 +236,9 @@ host
 port
 exclusionList
 destinationIP
+destinationIPASN
+destinationPort
+sourcePort
 network
 chains
 rule
@@ -237,6 +250,7 @@ sourceIP
 process
 Status
 Answer
+TC
 TTL
 type
 data
@@ -249,6 +263,15 @@ providers
 vehicleType
 behavior
 ruleCount
+subscriptionInfo
+Upload
+Download
+Total
+Expire
+total
+expire
+alive
+history
 proxies
 success
 ip

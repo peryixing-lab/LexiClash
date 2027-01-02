@@ -1,0 +1,5 @@
+{
+  "startWindowType": "OPTIONAL_SHOW",
+  "startWindowColorModeType": "FOLLOW_SYSTEM",
+  "startWindowBackgroundColor": "$color:start_window_background"
+}

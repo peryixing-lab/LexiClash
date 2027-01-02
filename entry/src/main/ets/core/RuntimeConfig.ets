@@ -1,4 +1,11 @@
-import { ProxyChainConfig } from './ProxyChainConfig';
+import { ClashUriBatchResult, ClashUriParser } from './ClashUriParser';
+import { LexiChainBuildResult, ProxyChainConfig } from './ProxyChainConfig';
+import { ParsedYamlSummary, YamlProfileParser } from './YamlProfileParser';
+
+export interface RuntimeProfile {
+  yaml: string;
+  parsed: ParsedYamlSummary;
+}
 
 export interface LexiRuntimePolicy {
   mixedPort?: number;
@@ -20,6 +27,33 @@ export interface LexiRuntimePolicy {
 }
 
 export class RuntimeConfig {
+  private static cachedContent: string = '';
+  private static cachedSource: RuntimeProfile | null = null;
+
+  static needsConversion(content: string): boolean {
+    return /^(ss|ssr|vmess|vless|trojan|hysteria2?|hy2|tuic|wireguard):\/\//m.test(content.trim());
+  }
+
+  static source(content: string): RuntimeProfile {
+    if (RuntimeConfig.cachedSource !== null && RuntimeConfig.cachedContent === content) {
+      return { yaml: RuntimeConfig.cachedSource.yaml, parsed: RuntimeConfig.cachedSource.parsed };
+    }
+    let yaml: string = content;
+    if (RuntimeConfig.needsConversion(content)) {
+      const parsed: ClashUriBatchResult = ClashUriParser.parseBatchUris(content);
+      if (!parsed.entries.length) { throw new Error('无法编译节点订阅的隐私配置'); }
+      yaml = ClashUriParser.buildCompleteYamlFromEntries(parsed.entries);
+    }
+    const result: RuntimeProfile = { yaml: yaml, parsed: YamlProfileParser.parseYaml(yaml) };
+    RuntimeConfig.cachedContent = content;
+    RuntimeConfig.cachedSource = result;
+    return { yaml: result.yaml, parsed: result.parsed };
+  }
+
+  static chain(yaml: string, policy: LexiRuntimePolicy, nodes: string[]): LexiChainBuildResult {
+    return ProxyChainConfig.build(RuntimeConfig.attach(yaml, policy), nodes);
+  }
+
   static servers(raw: string): string[] {
     return raw.split(',').map((server: string): string => server.trim()).filter((server: string): boolean => server.length > 0);
   }

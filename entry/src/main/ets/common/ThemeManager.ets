@@ -16,107 +16,112 @@ export interface SeedPresetItem {
 }
 
 export interface FlClashColorPalette {
-  isDark: boolean;
-  page: string;
-  card: string;
-  block: string; // tone
-  inset: string; // tone2
-  floating: string;
-  chrome: string;
-  divider: string;
-  onSurface: string;
-  onSurfaceVariant: string;
-  primary: string;
-  onPrimary: string;
-  primaryText: string;
-  primarySoft: string; // 14% alpha blend for badges/decorations
-  series2: string; // 45% primary over card for upload chart / core memory
-  scrim: string;
-  shadow: string;
-  ok: string;
-  okContainer: string;
-  onOkContainer: string;
-  warn: string;
-  warnContainer: string;
-  onWarnContainer: string;
-  error: string;
-  errorContainer: string;
-  onErrorContainer: string;
+  readonly isDark: boolean;
+  readonly page: string;
+  readonly card: string;
+  readonly block: string; // tone
+  readonly inset: string; // tone2
+  readonly floating: string;
+  readonly chrome: string;
+  readonly divider: string;
+  readonly cardBorder: string;
+  readonly onSurface: string;
+  readonly onSurfaceVariant: string;
+  readonly tertiaryInk: string;
+  readonly primary: string;
+  readonly onPrimary: string;
+  readonly primaryText: string;
+  readonly primarySoft: string; // contrasting opaque selection surface
+  readonly series2: string; // 45% primary over card for upload chart / core memory
+  readonly scrim: string;
+  readonly shadow: string;
+  readonly ok: string;
+  readonly okContainer: string;
+  readonly onOkContainer: string;
+  readonly warn: string;
+  readonly warnContainer: string;
+  readonly onWarnContainer: string;
+  readonly error: string;
+  readonly errorContainer: string;
+  readonly onErrorContainer: string;
 }
 
 export class ThemeManager {
+  // Components only read these colors. Resolve the contrast adjustments once per palette.
+  private static readonly palettes: Map<string, FlClashColorPalette> = new Map<string, FlClashColorPalette>();
+
   static readonly SEED_PRESETS: SeedPresetItem[] = [
     {
       id: 'blue',
       nameZh: '经典蓝',
       nameEn: 'Ocean Blue',
-      lightHex: '#007AFF',
-      darkHex: '#2E90FF',
-      softHex: '#4A78B8',
-      tintPageLight: '#EDF2F9',
-      tintCardLight: '#F8FAFD',
-      tintPageDark: '#0D1118',
-      tintCardDark: '#1E2430'
+      lightHex: '#0071EC',
+      darkHex: '#0A84FF',
+      softHex: '#3D6FB8',
+      tintPageLight: '#EDF2FA',
+      tintCardLight: '#FAFBFD',
+      tintPageDark: '#0A0E15',
+      tintCardDark: '#1A202B'
     },
     {
       id: 'amber',
       nameZh: '琥珀橙',
       nameEn: 'Sunset Amber',
-      lightHex: '#D97724',
-      darkHex: '#DF8E3D',
+      lightHex: '#F48B29',
+      darkHex: '#FFAA55',
       softHex: '#B57B4C',
       tintPageLight: '#F7F1EB',
       tintCardLight: '#FDFBF8',
-      tintPageDark: '#14110D',
-      tintCardDark: '#28231D'
+      tintPageDark: '#120F0B',
+      tintCardDark: '#241F1A'
     },
     {
       id: 'emerald',
       nameZh: '翡翠绿',
       nameEn: 'Emerald Green',
-      lightHex: '#1F9D55',
-      darkHex: '#34C759',
-      softHex: '#4D946B',
-      tintPageLight: '#ECF6F0',
-      tintCardLight: '#F8FCF9',
-      tintPageDark: '#0C1410',
-      tintCardDark: '#1C2921'
+      lightHex: '#15803D',
+      darkHex: '#30D158',
+      softHex: '#3D885D',
+      tintPageLight: '#ECF5F0',
+      tintCardLight: '#F9FCFA',
+      tintPageDark: '#0A120E',
+      tintCardDark: '#19261E'
     },
     {
       id: 'rose',
       nameZh: '珊瑚粉',
       nameEn: 'Coral Rose',
-      lightHex: '#E11D48',
-      darkHex: '#FB7185',
-      softHex: '#B8566D',
+      lightHex: '#D81B45',
+      darkHex: '#FF5A78',
+      softHex: '#B85068',
       tintPageLight: '#F9EEF1',
-      tintCardLight: '#FDF8FA',
-      tintPageDark: '#160E11',
-      tintCardDark: '#2B1E22'
+      tintCardLight: '#FDF9FA',
+      tintPageDark: '#140C0F',
+      tintCardDark: '#271B20'
     },
     {
       id: 'indigo',
       nameZh: '极光紫',
       nameEn: 'Indigo Violet',
-      lightHex: '#5856D6',
+      lightHex: '#524CE0',
       darkHex: '#7D7AFF',
-      softHex: '#6E6DB8',
+      softHex: '#6665B5',
       tintPageLight: '#F0EFF9',
-      tintCardLight: '#F9F9FD',
-      tintPageDark: '#100F18',
-      tintCardDark: '#222030'
+      tintCardLight: '#FAFAFD',
+      tintPageDark: '#0E0D16',
+      tintCardDark: '#201E2E'
     },
     {
       id: 'cyan',
       nameZh: '冰川青',
       nameEn: 'Glacier Cyan',
-      lightHex: '#0284C7',
+      lightHex: '#0369A1',
       darkHex: '#38BDF8',
-      softHex: '#4B8CAD',
+      softHex: '#3F82A6',
       tintPageLight: '#ECF5F9',
-      tintCardLight: '#F7FBFD',
-      tintPageDark: '#0C1317',
-      tintCardDark: '#1C272E'
+      tintCardLight: '#F8FCFD',
+      tintPageDark: '#0A1115',
+      tintCardDark: '#19242B'
     }
   ];
 
@@ -192,7 +197,7 @@ export class ThemeManager {
     colorStyle: ColorStyleKind,
     pureBlack: boolean
   ): FlClashColorPalette {
-    // Default to dark on mobile / auto if dark selected, or light if light
+    // The window resolves automatic appearance before requesting the palette.
     const isDark: boolean = themeMode === 'dark';
     let preset: SeedPresetItem = ThemeManager.SEED_PRESETS[0];
     for (let i = 0; i < ThemeManager.SEED_PRESETS.length; i++) {
@@ -202,38 +207,42 @@ export class ThemeManager {
       }
     }
 
+    const key: string = preset.id + '/' + colorStyle + (isDark ? (pureBlack ? '/black' : '/dark') : '/light');
+    const cached: FlClashColorPalette | undefined = ThemeManager.palettes.get(key);
+    if (cached !== undefined) { return cached; }
+
     let primaryColor: string = isDark ? preset.darkHex : preset.lightHex;
-    let onPrimaryColor: string = '#FFFFFF';
     if (colorStyle === 'soft') {
       primaryColor = preset.softHex;
     } else if (colorStyle === 'monochrome') {
-      primaryColor = isDark ? '#F2F2F7' : '#1C1C1E';
-      onPrimaryColor = isDark ? '#1C1C1E' : '#FFFFFF';
+      primaryColor = isDark ? '#F5F5F7' : '#1C1C1E';
     }
-    if (colorStyle !== 'monochrome') {
-      onPrimaryColor = ThemeManager.contrast('#FFFFFF', primaryColor) >= 3.0 ? '#FFFFFF' : '#1C1C1E';
-    }
+    // Use the same contrast floor for small filled controls as for their labels on cards.
+    const onPrimaryColor: string = ThemeManager.contrast('#FFFFFF', primaryColor) >= 4.5
+      ? '#FFFFFF' : (ThemeManager.contrast('#151211', primaryColor) >= 4.5 ? '#151211' : '#000000');
 
-    let pageBg: string = isDark ? (pureBlack ? '#000000' : '#0F0F12') : '#F0F0F5';
-    let cardBg: string = isDark ? (pureBlack ? '#16161A' : '#222227') : '#FAFAFC';
-    let blockBg: string = isDark ? (pureBlack ? '#242429' : '#2F2F36') : '#EFEFF4';
-    let insetBg: string = isDark ? (pureBlack ? '#323238' : '#3C3C44') : '#E4E4EB';
-    let floatingBg: string = isDark ? '#2D2D34' : '#FFFFFF';
-    let chromeBg: string = isDark ? '#18181C' : '#E6E6ED';
+    let pageBg: string = isDark ? (pureBlack ? '#000000' : '#0D0D0F') : '#F2F2F7';
+    let cardBg: string = isDark ? (pureBlack ? '#161618' : '#1C1C1E') : '#FFFFFF';
+    const blockBg: string = isDark ? (pureBlack ? '#242426' : '#2C2C2E') : '#EFEFF4';
+    const insetBg: string = isDark ? (pureBlack ? '#303033' : '#3A3A3C') : '#E5E5EA';
+    const floatingBg: string = isDark ? '#242426' : '#FFFFFF';
+    const chromeBg: string = isDark ? '#18181A' : '#E5E5EA';
 
     if (colorStyle === 'tinted') {
       pageBg = isDark ? (pureBlack ? '#000000' : preset.tintPageDark) : preset.tintPageLight;
       cardBg = isDark ? preset.tintCardDark : preset.tintCardLight;
     }
 
+    // Test the darkest light surface / brightest dark surface, including selected controls.
+    const softFill: string = ThemeManager.mixHex(cardBg, primaryColor, isDark ? 0.14 : 0.10);
     const primaryTextColor: string = ThemeManager.ensureContrast(
       primaryColor,
-      [cardBg, blockBg],
+      [insetBg, softFill],
       isDark ? '#FFFFFF' : '#000000',
       4.5
     );
 
-    return {
+    const palette: FlClashColorPalette = {
       isDark: isDark,
       page: pageBg,
       card: cardBg,
@@ -241,26 +250,30 @@ export class ThemeManager {
       inset: insetBg,
       floating: floatingBg,
       chrome: chromeBg,
-      divider: isDark ? '#24FFFFFF' : '#1F000000',
+      divider: isDark ? '#47545458' : '#263C3C43',
+      cardBorder: isDark ? '#14FFFFFF' : '#0F000000',
       onSurface: isDark ? '#F5F5F7' : '#1C1C1E',
-      onSurfaceVariant: isDark ? '#9898A0' : '#6C6C74',
+      onSurfaceVariant: isDark ? '#BCBCC2' : '#54545C',
+      tertiaryInk: isDark ? '#66EBEBF5' : '#593C3C43',
       primary: primaryColor,
       onPrimary: onPrimaryColor,
       primaryText: primaryTextColor,
-      primarySoft: isDark ? ('#28' + primaryColor.substring(1)) : ('#1E' + primaryColor.substring(1)),
+      primarySoft: softFill,
       series2: isDark ? ('#73' + primaryColor.substring(1)) : ('#66' + primaryColor.substring(1)),
       scrim: isDark ? '#8C000000' : '#66000000',
-      shadow: isDark ? '#55000000' : '#1E000000',
-      ok: isDark ? '#4ADE80' : '#16A34A',
+      shadow: isDark ? '#55000000' : '#1A000000',
+      ok: isDark ? '#5EE09A' : '#126A43',
       okContainer: isDark ? '#173B26' : '#DCFCE7',
       onOkContainer: isDark ? '#6EE7B7' : '#15803D',
-      warn: isDark ? '#FBBF24' : '#D97706',
+      warn: isDark ? '#FFC46B' : '#914600',
       warnContainer: isDark ? '#3D2B11' : '#FEF3C7',
       onWarnContainer: isDark ? '#FCD34D' : '#B45309',
-      error: isDark ? '#F87171' : '#DC2626',
+      error: isDark ? '#FF9296' : '#B6222F',
       errorContainer: isDark ? '#3F1A1A' : '#FEE2E2',
       onErrorContainer: isDark ? '#FCA5A5' : '#B91C1C'
     };
+    ThemeManager.palettes.set(key, palette);
+    return palette;
   }
 
   static delayColor(delayMs: number, palette: FlClashColorPalette): string {
@@ -274,7 +287,7 @@ export class ThemeManager {
       return palette.ok;
     }
     if (delayMs < 600) {
-      return palette.primary;
+      return palette.primaryText;
     }
     return palette.warn;
   }
@@ -318,8 +331,15 @@ export class ThemeManager {
     return `${hStr}:${mStr}:${sStr}`;
   }
 
+  private static countryCode(raw: string): string {
+    const code: string = raw.trim().toUpperCase();
+    if (code === 'UK') { return 'GB'; }
+    if (code === 'ZZ' || code === 'XX' || code === '--' || code === 'N/A' || code === 'UNKNOWN') { return ''; }
+    return code;
+  }
+
   static countryFlagEmoji(countryCode: string, countryName: string = ''): string {
-    const code: string = countryCode.trim().toUpperCase();
+    const code: string = ThemeManager.countryCode(countryCode);
     const nameLower: string = countryName.trim().toLowerCase();
     if (
       code === 'TW' ||
@@ -342,7 +362,7 @@ export class ThemeManager {
   }
 
   static countryDisplayName(countryCode: string, countryName: string = '', lang: string = 'zh_CN'): string {
-    const code: string = countryCode.trim().toUpperCase();
+    const code: string = ThemeManager.countryCode(countryCode);
     const rawName: string = countryName.trim();
     const nameLower: string = rawName.toLowerCase();
     const isEn: boolean = lang === 'en_US';
@@ -364,7 +384,6 @@ export class ThemeManager {
       'KR': '韩国',
       'US': '美国',
       'GB': '英国',
-      'UK': '英国',
       'DE': '德国',
       'FR': '法国',
       'NL': '荷兰',
@@ -394,7 +413,6 @@ export class ThemeManager {
       'KR': 'South Korea',
       'US': 'United States',
       'GB': 'United Kingdom',
-      'UK': 'United Kingdom',
       'DE': 'Germany',
       'FR': 'France',
       'NL': 'Netherlands',
@@ -419,7 +437,8 @@ export class ThemeManager {
     if (mapped !== undefined && mapped.length > 0) {
       return mapped;
     }
-    return rawName.length > 0 ? rawName : code;
+    if (rawName.length === 0 || /^(unknown|n\/a|--|zz|xx|未知)$/i.test(rawName)) { return code; }
+    return rawName;
   }
 
   static formatIpTypeLabel(ipType: string, lang: string): string {

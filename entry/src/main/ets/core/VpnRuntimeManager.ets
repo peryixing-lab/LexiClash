@@ -2,13 +2,17 @@ import type { Want } from '@kit.AbilityKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { connection, http, vpnExtension } from '@kit.NetworkKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { writeTextAtomic } from './AtomicTextFile';
 import {
   BackgroundKeepAlive,
   LexiSpecialScenarioActivationResult,
   LexiSpecialScenarioState
 } from './BackgroundKeepAlive';
-import { ExternalResourceItem } from './CoreProtocol';
-import { LexiRuleEntry } from './RuleMatcher';
+import { DnsAnswerItem, ExternalResourceItem } from './CoreProtocol';
+import { DnsDiagnostics } from './DnsDiagnostics';
+import { ProviderCategory, ProviderReport } from './ProviderCatalog';
+import { readProviders } from './ProviderReader';
+import { LexiRuleEntry, RuleMatcher } from './RuleMatcher';
 import { RuntimeDiagnostics } from './RuntimeDiagnostics';
 import { VpnAuthorization } from './VpnAuthorization';
 import { AppAccessControl, LexiAppAccessPolicy } from './AppAccessControl';
@@ -40,17 +44,13 @@ export interface LexiControllerTraffic {
   connections: Array<Record<string, Object>>;
 }
 
-export interface LexiDnsAnswerEntry {
-  name: string;
-  type: number;
-  ttl: number;
-  data: string;
-}
+export type LexiDnsAnswerEntry = DnsAnswerItem;
 
 export interface LexiDnsQueryResponse {
   status: number;
   answers: LexiDnsAnswerEntry[];
   durationMs: number;
+  truncated?: boolean;
 }
 
 export class VpnRuntimeManager {
@@ -127,8 +127,11 @@ export class VpnRuntimeManager {
   private generateRandomToken(): string {
     const chars: string = '0123456789abcdef';
     try {
-      if (typeof cryptoFramework?.createRandom === 'function') {
+      // SDK 26.0.1 includes "[since 12]" in its check. Use the actual Rand capability at runtime.
+      if (canIUse('SystemCapability.Security.CryptoFramework.Rand')) {
+        // @SuppressWarnings syscap
         const rand: cryptoFramework.Random = cryptoFramework.createRandom();
+        // @SuppressWarnings syscap
         const blob: cryptoFramework.DataBlob = rand.generateRandomSync(16);
         if (blob && blob.data && blob.data.length >= 16) {
           let hex: string = '';
@@ -154,14 +157,7 @@ export class VpnRuntimeManager {
       throw new Error('应用沙箱目录尚未就绪');
     }
     const targetPath: string = `${this.filesDir}/${name}`;
-    const tmpPath: string = `${targetPath}.tmp`;
-    const file: fs.File = fs.openSync(tmpPath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
-    try {
-      fs.writeSync(file.fd, content);
-    } finally {
-      fs.closeSync(file);
-    }
-    fs.renameSync(tmpPath, targetPath);
+    writeTextAtomic(targetPath, content, fs.OpenMode.READ_WRITE);
   }
 
   private loadSecretFromDisk(): void {
@@ -257,7 +253,9 @@ export class VpnRuntimeManager {
     if (sessionId.length === 0 && abilityStopped) {
       return;
     }
-    const deadline: number = Date.now() + 18000;
+    const startedReleaseAt: number = Date.now();
+    const deadline: number = startedReleaseAt + 18000;
+    let deadSessionChecked: boolean = false;
     while (Date.now() < deadline) {
       const state: LexiVpnRuntimeStatus = this.getRuntimeStatus();
       if (state.sessionId === sessionId && state.cleanupComplete &&
@@ -273,12 +271,33 @@ export class VpnRuntimeManager {
       }
       if (abilityStopped && !this.runtimeIsFresh(state)) {
         try {
-          await this.request('/version', http.RequestMethod.GET, '', 1000);
+          await this.request('/version', http.RequestMethod.GET, '', 400, 400);
         } catch (_err) {
           return;
         }
       }
-      if (!abilityStopped && Date.now() > deadline - 7000) {
+      // If the prior extension process was killed by OS recently (<15s ago), it will never
+      // observe vpn-command.json. Detect dead TUN + dead controller early instead of waiting 11s.
+      if (!abilityStopped && !deadSessionChecked && Date.now() - startedReleaseAt >= 600 &&
+        state.status !== 'stopping' && state.status !== 'stopped') {
+        deadSessionChecked = true;
+        const checks: boolean[] = await Promise.all<boolean>([
+          this.systemVpnIsActive(),
+          this.request('/version', http.RequestMethod.GET, '', 400, 400).then(
+            (): boolean => true,
+            (): boolean => false
+          )
+        ]);
+        if (!checks[0] && !checks[1]) {
+          try {
+            await vpnExtension.stopVpnExtensionAbility(this.vpnWant());
+          } catch (_err) {
+            // ignore
+          }
+          return;
+        }
+      }
+      if (!abilityStopped && Date.now() - startedReleaseAt >= 3500) {
         try {
           await vpnExtension.stopVpnExtensionAbility(this.vpnWant());
         } catch (_err) {
@@ -286,7 +305,7 @@ export class VpnRuntimeManager {
         }
         abilityStopped = true;
       }
-      await this.pauseFor(200);
+      await this.pauseFor(80);
     }
     throw new Error('上次 VPN 尚未释放，请稍后重试');
   }
@@ -332,7 +351,9 @@ export class VpnRuntimeManager {
         try { await recovering; } catch (_err) {}
       }
       await this.releaseVpn();
-      await BackgroundKeepAlive.stop();
+      if (BackgroundKeepAlive.isActive()) {
+        await BackgroundKeepAlive.stop();
+      }
       const sessionId: string = this.prepareStartFiles(yamlContent, selectionsMap, accessControl, tun);
       let denied: boolean = false;
       let rejectAuthorization: ((reason: Error) => void) | undefined = undefined;
@@ -392,7 +413,7 @@ export class VpnRuntimeManager {
               throw new Error('VPN 启动已取消');
             }
           }
-          await this.pauseFor(250);
+          await this.pauseFor(60);
         }
         if (!ready) {
           RuntimeDiagnostics.record(
@@ -680,16 +701,21 @@ export class VpnRuntimeManager {
     if (status.status !== 'running' || status.cleanupComplete) {
       return false;
     }
-    if (!await this.systemVpnIsActive()) {
+    const probeResults: boolean[] = await Promise.all<boolean>([
+      this.systemVpnIsActive(),
+      this.checkController().then((): boolean => true, (): boolean => false)
+    ]);
+    if (!probeResults[0]) {
       RuntimeDiagnostics.record(`System VPN missing for session=${status.sessionId} heartbeatAge=${Date.now() - status.updatedAt}`);
       return false;
     }
-    try {
-      await this.checkController();
-    } catch (_err) {
+    if (!probeResults[1]) {
       return this.runtimeIsFresh(status);
     }
     try {
+      if (BackgroundKeepAlive.isActive() && BackgroundKeepAlive.getActiveMode() === 'specialScenario') {
+        return true;
+      }
       if (BackgroundKeepAlive.isActive() && BackgroundKeepAlive.getActiveMode() !== 'specialScenario') {
         await BackgroundKeepAlive.upgradeToSpecialScenarioIfAuthorizedAsync(
           VpnRuntimeManager.BUNDLE_NAME,
@@ -713,21 +739,27 @@ export class VpnRuntimeManager {
     } catch (_err) {
       return false;
     }
-    for (let i: number = 0; i < networks.length; i++) {
-      try {
-        const capabilities: connection.NetCapabilities = await connection.getNetCapabilities(networks[i]);
-        if (capabilities.bearerTypes.indexOf(connection.NetBearType.BEARER_VPN) < 0) { continue; }
-        const properties: connection.ConnectionProperties = await connection.getConnectionProperties(networks[i]);
-        // Match our TUN address, rather than accepting another application's VPN.
-        if (properties.linkAddresses.some((link: connection.LinkAddress): boolean =>
-          link.address.address === '172.19.0.1' || link.address.address === 'fdfe:dcba:9876::1')) {
-          return true;
-        }
-      } catch (_netErr) {
-        // Ignore transient stale network handle during physical handover.
-      }
+    if (networks.length === 0) {
+      return false;
     }
-    return false;
+    const checks: boolean[] = await Promise.all(
+      networks.map(async (net: connection.NetHandle): Promise<boolean> => {
+        try {
+          const capabilities: connection.NetCapabilities = await connection.getNetCapabilities(net);
+          if (capabilities.bearerTypes.indexOf(connection.NetBearType.BEARER_VPN) < 0) {
+            return false;
+          }
+          const properties: connection.ConnectionProperties = await connection.getConnectionProperties(net);
+          // Match our TUN address, rather than accepting another application's VPN.
+          return properties.linkAddresses.some((link: connection.LinkAddress): boolean =>
+            link.address.address === '172.19.0.1' || link.address.address === 'fdfe:dcba:9876::1');
+        } catch (_netErr) {
+          // Ignore transient stale network handle during physical handover.
+          return false;
+        }
+      })
+    );
+    return checks.some((active: boolean): boolean => active);
   }
 
   startNetworkWatch(onNetworkRecover: (netIdChanged: boolean, netId: number) => void): void {
@@ -794,7 +826,8 @@ export class VpnRuntimeManager {
     path: string,
     method: http.RequestMethod = http.RequestMethod.GET,
     body: string = '',
-    readTimeout: number = 8000
+    readTimeout: number = 8000,
+    connectTimeout: number = 2500
   ): Promise<string> {
     if (this.secretValue.length === 0) {
       this.loadSecretFromDisk();
@@ -812,7 +845,7 @@ export class VpnRuntimeManager {
       const options: http.HttpRequestOptions = {
         method: method,
         header: headers,
-        connectTimeout: 2500,
+        connectTimeout: connectTimeout,
         readTimeout: readTimeout,
         usingCache: false,
         usingProxy: false,
@@ -849,19 +882,23 @@ export class VpnRuntimeManager {
 
   async checkController(): Promise<string> {
     const data: Record<string, Object> = JSON.parse(
-      await this.request('/version', http.RequestMethod.GET, '', 2500)
+      await this.request('/version', http.RequestMethod.GET, '', 1500, 1000)
     ) as Record<string, Object>;
     return String(data['version'] ?? 'mihomo');
   }
 
   async getMode(): Promise<string> {
     const data: Record<string, Object> = JSON.parse(await this.request('/configs')) as Record<string, Object>;
-    return String(data['mode'] ?? 'rule');
+    const value: string = String(data['mode'] ?? '').toLowerCase();
+    if (value !== 'global' && value !== 'rule' && value !== 'direct') {
+      throw new Error('内核未返回有效的出站模式');
+    }
+    return value;
   }
 
   async getLiveProxyPort(): Promise<number> {
     try {
-      const raw: string = await this.request('/configs', http.RequestMethod.GET, '', 1500);
+      const raw: string = await this.request('/configs', http.RequestMethod.GET, '', 1200, 800);
       const data: Record<string, Object> = JSON.parse(raw) as Record<string, Object>;
       const mp: number = Number(data['mixed-port'] ?? 0);
       if (Number.isFinite(mp) && mp >= 1024 && mp <= 65535) {
@@ -908,10 +945,12 @@ export class VpnRuntimeManager {
     mode: string,
     targetGroup: string = '',
     targetProxy: string = '',
-    closeConnections: boolean = true
+    closeConnections: boolean = true,
+    confirmMode: boolean = false
   ): Promise<void> {
+    const session: string = this.getRuntimeStatus().sessionId;
     const operation: Promise<void> = this.configQueue.then((): Promise<void> =>
-      this.applyRuntimeConfig(yamlContent, selectionsMap, mode, targetGroup, targetProxy, closeConnections));
+      this.applyRuntimeConfig(yamlContent, selectionsMap, mode, targetGroup, targetProxy, closeConnections, session, confirmMode));
     this.configQueue = operation.catch((_error: Error): void => {});
     return operation;
   }
@@ -922,11 +961,20 @@ export class VpnRuntimeManager {
     mode: string,
     targetGroup: string,
     targetProxy: string,
-    closeConnections: boolean = true
+    closeConnections: boolean,
+    session: string,
+    confirmMode: boolean
   ): Promise<void> {
     if (this.filesDir.length === 0) {
       throw new Error('VPN 工作目录未初始化');
     }
+    // A request can outlive its tunnel while waiting behind another reload.
+    // Never apply it, restore an old policy or disconnect traffic in the next session.
+    const sameSession = (): boolean => this.getRuntimeStatus().sessionId === session;
+    const verifySession = (): void => {
+      if (!sameSession()) { throw new Error('VPN 会话已切换，请重试'); }
+    };
+    verifySession();
     let previousYaml: string = '';
     let previousSelections: string = '{}';
     try { previousYaml = fs.readTextSync(`${this.filesDir}/config.yaml`) ?? ''; } catch (_missing) {}
@@ -940,11 +988,14 @@ export class VpnRuntimeManager {
         30000
       );
       applied = true;
+      verifySession();
       if (mode.length > 0) {
         try {
           await this.setMode(mode);
         } catch (_modeErr) {
-          // Outbound mode is already encoded in the reloaded YAML payload.
+          // Old controllers can reject PATCH after a successful YAML reload.
+          // An explicit mode switch still needs an independent confirmation.
+          if (confirmMode && await this.getMode() !== mode) { throw new Error('内核未确认出站模式'); }
         }
       }
       const groupKeys: string[] = Object.keys(selectionsMap);
@@ -952,21 +1003,29 @@ export class VpnRuntimeManager {
         const grp: string = groupKeys[i];
         const pick: string = selectionsMap[grp];
         if (pick.length > 0 && grp !== targetGroup) {
+          verifySession();
           try {
             await this.selectProxy(grp, pick);
           } catch (_selErr) {
+            // A requested group switch in global mode requires both the
+            // group's own selection and the actual GLOBAL exit to agree.
+            if (mode === 'global' && targetGroup && grp === 'GLOBAL') {
+              throw new Error('内核未确认全局出站节点，请重试');
+            }
             // Non-Selector groups may ignore manual selection.
           }
         }
       }
       if (targetGroup.length > 0 && targetProxy.length > 0) {
+        verifySession();
         await this.selectProxy(targetGroup, targetProxy);
       }
       // A rejected policy must not replace the configuration used on restart.
+      verifySession();
       this.writePrivateFile('proxy-selections.json', JSON.stringify(selectionsMap));
       this.writePrivateFile('config.yaml', yamlContent);
       try { await this.flushDnsCache(); } catch (_flushError) { /* Cleanup must not turn an applied config into a failed update. */ }
-      if (closeConnections) {
+      if (closeConnections && sameSession()) {
         try {
           await this.closeAllConnections();
         } catch (_closeErr) {
@@ -974,10 +1033,11 @@ export class VpnRuntimeManager {
         }
       }
     } catch (error) {
-      if (applied && previousYaml.length > 0) {
+      if (applied && previousYaml.length > 0 && sameSession()) {
         try {
           await this.request('/configs?force=true', http.RequestMethod.PUT,
             JSON.stringify({ payload: previousYaml }), 30000);
+          verifySession();
           this.writePrivateFile('proxy-selections.json', previousSelections);
           this.writePrivateFile('config.yaml', previousYaml);
         } catch (rollbackError) {
@@ -1021,7 +1081,7 @@ export class VpnRuntimeManager {
   }
 
   async getTransferredBytes(): Promise<number> {
-    const raw: string = await this.request('/connections', http.RequestMethod.GET, '', 3000);
+    const raw: string = await this.request('/connections', http.RequestMethod.GET, '', 2000, 1000);
     if (raw.length > 8192) {
       const upMatch: RegExpExecArray | null = /"uploadTotal"\s*:\s*(\d+)/.exec(raw);
       const downMatch: RegExpExecArray | null = /"downloadTotal"\s*:\s*(\d+)/.exec(raw);
@@ -1075,27 +1135,38 @@ export class VpnRuntimeManager {
     );
     const elapsed: number = Math.max(1, Date.now() - startedAt);
     const parsed: Record<string, Object> = JSON.parse(raw) as Record<string, Object>;
+    const status: number = parsed?.['Status'] as number;
+    if (typeof status !== 'number' || !Number.isInteger(status) || status < 0 || status > 4095) {
+      throw new Error('Invalid DNS response');
+    }
     const answers: LexiDnsAnswerEntry[] = [];
+    let truncated: boolean = parsed['TC'] === true;
+    let chars: number = 0;
     const rawAnswers: Object | undefined = parsed['Answer'];
+    if (rawAnswers !== undefined && !Array.isArray(rawAnswers)) { throw new Error('Invalid DNS answers'); }
     if (Array.isArray(rawAnswers)) {
       const list: Object[] = rawAnswers as Object[];
       for (let i: number = 0; i < list.length; i++) {
         const entry: Record<string, Object> = list[i] as Record<string, Object>;
-        const dataText: string = String(entry?.['data'] ?? '').trim();
-        if (dataText.length === 0) {
-          continue;
+        if (answers.length >= DnsDiagnostics.MAX_ANSWERS) { truncated = true; break; }
+        const data: string = entry?.['data'] as string;
+        const name: string = (entry?.['name'] ?? cleanDomain) as string;
+        const type: number = entry?.['type'] as number;
+        const ttl: number = (entry?.['TTL'] ?? 0) as number;
+        if (typeof data !== 'string' || !data.trim() || typeof name !== 'string' ||
+          !Number.isInteger(type) || type < 1 || type > 65535 ||
+          !Number.isInteger(ttl) || ttl < 0 || ttl > 4294967295) {
+          throw new Error('Invalid DNS record');
         }
-        answers.push({
-          name: String(entry?.['name'] ?? cleanDomain),
-          type: Number(entry?.['type'] ?? 0),
-          ttl: Number(entry?.['TTL'] ?? 0),
-          data: dataText
-        });
+        chars += name.length + data.length;
+        if (chars > DnsDiagnostics.MAX_CHARS) { truncated = true; break; }
+        answers.push({ name: name, type: type, ttl: ttl, data: data.trim() });
       }
     }
     return {
-      status: Number(parsed['Status'] ?? 0),
+      status: status,
       answers: answers,
+      truncated: truncated,
       durationMs: elapsed
     };
   }
@@ -1111,12 +1182,13 @@ export class VpnRuntimeManager {
     const entries: LexiRuleEntry[] = [];
     for (let i: number = 0; i < list.length; i++) {
       const obj: Record<string, Object> = list[i] as Record<string, Object>;
+      if (!obj || typeof obj['type'] !== 'string' || typeof obj['proxy'] !== 'string') { continue; }
       const extraRaw: Object | undefined = obj['extra'];
       const extra: Record<string, Object> | null = (extraRaw !== undefined && extraRaw !== null && typeof extraRaw === 'object')
         ? (extraRaw as Record<string, Object>) : null;
       entries.push({
         index: Number(obj['index'] ?? i),
-        ruleType: String(obj['type'] ?? 'MATCH').toUpperCase(),
+        ruleType: RuleMatcher.canonicalType(String(obj['type'])),
         payload: String(obj['payload'] ?? ''),
         targetProxy: String(obj['proxy'] ?? 'DIRECT'),
         hitCount: extra !== null ? Number(extra['hitCount'] ?? 0) : 0,
@@ -1127,53 +1199,32 @@ export class VpnRuntimeManager {
     return entries;
   }
 
-  async getExternalProviders(): Promise<ExternalResourceItem[]> {
-    const items: ExternalResourceItem[] = [];
-    const fetchCategory = async (endpoint: string, category: 'ProxyProvider' | 'RuleProvider'): Promise<void> => {
-      try {
-        const raw: string = await this.request(endpoint, http.RequestMethod.GET, '', 5000);
-        const parsed: Record<string, Object> = JSON.parse(raw) as Record<string, Object>;
-        const mapObj: Object | undefined = parsed['providers'];
-        if (mapObj === undefined || mapObj === null || typeof mapObj !== 'object') {
-          return;
-        }
-        const record: Record<string, Object> = mapObj as Record<string, Object>;
-        const keys: string[] = Object.keys(record);
-        for (let i: number = 0; i < keys.length; i++) {
-          const providerName: string = keys[i];
-          const entry: Record<string, Object> = record[providerName] as Record<string, Object>;
-          const vehicleRaw: string = String(entry?.['vehicleType'] ?? 'HTTP');
-          if (vehicleRaw === 'Compatible') {
-            continue;
-          }
-          const vehicleType: 'HTTP' | 'File' | 'Inline' = vehicleRaw === 'File'
-            ? 'File' : (vehicleRaw === 'Inline' ? 'Inline' : 'HTTP');
-          const count: number = category === 'ProxyProvider'
-            ? (Array.isArray(entry?.['proxies']) ? (entry['proxies'] as Object[]).length : 0)
-            : Number(entry?.['ruleCount'] ?? 0);
-          const updatedAt: string = String(entry?.['updatedAt'] ?? '').trim();
-          const formattedDate: string = updatedAt.length >= 16
-            ? updatedAt.substring(0, 16).replace('T', ' ') : (updatedAt || '已加载');
-          items.push({
-            id: `${category}_${providerName}`,
-            name: providerName,
-            category: category,
-            vehicleType: vehicleType,
-            behaviorText: String(entry?.['behavior'] ?? (category === 'ProxyProvider' ? 'Proxy' : 'Rule')),
-            entriesCount: count,
-            sizeText: vehicleType,
-            updatedAtText: formattedDate,
-            url: '',
-            isUpdating: false
-          });
-        }
-      } catch (_err) {
-        // Ignore when endpoint is unavailable.
-      }
+  private async readProviderCategory(endpoint: string, category: ProviderCategory): Promise<ProviderReport> {
+    try {
+      const raw: string = await this.request(endpoint, http.RequestMethod.GET, '', 5000);
+      return { items: await readProviders(raw, category), unavailable: [] };
+    } catch (_error) {
+      return { items: [], unavailable: [category] };
+    }
+  }
+
+  async getProviderReport(): Promise<ProviderReport> {
+    const results: ProviderReport[] = await Promise.all([
+      this.readProviderCategory('/providers/proxies', 'ProxyProvider'),
+      this.readProviderCategory('/providers/rules', 'RuleProvider')
+    ]);
+    return {
+      items: results[0].items.concat(results[1].items),
+      unavailable: results[0].unavailable.concat(results[1].unavailable)
     };
-    await fetchCategory('/providers/proxies', 'ProxyProvider');
-    await fetchCategory('/providers/rules', 'RuleProvider');
-    return items;
+  }
+
+  async getExternalProviders(): Promise<ExternalResourceItem[]> {
+    return (await this.getProviderReport()).items;
+  }
+
+  async checkProxyProvider(name: string): Promise<void> {
+    await this.request('/providers/proxies/' + encodeURIComponent(name) + '/healthcheck', http.RequestMethod.GET, '', 60000);
   }
 
   async updateProxyProvider(name: string): Promise<void> {

@@ -1,49 +1,85 @@
-import { pasteboard } from '@kit.BasicServicesKit';
+// ProxyChainPanel.ets — Compact In-Place Proxy Chain Composer for Proxies
+
+import { LengthMetrics } from '@kit.ArkUI';
+import { ImmersiveTitleStyle } from '../common/ImmersiveTitleStyle';
+import { LexiMotion } from '../common/LexiMotion';
+import { PresentationStyle } from '../common/PresentationStyle';
+import { copyLocalText } from '../common/LocalClipboard';
 import { ResponsiveLayout } from '../common/ResponsiveLayout';
 import { FlClashColorPalette, ThemeManager } from '../common/ThemeManager';
 import { Radius, TypeScale } from '../common/DesignTokens';
 import { OutboundModeType, ProfileSubscriptionModel, ProxyGroupItem, ProxyNodeItem } from '../core/CoreProtocol';
-import { ClashProxyEntry } from '../core/ClashUriParser';
 import { LexiChainBuildResult } from '../core/ProxyChainConfig';
-import { AppStateStore } from '../store/AppStateStore';
+import { AppStateStore, ChainPreview } from '../store/AppStateStore';
 import { BackNavigationCoordinator } from './ImmersiveBackButton';
-import { NodeImportPanel } from './NodeImportPanel';
+import { ChainLibrarySheet } from './ChainLibrarySheet';
+import { SheetHeading } from './DetailChrome';
+import { YamlEditor } from './YamlEditor';
 
 @Component
 export struct ProxyChainPanel {
+  @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
+  @StorageProp('lexiLiquidGlass') liquidGlassEnabled: boolean = AppStateStore.getInstance().liquidGlass;
+  @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
+  @StorageProp('lexiFontScale') fontScale: number = 1;
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop @Watch('refreshDraft') revisionTick: number = 0;
-  onExitChainMode: () => void = (): void => {};
-  @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
-  @StorageProp('lexiBottomInset') bottomInset: number = 0;
+  @Prop externalMessage: string = '';
+  @Prop externalMessageIsWarning: boolean = false;
+  onCloseComposer: () => void = (): void => {};
+  onChainChanged: () => void = (): void => {};
 
   @State chainNames: string[] = [];
+  @State selectedHopIndex: number = -1;
+  @State private visualMode: OutboundModeType = 'rule';
   @State chainMessage: string = '';
   @State chainMessageIsWarning: boolean = false;
-  @State candidateSearch: string = '';
-  @State showPreview: boolean = false;
-  @State showImportInChain: boolean = false;
-  @State previewYaml: string = '';
-  @State nodeScopeMode: 'auto' | 'group' | 'all' = 'auto';
+  @State private validationMessage: string = '';
+  @State private exporting: boolean = false;
+  @State private sheetOpen: boolean = false;
+  @State private activeSheet: 'plans' | 'yaml' = 'plans';
+  @State private showMoreMenu: boolean = false;
+  @State private showGroupPicker: boolean = false;
+  @State private previewYaml: string = '';
+  private previewRequest: ChainPreview | null = null;
+  private exportRevision: number = 0;
+  private plansBack: (() => void) | null = null;
   private store: AppStateStore = AppStateStore.getInstance();
   private lastProfileId: string = '';
+  private checkedProfile: string = '';
+  private checkedChain: string = '';
+  private checkRevision: number = 0;
+  private checkTimer: number = -1;
 
   aboutToAppear(): void {
     this.refreshDraft();
     BackNavigationCoordinator.register('chainModal', (): boolean => {
-      if (this.showImportInChain) {
-        this.showImportInChain = false;
+      if (this.showMoreMenu) {
+        this.showMoreMenu = false;
         return true;
       }
-      if (this.showPreview) {
-        this.showPreview = false;
+      if (this.showGroupPicker) {
+        this.showGroupPicker = false;
+        return true;
+      }
+      if (this.sheetOpen && this.activeSheet === 'plans') {
+        if (this.plansBack) { this.plansBack(); } else { this.sheetOpen = false; }
+        return true;
+      }
+      if ((this.sheetOpen && this.activeSheet === 'yaml') || this.exporting) {
+        this.closePreview();
         return true;
       }
       return false;
-    });
+    }, (): boolean => this.showMoreMenu || this.showGroupPicker || this.sheetOpen || this.exporting);
   }
 
   aboutToDisappear(): void {
+    this.closePreview();
+    this.checkRevision++;
+    if (this.checkTimer !== -1) { clearTimeout(this.checkTimer); this.checkTimer = -1; }
+    this.checkedChain = '';
+    this.checkedProfile = '';
     BackNavigationCoordinator.unregister('chainModal');
   }
 
@@ -52,11 +88,68 @@ export struct ProxyChainPanel {
       this.lastProfileId = this.store.currentProfileId;
       this.chainMessage = '';
       this.chainMessageIsWarning = false;
-      this.showPreview = false;
-      this.showImportInChain = false;
-      this.nodeScopeMode = 'auto';
+      this.selectedHopIndex = -1;
+      this.showMoreMenu = false;
+      this.showGroupPicker = false;
+      this.closePreview();
+      this.sheetOpen = false;
     }
-    this.chainNames = this.store.getProxyChainDraft().nodeNames.slice();
+    if (!this.store.routeBusy) {
+      this.visualMode = this.store.outboundMode;
+    }
+    const names: string[] = this.store.getProxyChainDraft().nodeNames;
+    const content: string = this.currentProfile()?.yamlContent ?? '';
+    const key: string = JSON.stringify([this.lastProfileId, this.currentMode(), this.targetGroupName(),
+      this.store.localeLang, JSON.stringify(names)]);
+    const changed: boolean = key !== this.checkedChain || content !== this.checkedProfile;
+    if (changed) {
+      this.checkedProfile = content;
+      this.checkedChain = key;
+      this.chainNames = names.slice();
+      if (this.selectedHopIndex >= this.chainNames.length || this.chainNames.length < 2) {
+        this.selectedHopIndex = -1;
+      }
+      this.queueValidation();
+      this.closePreview();
+    }
+    if (this.previewRequest && !this.previewRequest.current()) {
+      this.closePreview();
+      this.chainMessage = this.tr('配置或设置已变更，请重新预览。', 'Profile or settings changed. Open a new preview.');
+      this.chainMessageIsWarning = true;
+    }
+  }
+
+  private queueValidation(): void {
+    const revision: number = ++this.checkRevision;
+    if (this.checkTimer !== -1) { clearTimeout(this.checkTimer); this.checkTimer = -1; }
+    if (this.chainNames.length < 2) {
+      this.validationMessage = '';
+      return;
+    }
+    this.validationMessage = this.tr('正在校验代理链…', 'Checking chain…');
+    if (this.checkedProfile.length < 32768) {
+      this.checkDraft(revision);
+      return;
+    }
+    this.checkTimer = setTimeout((): void => {
+      this.checkTimer = -1;
+      this.checkDraft(revision);
+    }, 70);
+  }
+
+  private async checkDraft(revision: number): Promise<void> {
+    let issue: string = '';
+    try { issue = await this.store.checkChainDraftAsync(); }
+    catch (_error) { issue = this.tr('无法校验代理链，请检查配置。', 'Check the chain and its profile.'); }
+    if (revision === this.checkRevision) { this.validationMessage = issue; }
+  }
+
+  private tr(zh: string, en: string): string {
+    return this.revisionTick >= 0 && this.store.localeLang === 'en_US' ? en : zh;
+  }
+
+  private english(): boolean {
+    return this.revisionTick >= 0 && this.store.localeLang === 'en_US';
   }
 
   private currentMode(): OutboundModeType {
@@ -65,10 +158,6 @@ export struct ProxyChainPanel {
 
   private currentProfile(): ProfileSubscriptionModel | null {
     return this.revisionTick >= 0 ? this.store.getCurrentProfile() : null;
-  }
-
-  private allProfiles(): ProfileSubscriptionModel[] {
-    return this.revisionTick >= 0 ? this.store.profiles : [];
   }
 
   private targetGroupName(): string {
@@ -87,10 +176,6 @@ export struct ProxyChainPanel {
     return this.revisionTick >= 0 && this.store.isProxyChainDraftApplied();
   }
 
-  private validationError(): string {
-    return this.revisionTick >= 0 ? this.store.getProxyChainValidationError() : '';
-  }
-
   private udpWarning(): string {
     return this.revisionTick >= 0 ? this.store.getProxyChainUdpWarning() : '';
   }
@@ -105,173 +190,249 @@ export struct ProxyChainPanel {
       : [];
   }
 
-  private selectedGroupItem(): ProxyGroupItem | null {
-    const target: string = this.targetGroupName();
-    const list: ProxyGroupItem[] = this.groups();
-    for (let i: number = 0; i < list.length; i++) {
-      if (list[i].name === target) {
-        return list[i];
-      }
-    }
-    return null;
-  }
-
-  private allImportedNodes(): ProxyNodeItem[] {
-    return this.revisionTick >= 0 ? this.store.getImportedProfileNodes() : [];
-  }
-
   private activeSelectedNode(): ProxyNodeItem | null {
     return this.revisionTick >= 0 ? this.store.getActiveSelectedProxyNode() : null;
   }
 
-  private ruleGroupCandidates(): ProxyNodeItem[] {
-    return this.revisionTick >= 0 ? this.store.getChainCandidates() : [];
-  }
-
-  private isShowingAllImportedNodes(): boolean {
-    if (this.currentMode() === 'global') {
-      return false;
-    }
-    if (this.nodeScopeMode === 'all') {
-      return true;
-    }
-    if (this.nodeScopeMode === 'group') {
-      return false;
-    }
-    return this.ruleGroupCandidates().length === 0 && this.allImportedNodes().length > 0;
-  }
-
-  private candidates(): ProxyNodeItem[] {
-    const base: ProxyNodeItem[] = this.isShowingAllImportedNodes()
-      ? this.allImportedNodes()
-      : this.ruleGroupCandidates();
-    const keyword: string = this.candidateSearch.trim().toLowerCase();
-    if (keyword.length === 0) {
-      return base;
-    }
-    return base.filter((node: ProxyNodeItem): boolean =>
-      node.name.toLowerCase().includes(keyword) ||
-      node.protocol.toLowerCase().includes(keyword) ||
-      node.server.toLowerCase().includes(keyword)
-    );
-  }
-
-  private nodeProtocolOf(nodeName: string): string {
+  private nodeMeta(nodeName: string): string {
     const found: ProxyNodeItem | null = this.revisionTick >= 0 ? this.store.getNodeByName(nodeName) : null;
-    return found !== null ? found.protocol : 'Proxy';
+    if (!found) { return ''; }
+    if (found.delayMs > 0) { return `${found.protocol} · ${found.delayMs} ms`; }
+    if (found.delayMs < 0) { return `${found.protocol} · ${this.tr('超时', 'Timeout')}`; }
+    return found.protocol;
   }
 
-  private nodeDelayOf(nodeName: string): number {
-    const found: ProxyNodeItem | null = this.revisionTick >= 0 ? this.store.getNodeByName(nodeName) : null;
-    return found !== null ? found.delayMs : 0;
+  private hopRoleText(index: number): string {
+    if (index === 0) { return this.tr('入口', 'Entry'); }
+    if (this.chainNames.length > 1 && index === this.chainNames.length - 1) { return this.tr('出口', 'Exit'); }
+    return `${index + 1}`;
   }
 
-  private nodeEndpointLabel(node: ProxyNodeItem): string {
-    if (node.server.length > 0 && node.server !== 'local' && node.server !== 'mihomo' && node.port > 0) {
-      return `${node.server}:${node.port}`;
+  private hopRoleBg(index: number): string {
+    if (index === 0) { return this.palette.okContainer; }
+    if (this.chainNames.length > 1 && index === this.chainNames.length - 1) { return this.palette.warnContainer; }
+    return this.palette.primarySoft;
+  }
+
+  private hopRoleInk(index: number): string {
+    if (index === 0) { return this.palette.onOkContainer; }
+    if (this.chainNames.length > 1 && index === this.chainNames.length - 1) { return this.palette.onWarnContainer; }
+    return this.palette.primaryText;
+  }
+
+  private statusBadgeText(): string {
+    if (this.isConnecting()) { return this.tr('更新中…', 'Updating…'); }
+    if (this.isConnected() && this.isDraftApplied()) { return this.tr('已连接', 'Active'); }
+    if (this.isConnected()) { return this.tr('待应用', 'Pending'); }
+    if (this.chainNames.length > 0) {
+      return this.chainNames.length + (this.english() ? (this.chainNames.length === 1 ? ' hop' : ' hops') : ' 跳');
     }
-    return node.port > 0 ? `端口 ${node.port}` : '';
+    return '';
   }
 
-  private chainRoleBadge(nodeName: string): string {
-    const idx: number = this.chainNames.indexOf(nodeName);
-    if (idx < 0) {
-      return '';
+  private statusBadgeBg(): string {
+    if (this.isConnected() && this.isDraftApplied()) { return this.palette.okContainer; }
+    if (this.isConnected()) { return this.palette.warnContainer; }
+    if (this.isConnecting()) { return this.palette.primarySoft; }
+    return this.palette.block;
+  }
+
+  private statusBadgeInk(): string {
+    if (this.isConnected() && this.isDraftApplied()) { return this.palette.onOkContainer; }
+    if (this.isConnected()) { return this.palette.onWarnContainer; }
+    if (this.isConnecting()) { return this.palette.primaryText; }
+    return this.palette.onSurfaceVariant;
+  }
+
+  private activeFeedback(): string {
+    if (this.chainMessage.length > 0) { return this.chainMessage; }
+    if (this.externalMessage.length > 0) { return this.externalMessage; }
+    if (this.validationMessage.length > 0) { return this.validationMessage; }
+    if (this.coreMissing()) {
+      return this.tr('尚未安装代理内核，可先编排、保存或导出配置。', 'Core unavailable. You can still edit, save and export chains.');
     }
-    if (idx === 0) {
-      return '入口';
-    }
-    if (this.chainNames.length > 1 && idx === this.chainNames.length - 1) {
-      return '出口';
-    }
-    return `第${idx + 1}跳`;
+    return this.udpWarning();
   }
 
-  private isNodeActiveSelected(nodeName: string): boolean {
-    const active: ProxyNodeItem | null = this.activeSelectedNode();
-    return active !== null && active.name === nodeName;
+  private activeFeedbackIsError(): boolean {
+    if (this.chainMessage.length > 0) { return this.chainMessageIsWarning; }
+    if (this.externalMessage.length > 0) { return this.externalMessageIsWarning; }
+    return this.validationMessage.length > 0 && this.validationMessage !== this.tr('正在校验代理链…', 'Checking chain…');
   }
 
-  private delayChipText(delayMs: number): string {
-    if (delayMs < 0) {
-      return '超时';
-    }
-    return `${delayMs} ms`;
-  }
-
-  private isFirstNode(nodeName: string): boolean {
-    return this.chainNames.indexOf(nodeName) === 0;
-  }
-
-  private isLastNode(nodeName: string): boolean {
-    const idx: number = this.chainNames.indexOf(nodeName);
-    return this.chainNames.length > 1 && idx === this.chainNames.length - 1;
-  }
-
-  private moveNode(nodeName: string, delta: number): void {
-    const index: number = this.chainNames.indexOf(nodeName);
-    this.store.moveProxyChainNode(index, index + delta);
+  private moveHop(index: number, delta: number): void {
+    const next: number = index + delta;
+    if (next < 0 || next >= this.chainNames.length) { return; }
+    this.store.moveProxyChainNode(index, next);
+    this.selectedHopIndex = next;
     this.chainMessage = '';
     this.chainMessageIsWarning = false;
+    this.closePreview();
     this.refreshDraft();
+    this.onChainChanged();
   }
 
-  private addCandidateToChain(node: ProxyNodeItem): void {
-    if (this.chainNames.includes(node.name)) {
-      this.chainMessage = '该节点已在链式代理表中';
+  private reverseHops(): void {
+    const count: number = this.chainNames.length;
+    if (count < 2) { return; }
+    for (let i: number = 0; i < Math.floor(count / 2); i++) {
+      const mirror: number = count - 1 - i;
+      this.store.moveProxyChainNode(i, mirror);
+      if (mirror - 1 > i) {
+        this.store.moveProxyChainNode(mirror - 1, i);
+      }
+    }
+    if (this.selectedHopIndex >= 0) {
+      this.selectedHopIndex = count - 1 - this.selectedHopIndex;
+    }
+    this.chainMessage = this.tr('已反转转发顺序', 'Reversed forwarding order');
+    this.chainMessageIsWarning = false;
+    this.closePreview();
+    this.refreshDraft();
+    this.onChainChanged();
+  }
+
+  private removeHop(nodeName: string): void {
+    this.store.removeProxyChainNode(nodeName);
+    this.chainMessage = '';
+    this.chainMessageIsWarning = false;
+    this.closePreview();
+    this.refreshDraft();
+    this.onChainChanged();
+  }
+
+  private addCurrentSelectedNode(): void {
+    const node: ProxyNodeItem | null = this.activeSelectedNode();
+    if (!node) { return; }
+    this.chainMessage = this.store.addProxyChainNode(node.name);
+    this.chainMessageIsWarning = this.chainMessage.length > 0;
+    this.closePreview();
+    this.refreshDraft();
+    this.onChainChanged();
+  }
+
+  private async readyForChange(source: string, text: string, disconnect: boolean = true): Promise<boolean> {
+    const stale: string = this.tr('配置或草稿已变更，请重试。', 'Profile or draft changed. Try again.');
+    if (this.checkedChain !== source || this.checkedProfile !== text) { this.chainMessage = stale; }
+    else if (this.store.routeBusy) {
+      this.chainMessage = this.tr('正在更新连接，请稍后再试。', 'Connection update in progress.');
+    } else {
+      this.chainMessage = disconnect && this.isConnected() ? await this.store.disconnectProxyChainAsync() : '';
+      if (!this.chainMessage && (this.checkedChain !== source || this.checkedProfile !== text)) { this.chainMessage = stale; }
+    }
+    this.chainMessageIsWarning = this.chainMessage.length > 0;
+    return !this.chainMessageIsWarning;
+  }
+
+  private async changeGroup(group: string, source: string, text: string): Promise<void> {
+    if (!await this.readyForChange(source, text)) { return; }
+    this.chainMessage = group ? this.store.setProxyChainGroup(group) : this.store.clearProxyChain();
+    this.chainMessageIsWarning = !!this.chainMessage;
+    this.selectedHopIndex = -1;
+    this.refreshDraft();
+    this.onChainChanged();
+  }
+
+  private confirmGroupOrClear(group: string = ''): void {
+    if (group && group === this.targetGroupName()) { return; }
+    const source: string = this.checkedChain;
+    const text: string = this.checkedProfile;
+    if (!this.chainNames.length && !this.isConnected()) {
+      this.changeGroup(group, source, text);
+      return;
+    }
+    const detail: string = this.tr('将清空当前草稿，已保存的方案会保留。', 'The draft will be cleared. Saved plans will be kept.');
+    const live: string = this.isConnected() ? this.tr('已连接的代理链将断开。', ' The active chain will disconnect.') : '';
+    this.getUIContext().showAlertDialog(PresentationStyle.choice(this.palette, 'destructive', {
+      title: group ? this.tr('切换目标策略组？', 'Change target group?') : this.tr('清空代理链？', 'Clear the draft?'),
+      message: (group ? group + '\n' : '') + detail + live,
+      primaryButton: { value: this.tr('取消', 'Cancel'), action: (): void => {} },
+      secondaryButton: {
+        value: group ? this.tr('切换并清空', 'Change and clear') : this.tr('清空', 'Clear'),
+        action: (): void => { this.changeGroup(group, source, text); }
+      }
+    }));
+  }
+
+  private closePreview(): void {
+    this.exportRevision++;
+    if (this.exporting) { this.chainMessage = ''; }
+    this.exporting = false;
+    if (this.activeSheet === 'yaml') {
+      this.sheetOpen = false;
+    }
+    this.previewYaml = '';
+    this.previewRequest = null;
+  }
+
+  private confirmExport(copy: boolean): void {
+    if (this.exporting) { return; }
+    const request: ChainPreview | null = this.previewRequest ?? this.store.openChainPreview();
+    if (!request) {
+      this.chainMessage = this.tr('请先添加配置。', 'Add a profile first.');
       this.chainMessageIsWarning = true;
       return;
     }
-    const inRuleGroup: boolean = this.ruleGroupCandidates().some(
-      (candidate: ProxyNodeItem): boolean => candidate.name === node.name
-    );
-    if (this.currentMode() === 'rule' && !inRuleGroup) {
-      this.store.setOutboundMode('global');
-      const err: string = this.store.addProxyChainNode(node.name);
-      this.chainMessage = err.length > 0 ? err : `已切换为全局模式并添加节点：${node.name}`;
-      this.chainMessageIsWarning = err.length > 0;
-    } else {
-      this.chainMessage = this.store.addProxyChainNode(node.name);
-      this.chainMessageIsWarning = this.chainMessage.length > 0;
-    }
-    this.refreshDraft();
-    this.showPreview = false;
+    const revision: number = this.exportRevision;
+    const risk: string = this.tr('完整配置可能包含所有节点的密码、私钥和订阅地址。',
+      'The full configuration may include passwords, private keys and subscription URLs for every node.');
+    this.getUIContext().showAlertDialog(PresentationStyle.choice(this.palette, 'normal', {
+      title: copy ? this.tr('复制完整配置？', 'Copy full configuration?') : this.tr('查看完整配置？', 'View full configuration?'),
+      message: risk + (copy ? this.tr('复制后，允许读取本机剪贴板的应用可能看到这些内容。',
+        ' Apps with access to this device’s clipboard may read the copied text.') :
+        this.tr('请在私密环境下查看，避免共享屏幕。', ' View it in private and avoid sharing your screen.')),
+      primaryButton: { value: this.tr('取消', 'Cancel'), action: (): void => {} },
+      secondaryButton: {
+        value: copy ? this.tr('复制到本机', 'Copy locally') : this.tr('查看原文', 'View YAML'),
+        action: (): void => {
+          if (revision === this.exportRevision) { this.exportConfig(request, copy); }
+        }
+      }
+    }));
   }
 
-  private updatePreview(): void {
-    const result: LexiChainBuildResult = this.store.buildProxyChainPreview();
-    this.chainMessage = result.errorMessage;
-    this.chainMessageIsWarning = result.errorMessage.length > 0;
-    if (result.errorMessage.length === 0) {
-      this.previewYaml = result.yamlContent;
-      this.showPreview = !this.showPreview;
-      this.showImportInChain = false;
-    }
-  }
-
-  private async copyPreview(): Promise<void> {
+  private async exportConfig(request: ChainPreview, copy: boolean): Promise<void> {
+    if (this.exporting) { return; }
+    const revision: number = ++this.exportRevision;
+    this.exporting = true;
+    this.chainMessageIsWarning = false;
+    this.chainMessage = this.tr('正在生成运行配置…', 'Preparing runtime YAML…');
     try {
-      const result: LexiChainBuildResult = this.store.buildProxyChainPreview();
-      if (result.errorMessage.length > 0) {
-        this.chainMessage = result.errorMessage;
+      const result: LexiChainBuildResult = this.previewYaml && request === this.previewRequest ?
+        { yamlContent: this.previewYaml, errorMessage: '' } : await request.build();
+      if (revision !== this.exportRevision) { return; }
+      if (!request.current() || !result.yamlContent || result.errorMessage) {
+        this.previewYaml = '';
+        this.previewRequest = null;
+        this.chainMessage = result.errorMessage || this.tr('配置已变更，请重新预览。', 'Profile changed. Open a new preview.');
         this.chainMessageIsWarning = true;
         return;
       }
-      await pasteboard.getSystemPasteboard().setData(
-        pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, result.yamlContent)
-      );
-      this.chainMessage = '运行配置已复制';
-      this.chainMessageIsWarning = false;
-    } catch (error) {
-      this.chainMessage = '复制失败：' + (error as Error).message;
-      this.chainMessageIsWarning = true;
+      if (!copy) {
+        this.previewRequest = request;
+        this.previewYaml = result.yamlContent;
+        this.chainMessage = '';
+        this.activeSheet = 'yaml';
+        this.sheetOpen = true;
+        return;
+      }
+      const copied: boolean = await copyLocalText(result.yamlContent);
+      if (revision !== this.exportRevision) { return; }
+      this.chainMessage = copied ? this.tr('运行配置已复制到本机。', 'Copied to this device.') :
+        this.tr('未能复制，请检查剪贴板或配置大小。', 'Could not copy. Check the clipboard or file size.');
+      this.chainMessageIsWarning = !copied;
+    } catch (_error) {
+      if (revision === this.exportRevision) {
+        this.chainMessage = this.tr('无法导出当前配置。', 'Unable to export this configuration.');
+        this.chainMessageIsWarning = true;
+      }
+    } finally {
+      if (revision === this.exportRevision) { this.exporting = false; }
     }
   }
 
   private async handleConnectOrDisconnect(): Promise<void> {
-    if (this.store.isChainConnecting) {
-      return;
-    }
+    if (this.store.isChainConnecting) { return; }
     this.chainMessage = '';
     this.chainMessageIsWarning = false;
     const isDisconnecting: boolean = this.store.isProxyChainDraftApplied();
@@ -283,734 +444,663 @@ export struct ProxyChainPanel {
       this.chainMessageIsWarning = true;
     } else {
       this.chainMessage = this.store.chainConnected
-        ? `代理链已连接（${this.chainNames.join(' → ')}）`
-        : '代理链已断开';
+        ? this.tr('代理链已连接 · ', 'Chain connected · ') + this.store.getActiveExitNodeLabel()
+        : this.tr('代理链已断开', 'Chain disconnected.');
       this.chainMessageIsWarning = false;
     }
     this.refreshDraft();
+    this.onChainChanged();
   }
 
-  private handleImportInChain(entries: ClashProxyEntry[], insertPosition: 'prepend' | 'append'): void {
-    const profId: string = this.store.currentProfileId;
-    if (profId.length === 0) {
-      this.chainMessage = '请先添加配置文件';
-      this.chainMessageIsWarning = true;
-      return;
-    }
-    const err: string = this.store.importNodesToProfile(profId, insertPosition, entries);
-    if (err.length > 0) {
-      this.chainMessage = err;
-      this.chainMessageIsWarning = true;
-      return;
-    }
-    for (let i: number = 0; i < entries.length; i++) {
-      const name: string = entries[i].name;
-      if (!this.store.getProxyChainDraft().nodeNames.includes(name)) {
-        if (insertPosition === 'prepend') {
-          this.store.addProxyChainNode(name);
-          const curLen: number = this.store.getProxyChainDraft().nodeNames.length;
-          if (curLen > 1) {
-            this.store.moveProxyChainNode(curLen - 1, 0);
-          }
-        } else {
-          this.store.addProxyChainNode(name);
-        }
+  private canSubmitPrimary(): boolean {
+    if (this.isConnecting()) { return false; }
+    if (this.isDraftApplied()) { return true; }
+    return this.chainNames.length >= 2 && this.validationMessage.length === 0;
+  }
+
+  private primaryLabel(): string {
+    if (this.isConnecting()) { return this.tr('更新中…', 'Working…'); }
+    if (this.isDraftApplied()) { return this.tr('断开', 'Disconnect'); }
+    if (this.isConnected()) { return this.tr('应用修改', 'Apply'); }
+    return this.tr('连接', 'Connect');
+  }
+
+  private popoverOptions(
+    content: () => void,
+    placement: Placement,
+    width: number,
+    onDismiss: () => void
+  ): CustomPopupOptions {
+    const mat = ImmersiveTitleStyle.menuMaterial(this.palette, this.liquidGlassEnabled);
+    const glass: boolean = ImmersiveTitleStyle.isEnabled(this.liquidGlassEnabled) && mat !== undefined;
+    const options: CustomPopupOptions = {
+      builder: content,
+      placement: placement,
+      enableArrow: false,
+      targetSpace: 6,
+      width: width,
+      radius: Radius.XL,
+      autoCancel: true,
+      mask: { color: Color.Transparent },
+      backgroundBlurStyle: BlurStyle.NONE,
+      transition: LexiMotion.popover(this.reduceMotion),
+      onStateChange: (event): void => {
+        if (!event.isVisible) { onDismiss(); }
+      },
+      onWillDismiss: (action: DismissPopupAction): void => {
+        onDismiss();
+        action.dismiss();
+      }
+    };
+    if (glass) {
+      options.systemMaterial = mat;
+    } else {
+      options.popupColor = this.palette.card;
+      options.shadow = {
+        radius: 24,
+        color: this.palette.isDark ? '#66000000' : '#24000000',
+        offsetX: 0,
+        offsetY: 8
+      };
+      if (mat !== undefined) {
+        options.systemMaterial = mat;
       }
     }
-    this.showImportInChain = false;
-    this.chainMessage = `已导入并加入代理链：${entries.map((e: ClashProxyEntry): string => e.name).join('、')}`;
-    this.chainMessageIsWarning = false;
+    return options;
+  }
+
+  @Builder
+  popoverRow(glyph: Resource, label: string, destructive: boolean, onTap: () => void) {
+    Row({ space: 10 }) {
+      SymbolGlyph(glyph)
+        .fontSize(16)
+        .fontColor([destructive ? this.palette.error : this.palette.onSurfaceVariant])
+      Text(label)
+        .fontSize(TypeScale.SUB)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(destructive ? this.palette.error : this.palette.onSurface)
+        .layoutWeight(1)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .width('100%')
+    .height(44)
+    .padding({ left: 14, right: 14 })
+    .alignItems(VerticalAlign.Center)
+    .stateStyles({
+      normal: { .backgroundColor(Color.Transparent) },
+      pressed: { .backgroundColor(this.palette.block) }
+    })
+    .clickEffect(LexiMotion.press(this.reduceMotion, 'row'))
+    .onClick(onTap)
+  }
+
+  @Builder
+  popoverDivider() {
+    Row() {
+      Divider().strokeWidth(0.5).color(this.palette.divider)
+    }.width('100%').padding({ left: 40, right: 0 })
+  }
+
+  @Builder
+  moreMenuContent() {
+    Column({ space: 0 }) {
+      this.popoverRow($r('sys.symbol.doc_plaintext'), this.tr('查看运行配置', 'View runtime YAML'), false, (): void => {
+        this.showMoreMenu = false;
+        this.confirmExport(false);
+      })
+      this.popoverDivider()
+      this.popoverRow($r('sys.symbol.plus_square_on_square'), this.tr('复制运行配置', 'Copy runtime YAML'), false, (): void => {
+        this.showMoreMenu = false;
+        this.confirmExport(true);
+      })
+      if (this.chainNames.length > 0) {
+        this.popoverDivider()
+        this.popoverRow($r('sys.symbol.trash'), this.tr('清空当前草稿', 'Clear draft'), true, (): void => {
+          this.showMoreMenu = false;
+          this.confirmGroupOrClear('');
+        })
+      }
+    }
+    .width('100%')
+    .padding({ top: 6, bottom: 6 })
+    .border({
+      width: ImmersiveTitleStyle.isEnabled(this.liquidGlassEnabled) ? 0 : 0.5,
+      color: this.palette.cardBorder
+    })
+    .borderRadius(Radius.XL)
+  }
+
+  @Builder
+  groupPickerContent() {
+    Scroll() {
+      Column({ space: 0 }) {
+        ForEach(this.groups(), (group: ProxyGroupItem, index: number) => {
+          Column({ space: 0 }) {
+            if (index > 0) {
+              Row() {
+                Divider().strokeWidth(0.5).color(this.palette.divider)
+              }.width('100%').padding({ left: 14, right: 0 })
+            }
+            Row({ space: 8 }) {
+              Text(group.name)
+                .fontSize(TypeScale.SUB)
+                .fontWeight(group.name === this.targetGroupName() ? FontWeight.Bold : FontWeight.Medium)
+                .fontColor(group.name === this.targetGroupName() ? this.palette.primaryText : this.palette.onSurface)
+                .layoutWeight(1)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              if (group.name === this.targetGroupName()) {
+                SymbolGlyph($r('sys.symbol.checkmark'))
+                  .fontSize(14).fontWeight(FontWeight.Bold)
+                  .fontColor([this.palette.primaryText])
+              }
+            }
+            .width('100%').height(44).padding({ left: 14, right: 14 })
+            .alignItems(VerticalAlign.Center)
+            .stateStyles({
+              normal: { .backgroundColor(Color.Transparent) },
+              pressed: { .backgroundColor(this.palette.block) }
+            })
+            .clickEffect(LexiMotion.press(this.reduceMotion, 'row'))
+            .onClick((): void => {
+              this.showGroupPicker = false;
+              this.confirmGroupOrClear(group.name);
+            })
+          }.width('100%')
+        }, (group: ProxyGroupItem): string => group.id + '_' + this.targetGroupName())
+      }.width('100%').padding({ top: 6, bottom: 6 })
+    }
+    .width('100%')
+    .constraintSize({ maxHeight: 280 })
+    .scrollBar(BarState.Auto)
+    .border({
+      width: ImmersiveTitleStyle.isEnabled(this.liquidGlassEnabled) ? 0 : 0.5,
+      color: this.palette.cardBorder
+    })
+    .borderRadius(Radius.XL)
+  }
+
+  @Builder
+  plansPanel() {
+    ChainLibrarySheet({
+      palette: this.palette, english: this.english(),
+      onRegister: (handler: () => void): void => { this.plansBack = handler; },
+      onClose: (message: string): void => {
+        this.sheetOpen = false;
+        if (message) {
+          this.chainMessage = message;
+          this.chainMessageIsWarning = false;
+          this.selectedHopIndex = -1;
+          this.closePreview();
+          this.refreshDraft();
+          this.onChainChanged();
+        }
+      }
+    })
+  }
+
+  @Builder
+  yamlPreviewSheet() {
+    Column({ space: 10 }) {
+      SheetHeading({
+        palette: this.palette, english: this.english(),
+        titleText: this.tr('运行配置预览', 'Runtime YAML'),
+        subtitle: this.chainNames.join(' → '),
+        onClose: (): void => { this.closePreview(); }
+      })
+      Column() {
+        YamlEditor({
+          palette: this.palette, english: this.english(),
+          previewText: this.previewYaml, previewNote: this.chainMessage,
+          onPreviewClose: (): void => { this.closePreview(); },
+          onPreviewCopy: (): void => { this.confirmExport(true); }
+        })
+      }.layoutWeight(1).width('100%')
+    }
+    .width('100%').height('100%').padding({ top: 14, left: 16, right: 16, bottom: 16 })
+  }
+
+  @Builder
+  sheetContent() {
+    if (this.activeSheet === 'yaml') {
+      this.yamlPreviewSheet()
+    } else {
+      this.plansPanel()
+    }
+  }
+
+  private modeSwitchWidth(): number {
+    return Math.round((this.english() ? 132 : 118) * Math.max(1, Math.min(this.fontScale, 1.25)));
+  }
+
+  private async selectMode(mode: 'rule' | 'global'): Promise<void> {
+    if (this.store.routeBusy || this.currentMode() === mode) { return; }
+    this.visualMode = mode;
+    this.chainMessage = await this.store.setOutboundMode(mode);
+    this.chainMessageIsWarning = this.chainMessage.length > 0;
+    this.visualMode = this.store.outboundMode;
+    this.closePreview();
     this.refreshDraft();
+    this.onChainChanged();
+  }
+
+  @Builder
+  modeChip(mode: 'rule' | 'global', label: string) {
+    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+      Text(label)
+        .fontSize(TypeScale.CAPTION).maxFontScale(1.25)
+        .fontWeight(this.visualMode === mode ? FontWeight.Bold : FontWeight.Medium)
+        .fontColor(this.visualMode === mode ? this.palette.onSurface : this.palette.onSurfaceVariant)
+        .animation(LexiMotion.selection(this.reduceMotion))
+    }
+    .layoutWeight(1).height(30).padding(0)
+    .backgroundColor(Color.Transparent).borderRadius(15)
+    .responseRegion({ x: 0, y: -7, width: '100%', height: 44 })
+    .accessibilityText(label)
+    .accessibilitySelected(this.visualMode === mode)
+    .clickEffect(LexiMotion.press(this.reduceMotion, 'icon'))
+    .enabled(this.revisionTick >= 0 && !this.store.routeBusy)
+    .onClick((): void => { this.selectMode(mode); })
+  }
+
+  @Builder
+  modeSwitch() {
+    Stack({ alignContent: Alignment.Start }) {
+      Row()
+        .width('50%')
+        .height(30)
+        .borderRadius(15)
+        .backgroundColor(this.palette.isDark ? this.palette.inset : this.palette.card)
+        .border({ width: 0.5, color: this.palette.cardBorder })
+        .shadow({
+          radius: 6,
+          color: this.palette.isDark ? '#38000000' : '#14000000',
+          offsetX: 0,
+          offsetY: 1.5
+        })
+        .opacity(this.visualMode === 'direct' ? 0 : 1)
+        .translate({ x: LexiMotion.indicatorOffset(this.visualMode === 'global' ? 1 : 0) })
+        .animation(LexiMotion.tabSelection(this.reduceMotion))
+        .hitTestBehavior(HitTestMode.None)
+        .accessibilityLevel('no')
+      Row({ space: 0 }) {
+        this.modeChip('rule', this.tr('规则', 'Rule'))
+        this.modeChip('global', this.tr('全局', 'Global'))
+      }
+      .width('100%')
+      .height(30)
+    }
+    .width(this.modeSwitchWidth())
+    .height(36)
+    .padding(3)
+    .backgroundColor(this.palette.block)
+    .borderRadius(18)
+  }
+
+  @Builder
+  hopChip(nodeName: string, index: number) {
+    Row({ space: 5 }) {
+      Text(this.hopRoleText(index))
+        .fontSize(TypeScale.MICRO).fontWeight(FontWeight.Bold)
+        .fontColor(this.hopRoleInk(index))
+        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+        .backgroundColor(this.hopRoleBg(index))
+        .borderRadius(8)
+      Text(nodeName)
+        .fontSize(TypeScale.CAPTION).fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.onSurface)
+        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        .constraintSize({ maxWidth: this.windowWidthVp < 420 ? 116 : 156 })
+      Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+        SymbolGlyph($r('sys.symbol.xmark'))
+          .fontSize(9).fontWeight(FontWeight.Bold)
+          .fontColor([this.palette.onSurfaceVariant])
+      }
+      .width(20).height(20).padding(0)
+      .responseRegion({ x: -12, y: -12, width: 44, height: 44 })
+      .backgroundColor(this.palette.isDark ? '#26FFFFFF' : '#14000000')
+      .accessibilityText(this.tr('移除 ', 'Remove ') + nodeName)
+      .clickEffect(LexiMotion.press(this.reduceMotion, 'icon'))
+      .onClick((): void => { this.removeHop(nodeName); })
+    }
+    .height(34).padding({ left: 6, right: 6 })
+    .responseRegion({ x: 0, y: -5, width: '100%', height: 44 })
+    .backgroundColor(this.selectedHopIndex === index ? this.palette.primarySoft : this.palette.block)
+    .border({
+      width: this.selectedHopIndex === index ? 1 : 0.5,
+      color: this.selectedHopIndex === index ? this.palette.primary : this.palette.cardBorder
+    })
+    .borderRadius(17)
+    .alignItems(VerticalAlign.Center)
+    .accessibilitySelected(this.selectedHopIndex === index)
+    .clickEffect(LexiMotion.press(this.reduceMotion))
+    .onClick((): void => {
+      if (this.chainNames.length < 2) { return; }
+      LexiMotion.disclose(this.getUIContext(), this.reduceMotion, (): void => {
+        this.selectedHopIndex = this.selectedHopIndex === index ? -1 : index;
+      });
+    })
+  }
+
+  @Builder
+  routeStrip() {
+    if (this.chainNames.length === 0) {
+      Row({ space: 8 }) {
+        Text(this.tr('轻点下方节点依次串联（入口 → 出口）', 'Tap nodes below in order (Entry → Exit)'))
+          .fontSize(TypeScale.CAPTION).fontColor(this.palette.onSurfaceVariant)
+          .layoutWeight(1).maxLines(2)
+        if (this.activeSelectedNode() !== null) {
+          Button(this.tr('+ 当前节点', '+ Current'), { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
+            .height(32).padding({ left: 10, right: 10 }).borderRadius(16)
+            .responseRegion({ x: 0, y: -6, width: '100%', height: 44 })
+            .fontSize(TypeScale.CAPTION).fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.primaryText).backgroundColor(this.palette.primarySoft)
+            .clickEffect(LexiMotion.press(this.reduceMotion))
+            .onClick((): void => { this.addCurrentSelectedNode(); })
+        }
+      }
+      .width('100%').padding({ left: 12, right: 12, top: 10, bottom: 10 })
+      .backgroundColor(this.palette.block).borderRadius(Radius.M)
+      .alignItems(VerticalAlign.Center)
+    } else {
+      List({ space: 6 }) {
+        ForEach(this.chainNames, (nodeName: string, index: number) => {
+          ListItem() {
+            Row({ space: 6 }) {
+              this.hopChip(nodeName, index)
+              if (index < this.chainNames.length - 1) {
+                SymbolGlyph($r('sys.symbol.arrow_right'))
+                  .fontSize(12).fontColor([this.palette.primary])
+              }
+            }.alignItems(VerticalAlign.Center)
+          }
+        }, (nodeName: string, index: number): string => `${index}_${nodeName}_${this.chainNames.length}_${this.selectedHopIndex}`)
+        if (this.chainNames.length === 1) {
+          ListItem() {
+            Row({ space: 6 }) {
+              SymbolGlyph($r('sys.symbol.arrow_right'))
+                .fontSize(12).fontColor([this.palette.primary])
+              Text(this.tr('+ 选出口', '+ Pick exit'))
+                .fontSize(TypeScale.CAPTION).fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.primaryText)
+                .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                .backgroundColor(this.palette.primarySoft)
+                .borderRadius(16)
+            }.alignItems(VerticalAlign.Center)
+          }
+        }
+      }
+      .listDirection(Axis.Horizontal)
+      .alignListItem(ListItemAlign.Center)
+      .scrollBar(BarState.Off)
+      .contentStartOffset(14)
+      .contentEndOffset(14)
+      .width('100%')
+      .height(42)
+    }
+  }
+
+  @Builder
+  selectedHopBar() {
+    if (this.selectedHopIndex >= 0 && this.selectedHopIndex < this.chainNames.length && this.chainNames.length >= 2) {
+      Row({ space: 8 }) {
+        Column({ space: 1 }) {
+          Text(`${this.hopRoleText(this.selectedHopIndex)} · ${this.chainNames[this.selectedHopIndex]}`)
+            .fontSize(TypeScale.CAPTION).fontWeight(FontWeight.Medium).fontColor(this.palette.onSurface)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.nodeMeta(this.chainNames[this.selectedHopIndex]).length > 0) {
+            Text(this.nodeMeta(this.chainNames[this.selectedHopIndex]))
+              .fontSize(TypeScale.MICRO).fontColor(this.palette.onSurfaceVariant)
+              .fontFeature('"tnum" on').maxLines(1)
+          }
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+
+        Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(14)
+            .fontColor([this.selectedHopIndex > 0 ? this.palette.onSurface : this.palette.tertiaryInk])
+        }
+        .width(34).height(34).padding(0)
+        .responseRegion({ x: -5, y: -5, width: 44, height: 44 })
+        .backgroundColor(this.palette.card)
+        .border({ width: 0.5, color: this.palette.cardBorder })
+        .enabled(this.selectedHopIndex > 0)
+        .accessibilityText(this.tr('前移一位', 'Move earlier'))
+        .clickEffect(LexiMotion.press(this.reduceMotion, 'icon'))
+        .onClick((): void => { this.moveHop(this.selectedHopIndex, -1); })
+
+        Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14)
+            .fontColor([this.selectedHopIndex < this.chainNames.length - 1 ? this.palette.onSurface : this.palette.tertiaryInk])
+        }
+        .width(34).height(34).padding(0)
+        .responseRegion({ x: -5, y: -5, width: 44, height: 44 })
+        .backgroundColor(this.palette.card)
+        .border({ width: 0.5, color: this.palette.cardBorder })
+        .enabled(this.selectedHopIndex < this.chainNames.length - 1)
+        .accessibilityText(this.tr('后移一位', 'Move later'))
+        .clickEffect(LexiMotion.press(this.reduceMotion, 'icon'))
+        .onClick((): void => { this.moveHop(this.selectedHopIndex, 1); })
+
+        Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          SymbolGlyph($r('sys.symbol.trash')).fontSize(14).fontColor([this.palette.onErrorContainer])
+        }
+        .width(34).height(34).padding(0)
+        .responseRegion({ x: -5, y: -5, width: 44, height: 44 })
+        .backgroundColor(this.palette.errorContainer)
+        .accessibilityText(this.tr('移除节点', 'Remove hop'))
+        .clickEffect(LexiMotion.press(this.reduceMotion, 'icon'))
+        .onClick((): void => { this.removeHop(this.chainNames[this.selectedHopIndex]); })
+      }
+      .width('100%').padding({ left: 12, right: 10, top: 8, bottom: 8 })
+      .backgroundColor(this.palette.block).borderRadius(Radius.M)
+      .alignItems(VerticalAlign.Center)
+      .transition(LexiMotion.panel(this.reduceMotion))
+    }
   }
 
   build() {
-    Scroll() {
-      Column({ space: 10 }) {
-        // Header bar matching clash-verge-rev ProxyChain (mode + clear)
-        Row({ space: 6 }) {
-          ForEach(['rule', 'global'], (mode: string) => {
-            Button(mode === 'rule' ? '规则模式' : '全局模式')
-              .fontSize(TypeScale.CAPTION)
-              .fontColor(this.currentMode() === mode ? this.palette.onPrimary : this.palette.onSurface)
-              .backgroundColor(this.currentMode() === mode ? this.palette.primary : this.palette.block)
-              .height(34)
-              .onClick((): void => {
-                this.store.setOutboundMode(mode === 'rule' ? 'rule' : 'global');
-                this.chainMessage = this.store.lastOperationError;
-                this.chainMessageIsWarning = this.store.lastOperationError.length > 0;
-                this.showPreview = false;
-              })
-          }, (mode: string): string => `${mode}_${this.currentMode()}`)
-
-          Blank()
-
-          if (this.chainNames.length > 0) {
-            Button('删除链式配置')
-              .fontSize(TypeScale.CAPTION)
-              .height(34)
-              .fontColor(this.palette.error)
-              .backgroundColor(this.palette.errorContainer)
-              .onClick((): void => {
-                this.chainMessage = this.store.clearProxyChain();
-                this.chainMessageIsWarning = this.chainMessage.length > 0;
-                this.refreshDraft();
-                this.showPreview = false;
-              })
-          }
+    Column({ space: 10 }) {
+      // Header row
+      Row({ space: 8 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.link')).fontSize(14)
+            .fontColor([this.isConnected() ? this.palette.onOkContainer : this.palette.primaryText])
         }
-        .width('100%')
+        .width(28).height(28).borderRadius(9)
+        .backgroundColor(this.isConnected() ? this.palette.okContainer : this.palette.primarySoft)
+        .accessibilityLevel('no')
 
-        // Currently selected imported profile & active node summary card
-        Column({ space: 8 }) {
-          Row({ space: 6 }) {
-            Text('当前导入配置')
-              .fontSize(TypeScale.CAPTION)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.primaryText)
-              .padding({ left: 8, right: 8, top: 2, bottom: 2 })
-              .backgroundColor(this.palette.primarySoft)
-              .borderRadius(Radius.S)
+        Text(this.tr('链式代理', 'Proxy chain'))
+          .fontSize(TypeScale.BODY).fontWeight(FontWeight.Bold)
+          .letterSpacing(TypeScale.TRACKING_HEADING)
+          .fontColor(this.palette.onSurface)
 
-            Text(this.currentProfile() !== null ? this.currentProfile()!.label : '未选择配置')
-              .fontSize(TypeScale.SUB)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.onSurface)
-              .layoutWeight(1)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (this.statusBadgeText().length > 0) {
+          Text(this.statusBadgeText())
+            .fontSize(TypeScale.MICRO).fontWeight(FontWeight.Medium)
+            .fontColor(this.statusBadgeInk())
+            .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+            .backgroundColor(this.statusBadgeBg())
+            .borderRadius(Radius.S)
+            .fontFeature('"tnum" on')
+        }
 
-            if (this.currentProfile() !== null) {
-              Text(this.currentProfile()!.sourceType === 'url' ? '订阅' : '本地')
-                .fontSize(TypeScale.MICRO)
-                .fontColor(this.palette.onSurfaceVariant)
-                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                .backgroundColor(this.palette.block)
-                .borderRadius(Radius.XS)
-            }
+        Blank()
 
-            Text(`${this.allImportedNodes().length} 个节点`)
-              .fontSize(TypeScale.CAPTION)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.onSurfaceVariant)
+        if (this.chainNames.length >= 2) {
+          Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+            SymbolGlyph($r('sys.symbol.arrow_left_arrow_right')).fontSize(14)
+              .fontColor([this.palette.onSurfaceVariant])
           }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
-
-          if (this.allProfiles().length > 1) {
-            Scroll() {
-              Row({ space: 6 }) {
-                ForEach(this.allProfiles(), (prof: ProfileSubscriptionModel) => {
-                  Text(prof.label)
-                    .fontSize(TypeScale.CAPTION)
-                    .fontWeight(this.currentProfile()?.id === prof.id ? FontWeight.Bold : FontWeight.Normal)
-                    .fontColor(this.currentProfile()?.id === prof.id ? this.palette.onPrimary : this.palette.onSurface)
-                    .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                    .backgroundColor(this.currentProfile()?.id === prof.id ? this.palette.primary : this.palette.block)
-                    .borderRadius(Radius.S)
-                    .onClick((): void => {
-                      this.store.selectProfile(prof.id);
-                      this.chainMessage = this.store.lastOperationError;
-                      this.chainMessageIsWarning = this.store.lastOperationError.length > 0;
-                      this.nodeScopeMode = 'auto';
-                      this.refreshDraft();
-                      this.showPreview = false;
-                    })
-                }, (prof: ProfileSubscriptionModel): string => `${prof.id}_${this.currentProfile()?.id ?? ''}_${prof.proxiesCount}`)
-              }
-            }
-            .scrollable(ScrollDirection.Horizontal)
-            .scrollBar(BarState.Off)
-            .align(Alignment.Start)
-            .width('100%')
-          }
-
-          Row({ space: 8 }) {
-            Text('当前选中节点')
-              .fontSize(TypeScale.CAPTION)
-              .fontColor(this.palette.onSurfaceVariant)
-
-            if (this.activeSelectedNode() !== null) {
-              Column({ space: 2 }) {
-                Text(this.activeSelectedNode()!.name)
-                  .fontSize(TypeScale.CAPTION)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.onSurface)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                Row({ space: 4 }) {
-                  Text(this.activeSelectedNode()!.protocol)
-                    .fontSize(TypeScale.MICRO)
-                    .fontColor(this.palette.onSurfaceVariant)
-                  if (this.nodeEndpointLabel(this.activeSelectedNode()!).length > 0) {
-                    Text(this.nodeEndpointLabel(this.activeSelectedNode()!))
-                      .fontSize(TypeScale.MICRO)
-                      .fontColor(this.palette.onSurfaceVariant)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  }
-                  if (this.activeSelectedNode()!.delayMs !== 0) {
-                    Text(this.delayChipText(this.activeSelectedNode()!.delayMs))
-                      .fontSize(TypeScale.MICRO)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(ThemeManager.delayColor(this.activeSelectedNode()!.delayMs, this.palette))
-                      .fontFeature('"tnum" on')
-                  }
-                }
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
-
-              Text(this.chainNames.includes(this.activeSelectedNode()!.name) ? '已在链中' : '+ 加入链')
-                .fontSize(TypeScale.CAPTION)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.chainNames.includes(this.activeSelectedNode()!.name)
-                  ? this.palette.onSurfaceVariant
-                  : this.palette.primaryText)
-                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                .backgroundColor(this.chainNames.includes(this.activeSelectedNode()!.name)
-                  ? this.palette.block
-                  : this.palette.primarySoft)
-                .borderRadius(Radius.S)
-                .onClick((): void => {
-                  const active: ProxyNodeItem | null = this.activeSelectedNode();
-                  if (active !== null) {
-                    this.addCandidateToChain(active);
-                  }
-                })
-            } else {
-              Text('暂无可选择的代理节点，请先导入节点')
-                .fontSize(TypeScale.CAPTION)
-                .fontColor(this.palette.onSurfaceVariant)
-                .layoutWeight(1)
-            }
-          }
-          .width('100%')
-          .padding({ left: 8, right: 8, top: 8, bottom: 8 })
+          .width(34).height(34).padding(0)
+          .responseRegion({ x: -5, y: -5, width: 44, height: 44 })
           .backgroundColor(this.palette.block)
-          .borderRadius(Radius.S)
-          .alignItems(VerticalAlign.Center)
-        }
-        .padding(12)
-        .width('100%')
-        .backgroundColor(this.palette.card)
-        .borderRadius(Radius.L)
-        .border({ width: 1, color: this.palette.divider })
-
-        // clash-verge-rev rule-group selector header (`代理规则 · Group (Type)`)
-        if (this.currentMode() === 'rule') {
-          Column({ space: 6 }) {
-            Row({ space: 6 }) {
-              Text('代理规则')
-                .fontSize(TypeScale.CAPTION)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.onSurfaceVariant)
-              if (this.selectedGroupItem() !== null) {
-                Text(`${this.selectedGroupItem()!.name} (${this.selectedGroupItem()!.groupType})`)
-                  .fontSize(TypeScale.CAPTION)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.primaryText)
-                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                  .backgroundColor(this.palette.primarySoft)
-                  .borderRadius(Radius.S)
-              }
-            }
-            .width('100%')
-
-            Scroll() {
-              Row({ space: 6 }) {
-                ForEach(this.groups(), (group: ProxyGroupItem) => {
-                  Button(group.name)
-                    .fontSize(TypeScale.CAPTION)
-                    .height(32)
-                    .fontColor(this.targetGroupName() === group.name ? this.palette.onPrimary : this.palette.onSurface)
-                    .backgroundColor(this.targetGroupName() === group.name ? this.palette.primary : this.palette.block)
-                    .onClick((): void => {
-                      this.chainMessage = this.store.setProxyChainGroup(group.name);
-                      this.chainMessageIsWarning = this.chainMessage.length > 0;
-                      this.nodeScopeMode = 'auto';
-                      this.refreshDraft();
-                      this.showPreview = false;
-                    })
-                }, (group: ProxyGroupItem): string => `${group.id}_${this.targetGroupName()}`)
-              }
-            }
-            .scrollable(ScrollDirection.Horizontal)
-            .scrollBar(BarState.Off)
-            .align(Alignment.Start)
-            .width('100%')
-          }
-          .width('100%')
+          .accessibilityText(this.tr('反转节点顺序', 'Reverse hop order'))
+          .clickEffect(LexiMotion.press(this.reduceMotion, 'icon'))
+          .onClick((): void => { this.reverseHops(); })
         }
 
-        // clash-verge-rev chain warning / connecting / 1-node hint alert
-        Row({ space: 8 }) {
-          SymbolGlyph($r('sys.symbol.exclamationmark_triangle_fill'))
-            .fontSize(14)
-            .fontColor([this.chainNames.length === 1 ? this.palette.warn : this.palette.onSurfaceVariant])
-          Text(this.chainNames.length === 1
-            ? '链式代理至少需要 2 个节点，请再添加一个节点。'
-            : (this.isConnecting()
-              ? '正在应用链式代理配置并连接节点…'
-              : ((this.isConnected() && !this.isConnecting())
-                ? `代理链已连接 · 本机 → ${this.chainNames.join(' → ')} → 目标`
-                : '链式代理会显著降低网速。按流量转发顺序依次点击下方节点添加到代理链中。')))
-            .fontSize(TypeScale.CAPTION)
-            .fontColor(this.chainNames.length === 1
-              ? this.palette.onWarnContainer
-              : ((this.isConnected() && !this.isConnecting()) ? this.palette.onOkContainer : this.palette.onSurfaceVariant))
-            .layoutWeight(1)
-        }
-        .width('100%')
-        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-        .backgroundColor(this.chainNames.length === 1
-          ? this.palette.warnContainer
-          : ((this.isConnected() && !this.isConnecting()) ? this.palette.okContainer : this.palette.block))
-        .borderRadius(Radius.M)
-
-        if (this.udpWarning().length > 0) {
-          Text(this.udpWarning())
-            .fontSize(TypeScale.CAPTION)
-            .fontColor(this.palette.onSurfaceVariant)
-            .width('100%')
-        }
-
-        if (this.coreMissing()) {
-          Text('尚未安装代理内核，可先编辑、保存和复制链式配置。')
-            .fontSize(TypeScale.CAPTION)
-            .fontColor(this.palette.onSurfaceVariant)
-            .width('100%')
-        }
-
-        // Chain sequence list with entry/exit role badges, protocol & latency chips, and downward hop arrows
-        if (this.chainNames.length > 0) {
-          List({ space: 0 }) {
-            ForEach(this.chainNames, (nodeName: string) => {
-              ListItem() {
-                Column({ space: 0 }) {
-                  Row({ space: 6 }) {
-                    Text('≡')
-                      .fontSize(TypeScale.BODY)
-                      .fontColor(this.palette.onSurfaceVariant)
-
-                    if (this.isFirstNode(nodeName)) {
-                      Text('入口')
-                        .fontSize(TypeScale.MICRO)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(this.palette.onOkContainer)
-                        .textAlign(TextAlign.Center)
-                        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                        .backgroundColor(this.palette.okContainer)
-                        .borderRadius(Radius.S)
-                    } else if (this.isLastNode(nodeName)) {
-                      Text('出口')
-                        .fontSize(TypeScale.MICRO)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(this.palette.onWarnContainer)
-                        .textAlign(TextAlign.Center)
-                        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                        .backgroundColor(this.palette.warnContainer)
-                        .borderRadius(Radius.S)
-                    } else {
-                      Text(`${this.chainNames.indexOf(nodeName) + 1}`)
-                        .fontSize(TypeScale.MICRO)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(this.palette.onPrimary)
-                        .textAlign(TextAlign.Center)
-                        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                        .backgroundColor(this.palette.primary)
-                        .borderRadius(Radius.S)
-                    }
-
-                    Column({ space: 2 }) {
-                      Text(nodeName)
-                        .fontSize(TypeScale.SUB)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(this.palette.onSurface)
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      Row({ space: 6 }) {
-                        Text(this.nodeProtocolOf(nodeName))
-                          .fontSize(TypeScale.MICRO)
-                          .fontColor(this.palette.onSurfaceVariant)
-                          .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                          .backgroundColor(this.palette.block)
-                          .borderRadius(Radius.XS)
-                        if (this.nodeDelayOf(nodeName) !== 0) {
-                          Text(this.delayChipText(this.nodeDelayOf(nodeName)))
-                            .fontSize(TypeScale.MICRO)
-                            .fontWeight(FontWeight.Medium)
-                            .fontColor(ThemeManager.delayColor(this.nodeDelayOf(nodeName), this.palette))
-                            .fontFeature('"tnum" on')
-                        }
-                      }
-                      .alignItems(VerticalAlign.Center)
-                    }
-                    .alignItems(HorizontalAlign.Start)
-                    .layoutWeight(1)
-
-                    Button({ type: ButtonType.Circle }) {
-                      SymbolGlyph($r('sys.symbol.chevron_up'))
-                        .fontSize(15)
-                        .fontColor([this.chainNames.indexOf(nodeName) > 0
-                          ? this.palette.onSurface
-                          : this.palette.onSurfaceVariant])
-                    }
-                    .height(28)
-                    .width(28)
-                    .padding(0)
-                    .backgroundColor(this.palette.block)
-                    .accessibilityText('上移 ' + nodeName)
-                    .enabled(this.chainNames.indexOf(nodeName) > 0)
-                    .onClick((): void => {
-                      this.moveNode(nodeName, -1);
-                      this.showPreview = false;
-                    })
-
-                    Button({ type: ButtonType.Circle }) {
-                      SymbolGlyph($r('sys.symbol.chevron_down'))
-                        .fontSize(15)
-                        .fontColor([this.chainNames.indexOf(nodeName) < this.chainNames.length - 1
-                          ? this.palette.onSurface
-                          : this.palette.onSurfaceVariant])
-                    }
-                    .height(28)
-                    .width(28)
-                    .padding(0)
-                    .backgroundColor(this.palette.block)
-                    .accessibilityText('下移 ' + nodeName)
-                    .enabled(this.chainNames.indexOf(nodeName) < this.chainNames.length - 1)
-                    .onClick((): void => {
-                      this.moveNode(nodeName, 1);
-                      this.showPreview = false;
-                    })
-
-                    Button({ type: ButtonType.Circle }) {
-                      SymbolGlyph($r('sys.symbol.xmark'))
-                        .fontSize(13)
-                        .fontColor([this.palette.error])
-                    }
-                    .height(28)
-                    .width(28)
-                    .padding(0)
-                    .backgroundColor(this.palette.errorContainer)
-                    .accessibilityText('移除 ' + nodeName)
-                    .onClick((): void => {
-                      this.store.removeProxyChainNode(nodeName);
-                      this.refreshDraft();
-                      this.showPreview = false;
-                    })
-                  }
-                  .alignItems(VerticalAlign.Center)
-                  .padding(10)
-                  .width('100%')
-                  .backgroundColor(this.palette.card)
-                  .borderRadius(Radius.M)
-                  .border({
-                    width: this.isFirstNode(nodeName) || this.isLastNode(nodeName) ? 1.5 : 1,
-                    color: this.isFirstNode(nodeName)
-                      ? this.palette.ok
-                      : (this.isLastNode(nodeName) ? this.palette.warn : this.palette.divider)
-                  })
-
-                  if (this.chainNames.indexOf(nodeName) < this.chainNames.length - 1) {
-                    Row() {
-                      SymbolGlyph($r('sys.symbol.arrow_down'))
-                        .fontSize(14)
-                        .fontColor([this.palette.primary])
-                    }
-                    .width('100%')
-                    .height(20)
-                    .justifyContent(FlexAlign.Center)
-                  }
-                }
-                .width('100%')
-              }
-            }, (nodeName: string): string => `${nodeName}_${this.chainNames.indexOf(nodeName)}_${this.chainNames.length}_${this.nodeDelayOf(nodeName)}`)
-              .onMove((from: number, to: number): void => {
-                this.store.moveProxyChainNode(from, to);
-                this.refreshDraft();
-                this.showPreview = false;
-              })
-          }
-          .nestedScroll({
-            scrollForward: NestedScrollMode.PARENT_FIRST,
-            scrollBackward: NestedScrollMode.SELF_FIRST
+        Button(this.tr('方案', 'Plans'), { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
+          .height(34).padding({ left: 11, right: 11 }).borderRadius(17)
+          .responseRegion({ x: 0, y: -5, width: '100%', height: 44 })
+          .fontSize(TypeScale.CAPTION).fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.primaryText).backgroundColor(this.palette.primarySoft)
+          .enabled(this.currentProfile() !== null && !this.isConnecting())
+          .clickEffect(LexiMotion.press(this.reduceMotion))
+          .onClick((): void => {
+            this.showMoreMenu = false;
+            this.showGroupPicker = false;
+            this.activeSheet = 'plans';
+            this.sheetOpen = true;
           })
-          .height(Math.min(220, this.chainNames.length * 76))
-          .width('100%')
-        } else {
-          Column({ space: 8 }) {
-            Text('请按转发顺序从下方选择至少 2 个节点。')
-              .fontSize(TypeScale.CAPTION)
-              .fontColor(this.palette.onSurfaceVariant)
-              .textAlign(TextAlign.Center)
-          }
-          .width('100%')
-          .padding(12)
-          .backgroundColor(this.palette.card)
-          .borderRadius(Radius.L)
+
+        Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          SymbolGlyph($r('sys.symbol.dot_grid_2x2')).fontSize(14)
+            .fontColor([this.showMoreMenu ? this.palette.primaryText : this.palette.onSurfaceVariant])
         }
+        .width(34).height(34).padding(0)
+        .responseRegion({ x: -5, y: -5, width: 44, height: 44 })
+        .backgroundColor(this.showMoreMenu ? this.palette.primarySoft : this.palette.block)
+        .accessibilitySelected(this.showMoreMenu)
+        .accessibilityText(this.tr('更多选项', 'More options'))
+        .clickEffect(LexiMotion.press(this.reduceMotion, 'icon'))
+        .bindPopup(this.showMoreMenu, this.popoverOptions(
+          (): void => { this.moreMenuContent(); },
+          Placement.BottomRight,
+          196,
+          (): void => { this.showMoreMenu = false; }
+        ))
+        .onClick((): void => {
+          this.showGroupPicker = false;
+          this.showMoreMenu = !this.showMoreMenu;
+        })
 
-        // Action row: Connect / Disconnect / Apply + Preview + Copy + Import SOCKS5/URI
-        Row({ space: 6 }) {
-          Button(this.isConnecting()
-            ? '连接中...'
-            : (this.isDraftApplied() ? '断开连接' : (this.isConnected() ? '应用修改' : '连接')))
-            .id('chain-connect')
-            .fontSize(TypeScale.CAPTION)
-            .height(38)
-            .layoutWeight(1.4)
-            .fontColor(this.palette.onPrimary)
-            .backgroundColor(this.isDraftApplied() ? this.palette.error : this.palette.primary)
-            .enabled(!this.isConnecting() && (this.isDraftApplied() || this.validationError().length === 0))
-            .onClick((): void => {
-              this.handleConnectOrDisconnect();
-            })
-
-          Button(this.showImportInChain ? '收起导入' : '+ 导入节点')
-            .fontSize(TypeScale.CAPTION)
-            .height(38)
-            .backgroundColor(this.showImportInChain ? this.palette.primarySoft : this.palette.block)
-            .fontColor(this.showImportInChain ? this.palette.primaryText : this.palette.onSurface)
-            .onClick((): void => {
-              this.showImportInChain = !this.showImportInChain;
-              if (this.showImportInChain) {
-                this.showPreview = false;
-              }
-            })
-
-          Button('预览')
-            .fontSize(TypeScale.CAPTION)
-            .height(38)
-            .backgroundColor(this.palette.block)
-            .fontColor(this.palette.onSurface)
-            .onClick((): void => {
-              this.updatePreview();
-            })
-
-          Button('复制')
-            .fontSize(TypeScale.CAPTION)
-            .height(38)
-            .backgroundColor(this.palette.block)
-            .fontColor(this.palette.onSurface)
-            .onClick((): void => {
-              this.copyPreview();
-            })
+        Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          SymbolGlyph($r('sys.symbol.xmark')).fontSize(13)
+            .fontColor([this.palette.onSurfaceVariant])
         }
-        .width('100%')
+        .width(34).height(34).padding(0)
+        .responseRegion({ x: -5, y: -5, width: 44, height: 44 })
+        .backgroundColor(this.palette.block)
+        .accessibilityText(this.tr('收起链式编排', 'Close chain composer'))
+        .clickEffect(LexiMotion.press(this.reduceMotion, 'icon'))
+        .onClick((): void => {
+          this.showMoreMenu = false;
+          this.showGroupPicker = false;
+          this.onCloseComposer();
+        })
+      }
+      .width('100%').padding({ left: 14, right: 14 }).alignItems(VerticalAlign.Center)
 
-        if (this.chainMessage.length > 0) {
-          Text(this.chainMessage)
-            .fontSize(TypeScale.CAPTION)
-            .fontColor(this.chainMessageIsWarning ? this.palette.error : this.palette.primaryText)
-            .width('100%')
-        } else if (this.validationError().length > 0) {
-          Text(this.validationError())
-            .fontSize(TypeScale.CAPTION)
-            .fontColor(this.palette.onSurfaceVariant)
-            .width('100%')
-        }
+      // Signature visual route strip
+      if (this.chainNames.length === 0) {
+        Column() {
+          this.routeStrip()
+        }.width('100%').padding({ left: 14, right: 14 })
+      } else {
+        this.routeStrip()
+      }
 
-        if (this.showImportInChain) {
-          Column() {
-            NodeImportPanel({
-              palette: this.palette,
-              singleButtonMode: false,
-              onImportEntries: (entries: ClashProxyEntry[], insertPosition: 'prepend' | 'append'): void => {
-                this.handleImportInChain(entries, insertPosition);
-              }
-            })
-          }
-          .padding(14)
-          .backgroundColor(this.palette.card)
-          .borderRadius(Radius.L)
-          .width('100%')
-        } else if (this.showPreview) {
-          Column() {
-            Text(this.previewYaml)
-              .fontSize(TypeScale.CAPTION)
-              .fontFamily('monospace')
-              .fontColor(this.palette.onSurface)
-              .copyOption(CopyOptions.LocalDevice)
-              .width('100%')
-          }
-          .width('100%')
-          .backgroundColor(this.palette.card)
-          .padding(12)
-          .borderRadius(Radius.L)
-        } else {
-          // Clearly labeled section showing nodes from the currently selected imported profile
-          Row({ space: 6 }) {
-            Text(`当前配置节点 (${this.candidates().length})`)
-              .fontSize(TypeScale.CAPTION)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.onSurface)
-              .layoutWeight(1)
+      // Optional selected-hop reorder bar
+      if (this.selectedHopIndex >= 0 && this.selectedHopIndex < this.chainNames.length && this.chainNames.length >= 2) {
+        Column() {
+          this.selectedHopBar()
+        }.width('100%').padding({ left: 14, right: 14 })
+      }
 
-            if (this.currentMode() === 'rule' && this.allImportedNodes().length > 0) {
-              Text(`策略组 (${this.ruleGroupCandidates().length})`)
-                .fontSize(TypeScale.CAPTION)
-                .fontWeight(!this.isShowingAllImportedNodes() ? FontWeight.Bold : FontWeight.Normal)
-                .fontColor(!this.isShowingAllImportedNodes() ? this.palette.onPrimary : this.palette.onSurfaceVariant)
-                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                .backgroundColor(!this.isShowingAllImportedNodes() ? this.palette.primary : this.palette.block)
-                .borderRadius(Radius.S)
-                .onClick((): void => {
-                  this.nodeScopeMode = 'group';
-                })
+      // Compact mode + connect footer
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, justifyContent: FlexAlign.SpaceBetween,
+        space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
+        Row({ space: 8 }) {
+          this.modeSwitch()
 
-              Text(`全部导入 (${this.allImportedNodes().length})`)
-                .fontSize(TypeScale.CAPTION)
-                .fontWeight(this.isShowingAllImportedNodes() ? FontWeight.Bold : FontWeight.Normal)
-                .fontColor(this.isShowingAllImportedNodes() ? this.palette.onPrimary : this.palette.onSurfaceVariant)
-                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                .backgroundColor(this.isShowingAllImportedNodes() ? this.palette.primary : this.palette.block)
-                .borderRadius(Radius.S)
-                .onClick((): void => {
-                  this.nodeScopeMode = 'all';
-                })
+          if (this.visualMode === 'rule' && this.groups().length > 1 && this.targetGroupName().length > 0) {
+            Row({ space: 4 }) {
+              Text(this.targetGroupName())
+                .fontSize(TypeScale.CAPTION).fontWeight(FontWeight.Medium)
+                .fontColor(this.showGroupPicker ? this.palette.primaryText : this.palette.onSurfaceVariant)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: 112 })
+              SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(10)
+                .fontColor([this.showGroupPicker ? this.palette.primaryText : this.palette.tertiaryInk])
             }
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
-
-          if (this.currentMode() === 'rule' && this.isShowingAllImportedNodes() && this.ruleGroupCandidates().length === 0) {
-            Text('当前策略组仅包含子分组，以下已显示当前配置全部导入节点；点击添加将自动切至全局模式。')
-              .fontSize(TypeScale.CAPTION)
-              .fontColor(this.palette.onSurfaceVariant)
-              .width('100%')
-          }
-
-          TextInput({ text: this.candidateSearch, placeholder: '搜索当前配置节点 (名称 / 协议 / 地址)' })
-            .height(38)
-            .fontSize(TypeScale.CAPTION)
-            .fontColor(this.palette.onSurface)
-            .placeholderColor(this.palette.onSurfaceVariant)
-            .backgroundColor(this.palette.card)
-            .onChange((keyword: string): void => {
-              this.candidateSearch = keyword;
+            .height(34).padding({ left: 10, right: 9 }).borderRadius(17)
+            .responseRegion({ x: 0, y: -5, width: '100%', height: 44 })
+            .backgroundColor(this.showGroupPicker ? this.palette.primarySoft : this.palette.block)
+            .enabled(!this.store.routeBusy)
+            .accessibilitySelected(this.showGroupPicker)
+            .transition(LexiMotion.panel(this.reduceMotion))
+            .clickEffect(LexiMotion.press(this.reduceMotion))
+            .bindPopup(this.showGroupPicker, this.popoverOptions(
+              (): void => { this.groupPickerContent(); },
+              Placement.BottomLeft,
+              204,
+              (): void => { this.showGroupPicker = false; }
+            ))
+            .onClick((): void => {
+              this.showMoreMenu = false;
+              this.showGroupPicker = !this.showGroupPicker;
             })
+          }
+        }.alignItems(VerticalAlign.Center)
 
-          if (this.candidates().length === 0) {
-            Column({ space: 6 }) {
-              Text(this.allImportedNodes().length === 0
-                ? '当前配置中暂无导入节点，可点击上方“+ 导入节点”快速添加'
-                : '当前筛选条件下没有匹配的节点')
-                .fontSize(TypeScale.CAPTION)
-                .fontColor(this.palette.onSurfaceVariant)
-                .textAlign(TextAlign.Center)
-            }
-            .width('100%')
-            .padding(16)
-            .backgroundColor(this.palette.card)
-            .borderRadius(Radius.L)
+        Button(this.primaryLabel(), { type: ButtonType.Normal })
+          .id('chain-connect')
+          .height(36).constraintSize({ minWidth: 74 })
+          .responseRegion({ x: 0, y: -4, width: '100%', height: 44 })
+          .padding({ left: 16, right: 16 }).borderRadius(18)
+          .fontSize(TypeScale.SUB).fontWeight(FontWeight.Bold)
+          .fontColor(!this.canSubmitPrimary()
+            ? this.palette.tertiaryInk
+            : (this.isDraftApplied() ? this.palette.onErrorContainer : this.palette.onPrimary))
+          .backgroundColor(!this.canSubmitPrimary()
+            ? this.palette.block
+            : (this.isDraftApplied() ? this.palette.errorContainer : this.palette.primary))
+          .border({
+            width: !this.canSubmitPrimary() ? 0.5 : 0,
+            color: !this.canSubmitPrimary() ? this.palette.cardBorder : Color.Transparent
+          })
+          .enabled(this.canSubmitPrimary())
+          .animation(LexiMotion.selection(this.reduceMotion))
+          .clickEffect(LexiMotion.press(this.reduceMotion || !this.canSubmitPrimary()))
+          .onClick((): void => { this.handleConnectOrDisconnect(); })
+      }
+      .width('100%').padding({ left: 14, right: 14 })
+
+      // Inline feedback or warning (progressive disclosure)
+      if (this.activeFeedback().length > 0) {
+        Text(this.activeFeedback())
+          .fontSize(TypeScale.CAPTION)
+          .fontColor(this.activeFeedbackIsError() ? this.palette.error : this.palette.onSurfaceVariant)
+          .width('100%').padding({ left: 14, right: 14 })
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+    }
+    .width('100%')
+    .padding({ top: 12, bottom: 12 })
+    .backgroundColor(this.palette.card)
+    .border({ width: 0.5, color: this.palette.cardBorder })
+    .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
+    .clip(true)
+    .bindSheet($$this.sheetOpen, this.sheetContent, PresentationStyle.windowSheet(
+      this.getUIContext(), this.palette, this.windowWidthVp, 'large', {
+        onWillDismiss: (action: DismissSheetAction): void => {
+          if (this.activeSheet === 'plans' && this.plansBack) {
+            this.plansBack();
           } else {
-            Column({ space: 6 }) {
-              ForEach(this.candidates(), (node: ProxyNodeItem) => {
-                Row({ space: 8 }) {
-                  Column({ space: 4 }) {
-                    Text(node.name)
-                      .fontSize(TypeScale.SUB)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.palette.onSurface)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      .width('100%')
-
-                    Row({ space: 6 }) {
-                      Text(node.protocol)
-                        .fontSize(TypeScale.MICRO)
-                        .fontColor(this.palette.onSurfaceVariant)
-                        .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                        .backgroundColor(this.palette.block)
-                        .borderRadius(Radius.XS)
-                      if (this.nodeEndpointLabel(node).length > 0) {
-                        Text(this.nodeEndpointLabel(node))
-                          .fontSize(TypeScale.MICRO)
-                          .fontColor(this.palette.onSurfaceVariant)
-                          .maxLines(1)
-                          .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      }
-                      if (node.delayMs !== 0) {
-                        Text(this.delayChipText(node.delayMs))
-                          .fontSize(TypeScale.MICRO)
-                          .fontWeight(FontWeight.Medium)
-                          .fontColor(ThemeManager.delayColor(node.delayMs, this.palette))
-                          .fontFeature('"tnum" on')
-                      }
-                    }
-                    .alignItems(VerticalAlign.Center)
-                  }
-                  .layoutWeight(1)
-                  .alignItems(HorizontalAlign.Start)
-
-                  Row({ space: 6 }) {
-                    if (this.isNodeActiveSelected(node.name)) {
-                      Text('当前选中')
-                        .fontSize(TypeScale.MICRO)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(this.palette.primaryText)
-                        .textAlign(TextAlign.Center)
-                        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                        .backgroundColor(this.palette.primarySoft)
-                        .borderRadius(Radius.S)
-                    }
-
-                    if (this.chainRoleBadge(node.name).length > 0) {
-                      Text(this.chainRoleBadge(node.name))
-                        .fontSize(TypeScale.MICRO)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(this.chainRoleBadge(node.name) === '入口'
-                          ? this.palette.onOkContainer
-                          : (this.chainRoleBadge(node.name) === '出口'
-                            ? this.palette.onWarnContainer
-                            : this.palette.onPrimary))
-                        .textAlign(TextAlign.Center)
-                        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                        .backgroundColor(this.chainRoleBadge(node.name) === '入口'
-                          ? this.palette.okContainer
-                          : (this.chainRoleBadge(node.name) === '出口'
-                            ? this.palette.warnContainer
-                            : this.palette.primary))
-                        .borderRadius(Radius.S)
-                    }
-
-                    Text(this.chainNames.includes(node.name) ? '已在链中' : '+ 添加')
-                      .fontSize(TypeScale.CAPTION)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.chainNames.includes(node.name) ? this.palette.onSurfaceVariant : this.palette.primaryText)
-                  }
-                  .alignItems(VerticalAlign.Center)
-                }
-                .alignItems(VerticalAlign.Center)
-                .padding(12)
-                .width('100%')
-                .backgroundColor(this.palette.card)
-                .borderRadius(Radius.L)
-                .border({
-                  width: this.isNodeActiveSelected(node.name) ? 1.2 : 1,
-                  color: this.isNodeActiveSelected(node.name) ? this.palette.primary : this.palette.divider
-                })
-                .onClick((): void => {
-                  this.addCandidateToChain(node);
-                })
-              }, (node: ProxyNodeItem): string => `${node.id}_${this.chainNames.includes(node.name)}_${this.chainRoleBadge(node.name)}_${this.isNodeActiveSelected(node.name)}_${node.delayMs}`)
-            }
-            .width('100%')
+            action.dismiss();
           }
+        },
+        onDisappear: (): void => {
+          if (this.activeSheet === 'plans') {
+            this.plansBack = null;
+          } else {
+            this.closePreview();
+          }
+          this.sheetOpen = false;
         }
       }
-      .constraintSize({ maxWidth: ResponsiveLayout.contentMaxWidth(this.windowWidthVp) })
-      .padding({
-        left: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-        right: ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-        bottom: ResponsiveLayout.bottomContentPadding(this.windowWidthVp, this.bottomInset)
-      })
-      .width('100%')
-    }
-    .scrollBar(BarState.Off)
-    .width('100%')
-    .height('100%')
-    .align(Alignment.Top)
+    ))
   }
 }

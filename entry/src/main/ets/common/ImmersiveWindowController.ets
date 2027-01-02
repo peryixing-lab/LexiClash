@@ -13,6 +13,7 @@ export class ImmersiveWindowController {
   private static decorHeight: number = PAGE_DECOR_HEIGHT;
   private static showingWorkspace: boolean = false;
   private static lastResolvedDark: boolean = true;
+  private static appliedColorMode: ThemeModeKind | null = null;
   private static lastThemeKey: string = '';
   private static themeGeneration: number = 0;
   private static barUpdateInFlight: boolean = false;
@@ -24,9 +25,12 @@ export class ImmersiveWindowController {
 
   private static avoidListener: (options: window.AvoidAreaOptions) => void =
     (options: window.AvoidAreaOptions): void => {
-      if (options.type !== window.AvoidAreaType.TYPE_KEYBOARD) {
-        ImmersiveWindowController.updateInsets();
+      if (options.type === window.AvoidAreaType.TYPE_KEYBOARD) {
+        // ArkUI already resizes the content. Only move the overlapping tab bar out of the way.
+        AppStorage.setOrCreate<boolean>('lexiKeyboardVisible', options.area.bottomRect.height > 0);
+        return;
       }
+      ImmersiveWindowController.updateInsets();
     };
   private static sizeListener: (size: window.Size) => void = (_size: window.Size): void => {
     ImmersiveWindowController.updateInsets();
@@ -50,7 +54,11 @@ export class ImmersiveWindowController {
     } catch (_error) {
       hilog.info(0x3200, 'LexiImmersive', 'Could not read initial system bar properties.');
     }
+    AppStorage.setOrCreate<boolean>('lexiKeyboardVisible', false);
+    AppStorage.setOrCreate<number>('lexiFontScale', context.config.fontSizeScale ?? 1);
     AppStorage.setOrCreate<number>('lexiTitleButtonWidth', 0);
+    AppStorage.setOrCreate<number>('lexiLeftInset', 0);
+    AppStorage.setOrCreate<number>('lexiRightInset', 0);
     AppStorage.setOrCreate<boolean>('lexiDecorIntegrated', false);
     AppStorage.setOrCreate<boolean>('lexiFloatingWindow', false);
     ImmersiveWindowController.updateInsets();
@@ -113,6 +121,9 @@ export class ImmersiveWindowController {
   }
 
   static onConfigurationUpdate(config: Configuration): void {
+    if (config.fontSizeScale !== undefined) {
+      AppStorage.setOrCreate<number>('lexiFontScale', config.fontSizeScale);
+    }
     if (config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK ||
       config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT) {
       const isDark: boolean = config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
@@ -240,9 +251,19 @@ export class ImmersiveWindowController {
         cutout.bottomRect.height > 0 ? windowHeight - cutout.bottomRect.top : 0,
         indicator.bottomRect.height > 0 ? windowHeight - indicator.bottomRect.top : 0
       );
+      const left: number = Math.max(
+        system.leftRect.width > 0 ? system.leftRect.left + system.leftRect.width : 0,
+        cutout.leftRect.width > 0 ? cutout.leftRect.left + cutout.leftRect.width : 0
+      );
+      const right: number = Math.max(
+        system.rightRect.width > 0 ? windowWidth - system.rightRect.left : 0,
+        cutout.rightRect.width > 0 ? windowWidth - cutout.rightRect.left : 0
+      );
       const uiContext = mainWindow.getUIContext();
       AppStorage.setOrCreate<number>('lexiTopInset', uiContext.px2vp(Math.max(0, top)));
       AppStorage.setOrCreate<number>('lexiBottomInset', uiContext.px2vp(Math.max(0, bottom)));
+      AppStorage.setOrCreate<number>('lexiLeftInset', uiContext.px2vp(Math.max(0, left)));
+      AppStorage.setOrCreate<number>('lexiRightInset', uiContext.px2vp(Math.max(0, right)));
       if (windowWidth > 0) {
         AppStorage.setOrCreate<number>('lexiWindowWidthVp', uiContext.px2vp(windowWidth));
       }
@@ -297,6 +318,24 @@ export class ImmersiveWindowController {
     });
   }
 
+  // A new accent or system appearance still updates the bars, without rebuilding the whole window.
+  static applyColorMode(context: common.UIAbilityContext, mode: ThemeModeKind): boolean {
+    if (ImmersiveWindowController.appliedColorMode === mode) { return true; }
+    const requested: ConfigurationConstant.ColorMode = mode === 'dark'
+      ? ConfigurationConstant.ColorMode.COLOR_MODE_DARK
+      : (mode === 'light'
+        ? ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT
+        : ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
+    try {
+      context.getApplicationContext().setColorMode(requested);
+      ImmersiveWindowController.appliedColorMode = mode;
+      return true;
+    } catch (_error) {
+      hilog.warn(0x3200, 'LexiImmersive', 'Could not apply color mode. Retrying on the next theme update.');
+      return false;
+    }
+  }
+
   static applyTheme(mode: ThemeModeKind, isDark: boolean, pageColor: string): void {
     const mainWindow: window.Window | null = ImmersiveWindowController.mainWindow;
     const context: common.UIAbilityContext | null = ImmersiveWindowController.abilityContext;
@@ -311,9 +350,10 @@ export class ImmersiveWindowController {
     ImmersiveWindowController.themeGeneration += 1;
     const gen: number = ImmersiveWindowController.themeGeneration;
     try {
-      context.getApplicationContext().setColorMode(mode === 'auto'
-        ? ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET
-        : (isDark ? ConfigurationConstant.ColorMode.COLOR_MODE_DARK : ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT));
+      if (!ImmersiveWindowController.applyColorMode(context, mode)) {
+        ImmersiveWindowController.lastThemeKey = '';
+        return;
+      }
       if (ImmersiveWindowController.themeGeneration !== gen) {
         return;
       }
@@ -372,10 +412,14 @@ export class ImmersiveWindowController {
     } catch (_error) {
       // ignore
     }
+    ImmersiveWindowController.appliedColorMode = null;
+    AppStorage.setOrCreate<boolean>('lexiKeyboardVisible', false);
     AppStorage.setOrCreate<boolean>('lexiWindowReady', false);
     AppStorage.setOrCreate<boolean>('lexiDecorIntegrated', false);
     AppStorage.setOrCreate<boolean>('lexiFloatingWindow', false);
     AppStorage.setOrCreate<number>('lexiTitleButtonWidth', 0);
+    AppStorage.setOrCreate<number>('lexiLeftInset', 0);
+    AppStorage.setOrCreate<number>('lexiRightInset', 0);
     ImmersiveWindowController.mainWindow = null;
     ImmersiveWindowController.abilityContext = null;
     ImmersiveWindowController.originalBars = null;

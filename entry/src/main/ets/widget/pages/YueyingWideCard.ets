@@ -23,7 +23,7 @@ struct YueyingWideCard {
   }
 
   private onAccent(): ResourceColor {
-    return this.onAccentHex.length === 7 ? this.onAccentHex : '#FFFFFF';
+    return this.onAccentHex.length === 7 ? this.onAccentHex : $r('app.color.widget_on_primary');
   }
 
   private isEnglish(): boolean {

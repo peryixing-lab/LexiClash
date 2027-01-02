@@ -73,18 +73,57 @@ export class BackupSyncService {
     return out;
   }
 
+  // SDK 26.0.1 checks the "[since 12]" suffix as part of the SysCap name.
+  // Guard the real capability IDs and exempt only those SDK calls from the incorrect diagnostic.
   private static async deriveAes256Key(passphrase: string, salt: Uint8Array, iterations: number): Promise<cryptoFramework.SymKey> {
-    const kdf: cryptoFramework.Kdf = cryptoFramework.createKdf('PBKDF2|SHA256');
-    const spec: cryptoFramework.PBKDF2Spec = {
-      algName: 'PBKDF2',
-      password: passphrase,
-      salt: salt,
-      iterations: iterations,
-      keySize: 32
-    };
-    const derived: cryptoFramework.DataBlob = await kdf.generateSecret(spec);
-    const gen: cryptoFramework.SymKeyGenerator = cryptoFramework.createSymKeyGenerator('AES256');
-    return await gen.convertKey(derived);
+    if (!canIUse('SystemCapability.Security.CryptoFramework.Kdf') ||
+      !canIUse('SystemCapability.Security.CryptoFramework.Key.SymKey')) {
+      throw new Error('当前设备不支持备份密钥派生');
+    }
+    try {
+      // @SuppressWarnings syscap
+      const kdf: cryptoFramework.Kdf = cryptoFramework.createKdf('PBKDF2|SHA256');
+      const spec: cryptoFramework.PBKDF2Spec = {
+        algName: 'PBKDF2', password: passphrase, salt: salt, iterations: iterations, keySize: 32
+      };
+      // @SuppressWarnings syscap
+      const derived: cryptoFramework.DataBlob = await kdf.generateSecret(spec);
+      // @SuppressWarnings syscap
+      const gen: cryptoFramework.SymKeyGenerator = cryptoFramework.createSymKeyGenerator('AES256');
+      // @SuppressWarnings syscap
+      return await gen.convertKey(derived);
+    } catch (error) {
+      throw new Error('生成备份密钥失败：' + (error instanceof Error ? error.message : String(error)));
+    }
+  }
+
+  private static async processGcm(key: cryptoFramework.SymKey, iv: Uint8Array, input: Uint8Array,
+    tag?: Uint8Array): Promise<Uint8Array> {
+    if (!canIUse('SystemCapability.Security.CryptoFramework.Cipher')) {
+      throw new Error('当前设备不支持备份加解密');
+    }
+    try {
+      // @SuppressWarnings syscap
+      const cipher: cryptoFramework.Cipher = cryptoFramework.createCipher('AES256|GCM|PKCS7');
+      const spec: cryptoFramework.GcmParamsSpec = {
+        algName: 'GcmParamsSpec',
+        iv: { data: iv },
+        aad: { data: BackupSyncService.utf8Encode(BackupSyncService.AAD_TEXT) },
+        authTag: { data: tag ?? new Uint8Array(16) }
+      };
+      // @SuppressWarnings syscap
+      const mode: cryptoFramework.CryptoMode = tag === undefined
+        ? cryptoFramework.CryptoMode.ENCRYPT_MODE : cryptoFramework.CryptoMode.DECRYPT_MODE;
+      // @SuppressWarnings syscap
+      await cipher.init(mode, key, spec);
+      // @SuppressWarnings syscap
+      const updated: cryptoFramework.DataBlob = await cipher.update({ data: input });
+      // @SuppressWarnings syscap
+      const finalBlock: cryptoFramework.DataBlob = await cipher.doFinal(null);
+      return BackupSyncService.concatBytes(updated?.data, finalBlock?.data);
+    } catch (error) {
+      throw new Error(tag === undefined ? '备份加密失败' : '备份解密失败');
+    }
   }
 
   static buildBackupFileName(encrypted: boolean, timestampMs: number = Date.now()): string {
@@ -110,26 +149,27 @@ export class BackupSyncService {
       return JSON.stringify(plainEnvelope, null, 2);
     }
 
-    const rand: cryptoFramework.Random = cryptoFramework.createRandom();
-    const saltBlob: cryptoFramework.DataBlob = rand.generateRandomSync(16);
-    const ivBlob: cryptoFramework.DataBlob = rand.generateRandomSync(12);
+    if (!canIUse('SystemCapability.Security.CryptoFramework.Rand')) {
+      throw new Error('当前设备不支持安全随机数生成');
+    }
+    let saltBlob: cryptoFramework.DataBlob;
+    let ivBlob: cryptoFramework.DataBlob;
+    try {
+      // @SuppressWarnings syscap
+      const rand: cryptoFramework.Random = cryptoFramework.createRandom();
+      // @SuppressWarnings syscap
+      saltBlob = rand.generateRandomSync(16);
+      // @SuppressWarnings syscap
+      ivBlob = rand.generateRandomSync(12);
+    } catch (error) {
+      throw new Error('生成备份随机数失败：' + (error instanceof Error ? error.message : String(error)));
+    }
     const symKey: cryptoFramework.SymKey = await BackupSyncService.deriveAes256Key(
-      cleanPass,
-      saltBlob.data,
-      BackupSyncService.KDF_ITERATIONS
+      cleanPass, saltBlob.data, BackupSyncService.KDF_ITERATIONS
     );
-    const cipher: cryptoFramework.Cipher = cryptoFramework.createCipher('AES256|GCM|PKCS7');
-    const gcmSpec: cryptoFramework.GcmParamsSpec = {
-      algName: 'GcmParamsSpec',
-      iv: { data: ivBlob.data },
-      aad: { data: BackupSyncService.utf8Encode(BackupSyncService.AAD_TEXT) },
-      authTag: { data: new Uint8Array(16) }
-    };
-    await cipher.init(cryptoFramework.CryptoMode.ENCRYPT_MODE, symKey, gcmSpec);
-    const plainBytes: Uint8Array = BackupSyncService.utf8Encode(stateJson);
-    const encUpd: cryptoFramework.DataBlob = await cipher.update({ data: plainBytes });
-    const encFin: cryptoFramework.DataBlob = await cipher.doFinal(null);
-    const combined: Uint8Array = BackupSyncService.concatBytes(encUpd?.data, encFin?.data);
+    const combined: Uint8Array = await BackupSyncService.processGcm(
+      symKey, ivBlob.data, BackupSyncService.utf8Encode(stateJson)
+    );
     if (combined.length < 16) {
       throw new Error('加密输出无效');
     }
@@ -239,18 +279,16 @@ export class BackupSyncService {
       const tagBytes: Uint8Array = BackupSyncService.fromBase64(tagB64);
       const cipherBytes: Uint8Array = BackupSyncService.fromBase64(ciphertextB64);
 
+      if (!canIUse('SystemCapability.Security.CryptoFramework.Kdf') ||
+        !canIUse('SystemCapability.Security.CryptoFramework.Key.SymKey') ||
+        !canIUse('SystemCapability.Security.CryptoFramework.Cipher')) {
+        return {
+          ok: false, stateJson: '', appVersion: appVer, exportedAt: exportedAt, encrypted: true,
+          needsPassphrase: false, errorMessage: '当前设备不支持备份解密'
+        };
+      }
       const symKey: cryptoFramework.SymKey = await BackupSyncService.deriveAes256Key(cleanPass, saltBytes, iterations);
-      const cipher: cryptoFramework.Cipher = cryptoFramework.createCipher('AES256|GCM|PKCS7');
-      const gcmSpec: cryptoFramework.GcmParamsSpec = {
-        algName: 'GcmParamsSpec',
-        iv: { data: ivBytes },
-        aad: { data: BackupSyncService.utf8Encode(BackupSyncService.AAD_TEXT) },
-        authTag: { data: tagBytes }
-      };
-      await cipher.init(cryptoFramework.CryptoMode.DECRYPT_MODE, symKey, gcmSpec);
-      const decUpd: cryptoFramework.DataBlob = await cipher.update({ data: cipherBytes });
-      const decFin: cryptoFramework.DataBlob = await cipher.doFinal(null);
-      const plainBytes: Uint8Array = BackupSyncService.concatBytes(decUpd?.data, decFin?.data);
+      const plainBytes: Uint8Array = await BackupSyncService.processGcm(symKey, ivBytes, cipherBytes, tagBytes);
       const plainText: string = BackupSyncService.utf8Decode(plainBytes);
       return {
         ok: true,
@@ -361,16 +399,19 @@ export class BackupSyncService {
       undefined,
       reqConfig
     );
-    const session: rcp.Session = rcp.createSession();
+    let session: rcp.Session | null = null;
     try {
+      session = rcp.createSession();
       const resp: rcp.Response = await session.fetch(req);
       const text: string = resp.toString() ?? '';
       return {
         statusCode: resp.statusCode,
         body: text
       };
+    } catch (error) {
+      throw new Error('WebDAV ' + method + ' 请求失败：' + (error instanceof Error ? error.message : String(error)));
     } finally {
-      session.close();
+      session?.close();
     }
   }
 

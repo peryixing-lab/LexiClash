@@ -1,3 +1,5 @@
+import { LexiMotion } from '../common/LexiMotion';
+import { DetailSegment, SheetAction } from './DetailChrome';
 import { FlClashColorPalette, ThemeManager } from '../common/ThemeManager';
 import { Radius, TypeScale } from '../common/DesignTokens';
 import {
@@ -10,6 +12,7 @@ import { AppStateStore } from '../store/AppStateStore';
 
 @Component
 export struct TunSettingsView {
+  @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop @Watch('syncSettings') revisionTick: number = 0;
   @State active: boolean = false;
@@ -28,6 +31,7 @@ export struct TunSettingsView {
   @State kaActive: boolean = false;
   @State kaActiveMode: LexiKeepAliveMode = 'none';
   @State kaBusy: boolean = false;
+  @State showPermissionId: boolean = false;
   @State kaFeedback: string = '';
   @State kaFeedbackOk: boolean = false;
   private store: AppStateStore = AppStateStore.getInstance();
@@ -182,148 +186,139 @@ export struct TunSettingsView {
     this.syncSettings();
     const ok: boolean = await operation;
     this.feedback = ok ? (this.active ? this.text('TUN 设置已应用', 'TUN settings applied')
-      : this.text('设置已保存，下次连接 VPN 时生效', 'Saved. Applies the next VPN connection.')) : this.store.lastOperationError;
+      : this.text('设置已保存，下次连接 VPN 时生效', 'Saved. Changes apply the next time you connect.')) : this.store.lastOperationError;
     this.syncSettings();
   }
 
   build() {
     Column({ space: 12 }) {
-      Row({ space: 12 }) {
-        Column({ space: 4 }) {
-          Text(this.text('TUN 设置', 'TUN settings'))
-            .fontSize(TypeScale.TITLE).fontWeight(FontWeight.Bold).fontColor(this.palette.onSurface)
-          Text(this.statusText()).fontSize(TypeScale.SUB).fontColor(this.active ? this.palette.ok : this.palette.onSurfaceVariant)
-          if (this.active) {
-            Text(this.activeSummary).fontSize(TypeScale.CAPTION).fontColor(this.palette.onSurfaceVariant)
-          }
-        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-      }.width('100%').padding(18).backgroundColor(this.palette.card).borderRadius(Radius.XL)
-
       Column({ space: 8 }) {
-        Text(this.text('通过鸿蒙系统 VPN 创建虚拟网卡，接管 TCP、UDP 和 DNS 流量，无需为各应用手动设置 HTTP 代理。',
-          'Creates a virtual network interface through the system VPN to handle TCP, UDP and DNS traffic. Apps do not need manual HTTP proxy settings.'))
-          .fontSize(TypeScale.SUB).fontColor(this.palette.onSurfaceVariant)
-        Text(this.text('鸿蒙系统 VPN 依赖 TUN 虚拟网卡，连接时始终启用。请在仪表盘连接或断开 VPN；分应用黑白名单决定哪些应用进入 VPN。',
-          'HarmonyOS system VPN requires a TUN interface, which is always enabled when connected. Connect or disconnect from the dashboard. App routing decides which apps enter the VPN.'))
-          .fontSize(TypeScale.CAPTION).fontColor(this.palette.onSurfaceVariant)
-      }.alignItems(HorizontalAlign.Start).width('100%').padding(18)
-      .backgroundColor(this.palette.card).borderRadius(Radius.XL)
-
-      Column({ space: 10 }) {
         Row({ space: 8 }) {
-          Text(this.text('特殊场景后台保活', 'Special Scenario Keep-Alive'))
-            .fontSize(TypeScale.HEADLINE).fontWeight(FontWeight.Bold).fontColor(this.palette.onSurface)
-            .layoutWeight(1)
-          Text(this.keepAliveBadgeLabel())
-            .fontSize(TypeScale.CAPTION)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.keepAliveAuthorizedOrActive() ? this.palette.onOkContainer : this.palette.primaryText)
-            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-            .backgroundColor(this.keepAliveAuthorizedOrActive() ? this.palette.okContainer : this.palette.primarySoft)
-            .borderRadius(Radius.S)
-        }.width('100%').alignItems(VerticalAlign.Center)
-
-        Text('ohos.permission.KEEP_BACKGROUND_RUNNING_SPECIAL_SCENARIO')
-          .fontSize(TypeScale.MICRO)
-          .fontColor(this.palette.onSurfaceVariant)
-
-        Text(this.keepAliveDetailText())
-          .fontSize(TypeScale.CAPTION)
-          .lineHeight(18)
-          .fontColor(this.palette.onSurfaceVariant)
-          .width('100%')
-
-        Row({ space: 8 }) {
-          Button(this.keepAliveButtonLabel())
-            .id('special-keepalive-activate-btn')
-            .height(40)
-            .fontSize(TypeScale.CAPTION)
-            .fontColor(this.palette.onPrimary)
-            .backgroundColor(this.palette.primary)
-            .borderRadius(Radius.M)
-            .layoutWeight(1)
-            .enabled(!this.kaBusy && !this.busy)
-            .onClick((): void => { this.handleActivateSpecialScenario(); })
-
-          Button(this.text('系统应用设置', 'App Settings'))
-            .id('special-keepalive-settings-btn')
-            .height(40)
-            .fontSize(TypeScale.CAPTION)
-            .fontColor(this.palette.onSurface)
-            .backgroundColor(this.palette.block)
-            .borderRadius(Radius.M)
-            .onClick((): void => { this.handleOpenSystemSettings(); })
+          SymbolGlyph($r('sys.symbol.shield_checkered')).fontSize(20)
+            .fontColor([this.active ? this.palette.ok : this.palette.onSurfaceVariant])
+          Text(this.statusText()).fontSize(TypeScale.HEADLINE).fontWeight(FontWeight.Bold)
+            .fontColor(this.active ? this.palette.ok : this.palette.onSurface).layoutWeight(1)
         }.width('100%')
-
-        if (this.kaFeedback.length > 0) {
-          Text(this.kaFeedback)
-            .fontSize(TypeScale.CAPTION)
-            .lineHeight(18)
-            .fontColor(this.kaFeedbackOk ? this.palette.ok : this.palette.primaryText)
-            .width('100%')
-            .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-            .backgroundColor(this.kaFeedbackOk ? this.palette.okContainer : this.palette.primarySoft)
-            .borderRadius(Radius.M)
+        if (this.active) {
+          Text(this.activeSummary).fontSize(TypeScale.SUB).fontColor(this.palette.onSurfaceVariant)
         }
-      }.alignItems(HorizontalAlign.Start).width('100%').padding(18)
+        Text(this.text('从仪表盘连接 VPN 后，TUN 会自动处理 TCP、UDP 和 DNS 流量。可在「分应用代理」选择接入的应用。',
+          'Connect from the dashboard to route TCP, UDP and DNS through TUN. Choose which apps use the VPN in App routing.'))
+          .fontSize(TypeScale.SUB).fontColor(this.palette.onSurfaceVariant)
+      }.alignItems(HorizontalAlign.Start).width('100%').padding(16)
       .backgroundColor(this.palette.card).borderRadius(Radius.XL)
 
       Column({ space: 12 }) {
         Text(this.text('TUN 协议栈', 'TUN stack'))
           .fontSize(TypeScale.HEADLINE).fontWeight(FontWeight.Bold).fontColor(this.palette.onSurface)
-        Row({ space: 8 }) {
+        Row({ space: 2 }) {
           ForEach(this.stacks, (stack: LexiTunStack) => {
-            Button(stack === 'gvisor' ? 'gVisor' : (stack === 'system' ? 'System' : 'Mixed'))
-              .height(42).fontSize(TypeScale.SUB).layoutWeight(1).enabled(!this.busy)
-              .fontColor(this.selectedStack === stack ? this.palette.onPrimary : this.palette.onSurface)
-              .backgroundColor(this.selectedStack === stack ? this.palette.primary : this.palette.block)
-              .onClick((): void => {
+            DetailSegment({
+              palette: this.palette, textLabel: stack === 'gvisor' ? 'gVisor' : (stack === 'system' ? 'System' : 'Mixed'),
+              selected: this.selectedStack === stack, onSelect: (): void => {
                 this.feedback = this.store.setTunSettings(stack, this.store.tunMtu);
                 this.syncSettings();
-              })
+              }
+            }).layoutWeight(1).enabled(!this.busy)
           }, (stack: LexiTunStack): string => stack)
-        }.width('100%')
+        }.width('100%').padding(4).backgroundColor(this.palette.block).borderRadius(Radius.M)
         Text(this.text('默认使用 System。修改协议栈后，需要重新创建 TUN 连接。',
           'System is the default. Changing the stack requires recreating the TUN connection.'))
           .fontSize(TypeScale.CAPTION).fontColor(this.palette.onSurfaceVariant)
         Row({ space: 12 }) {
           Text('MTU').fontSize(TypeScale.BODY).fontColor(this.palette.onSurface).layoutWeight(1)
           TextInput({ text: this.mtuInput, placeholder: '1400' })
-            .id('tun-mtu-input').width(116).height(42).type(InputType.Number).maxLength(4)
+            .id('tun-mtu-input').width(116).height(46).borderRadius(Radius.M)
+            .accessibilityText('MTU').type(InputType.Number).maxLength(4)
             .fontColor(this.palette.onSurface).backgroundColor(this.palette.block).enabled(!this.busy)
             .onChange((input: string): void => { this.changeMtu(input); })
         }.width('100%')
         Text(this.text('范围 1280–9000，默认 1400。系统虚拟网卡与内核使用相同 MTU。',
-          'Range: 1280–9000; default: 1400. The system interface and native stack use the same MTU.'))
+          'The range is 1280–9000 with a default of 1400. The system interface and stack use the same MTU.'))
           .fontSize(TypeScale.CAPTION).fontColor(this.palette.onSurfaceVariant)
         if (this.mtuError.length > 0) {
           Text(this.mtuError).fontSize(TypeScale.CAPTION).fontColor(this.palette.error)
         }
         Button(this.text('恢复默认设置', 'Restore defaults'))
-          .height(40).fontSize(TypeScale.SUB).fontColor(this.palette.primaryText).backgroundColor(this.palette.primarySoft)
+          .height(44).width('100%').borderRadius(Radius.M)
+          .fontSize(TypeScale.SUB).fontColor(this.palette.primaryText).backgroundColor(this.palette.primarySoft)
           .enabled(!this.busy)
+          .clickEffect(LexiMotion.press(this.reduceMotion))
           .onClick((): void => {
             this.feedback = this.store.setTunSettings('system', 1400);
             this.mtuInput = '1400'; this.mtuError = '';
             this.syncSettings();
           })
-      }.alignItems(HorizontalAlign.Start).width('100%').padding(18)
+      }.alignItems(HorizontalAlign.Start).width('100%').padding(16)
       .backgroundColor(this.palette.card).borderRadius(Radius.XL)
 
       Text(this.active ? (this.pendingChanges
         ? this.text('存在待应用的设置。应用时会短暂断开并重连，保留当前节点和代理链。',
           'Changes are pending. Applying briefly reconnects the VPN and preserves the selected proxies and chain.')
         : this.text('当前 TUN 正在使用这些设置', 'The active TUN uses these settings.'))
-        : this.text('设置自动保存，下次连接 VPN 时生效', 'Settings are saved automatically for the next TUN connection.'))
+        : this.text('设置自动保存，下次连接 VPN 时生效', 'Changes are saved automatically and apply the next time you connect.'))
         .fontSize(TypeScale.CAPTION).fontColor(this.palette.onSurfaceVariant).width('100%')
-      Button(this.active ? this.text('应用并重连 TUN', 'Apply and reconnect TUN') : this.text('保存设置', 'Save settings'))
-        .id('tun-apply-button').height(46).width('100%')
+      Button(this.active ? this.text('应用并重连 TUN', 'Apply and reconnect TUN') : this.text('立即保存', 'Save now'))
+        .id('tun-apply-button').height(46).width('100%').borderRadius(Radius.L)
         .fontColor(this.palette.onPrimary).backgroundColor(this.palette.primary)
         .enabled(!this.busy && this.mtuError.length === 0 && (!this.active || this.pendingChanges))
+        .clickEffect(LexiMotion.press(this.reduceMotion))
         .onClick((): void => { this.applySettings(); })
       if (this.feedback.length > 0) {
         Text(this.feedback).fontSize(TypeScale.SUB).fontColor(this.palette.onSurface).width('100%')
       }
+
+      Column({ space: 10 }) {
+        Text(this.text('特殊场景后台保活', 'Special scenario keep-alive'))
+          .fontSize(TypeScale.HEADLINE).fontWeight(FontWeight.Bold).fontColor(this.palette.onSurface)
+        Text(this.keepAliveBadgeLabel())
+          .fontSize(TypeScale.SUB).fontWeight(FontWeight.Medium)
+          .fontColor(this.keepAliveAuthorizedOrActive() ? this.palette.onOkContainer : this.palette.primaryText)
+          .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+          .backgroundColor(this.keepAliveAuthorizedOrActive() ? this.palette.okContainer : this.palette.primarySoft)
+          .borderRadius(Radius.S)
+        Text(this.keepAliveDetailText()).width('100%')
+          .fontSize(TypeScale.SUB).fontColor(this.palette.onSurfaceVariant)
+        SheetAction({
+          palette: this.palette, labelText: this.keepAliveButtonLabel(), role: 'tinted',
+          available: !this.kaBusy && !this.busy, onPress: (): void => { this.handleActivateSpecialScenario(); }
+        }).id('special-keepalive-activate-btn')
+        SheetAction({
+          palette: this.palette, labelText: this.text('系统应用设置', 'App settings'),
+          onPress: (): void => { this.handleOpenSystemSettings(); }
+        }).id('special-keepalive-settings-btn')
+        if (this.kaFeedback.length > 0) {
+          Text(this.kaFeedback).fontSize(TypeScale.SUB)
+            .fontColor(this.kaFeedbackOk ? this.palette.onOkContainer : this.palette.primaryText)
+            .width('100%').padding({ left: 12, right: 12, top: 8, bottom: 8 })
+            .backgroundColor(this.kaFeedbackOk ? this.palette.okContainer : this.palette.primarySoft)
+            .borderRadius(Radius.M)
+        }
+        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          Row({ space: 6 }) {
+            Text(this.text('权限标识', 'Permission ID')).fontSize(TypeScale.SUB).fontColor(this.palette.onSurfaceVariant)
+            SymbolGlyph($r('sys.symbol.chevron_down'))
+              .rotate({ angle: this.showPermissionId ? 180 : 0 })
+              .fontSize(13).fontColor([this.palette.onSurfaceVariant])
+          }.width('100%')
+        }.constraintSize({ minHeight: 44 }).width('100%').padding(0)
+        .accessibilityText(this.showPermissionId ? this.text('收起权限标识', 'Hide permission ID')
+          : this.text('查看权限标识', 'Show permission ID'))
+        .clickEffect(LexiMotion.press(this.reduceMotion, 'row'))
+        .accessibilitySelected(this.showPermissionId)
+        .onClick((): void => {
+          LexiMotion.disclose(this.getUIContext(), this.reduceMotion, (): void => {
+            this.showPermissionId = !this.showPermissionId;
+          });
+        })
+        if (this.showPermissionId) {
+          Text('ohos.permission.KEEP_BACKGROUND_RUNNING_SPECIAL_SCENARIO')
+            .fontSize(TypeScale.CAPTION).wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice)
+            .fontColor(this.palette.onSurfaceVariant)
+            .transition(LexiMotion.panel(this.reduceMotion))
+        }
+      }.alignItems(HorizontalAlign.Start).width('100%').padding(16)
+      .backgroundColor(this.palette.card).borderRadius(Radius.XL)
     }.width('100%')
   }
 }

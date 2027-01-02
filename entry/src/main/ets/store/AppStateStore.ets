@@ -13,6 +13,9 @@ import {
   DashboardFeedKind,
   DashboardWidgetConfigItem,
   DnsQueryRecordItem,
+  DnsQueryType,
+  DnsQuerySelection,
+  DnsAnswerItem,
   ExternalResourceItem,
   LogLevelKind,
   LexiProxyChainDraft,
@@ -24,6 +27,7 @@ import {
   OverrideRuleItem,
   ProfileSourceKind,
   ProfileSubscriptionModel,
+  ProxyChainPlan,
   ProxiesLayoutDensity,
   ProxiesSortKind,
   ProxiesViewStyle,
@@ -41,9 +45,22 @@ import {
   LexiServiceCheckResult,
   SubscriptionFetchResult
 } from '../core/CoreController';
+import { ProfileFetch, StagedProfile, SubscriptionImports, SubscriptionImportReview } from '../core/SubscriptionImports';
+import { SubscriptionDiff, SubscriptionReport, SubscriptionReview } from '../core/SubscriptionDiff';
+import { DelayContext, DelayProgress, DelaySummary, ProxyDelayTests } from '../core/ProxyDelayTests';
+import { OverrideChange, OverridePlan, OverrideRules } from '../core/OverrideRules';
+import { RuleAddress, RuleEndpoint } from '../core/RuleAddress';
+import { ConnectionMonitor, ConnectionSnapshot } from '../core/ConnectionMonitor';
+import { LocalUsage, UsageReport } from '../core/LocalUsage';
+import { TrafficFrame, TrafficHistory, TrafficReading } from '../core/TrafficHistory';
+import { SubscriptionHeaders } from '../core/SubscriptionHeaders';
 import { ParsedYamlSummary, YamlProfileParser } from '../core/YamlProfileParser';
+import { NodeEditReceipt, NodeEdits, NodeEditSession, NodeInsertPosition, NodeProposal } from '../core/NodeEdits';
+import type { NodeDestination } from '../core/NodeImports';
+import { LocalGroupMove, LocalProxyGroups, ResolvedLocalGroups } from '../core/LocalProxyGroups';
 import { ClashProxyEntry, ClashSeqEditResult, ClashUriBatchResult, ClashUriParser } from '../core/ClashUriParser';
 import { LexiChainBuildResult, ProxyChainConfig } from '../core/ProxyChainConfig';
+import { ChainCatalog, ChainLibrary, ChainPlans, ChainStatus } from '../core/ChainPlans';
 import {
   LexiSpecialScenarioActivationResult,
   LexiSpecialScenarioState
@@ -54,18 +71,29 @@ import {
   LexiVpnRuntimeStatus,
   VpnRuntimeManager
 } from '../core/VpnRuntimeManager';
-import { StateRepository } from './StateRepository';
-import { LexiRuntimePolicy, RuntimeConfig } from '../core/RuntimeConfig';
+import { StagedState, StateRepository } from './StateRepository';
+import { LexiRuntimePolicy, RuntimeConfig, RuntimeProfile } from '../core/RuntimeConfig';
+import { DnsDiagnostics, DnsObservation, DnsLookupResult } from '../core/DnsDiagnostics';
+import type { ChoiceReport, ChoiceReview } from '../core/SavedChoices';
+import { ProfileSummary } from '../core/ProfileSummary';
+import { ProfileStartup, StartupProfiles } from '../core/ProfileStartup';
+import { MergedProfile, ProfileAnalysis, ProfileInput } from '../core/ProfileAnalysis';
+import { NativeYamlStatus, YamlReview, YamlScan, YamlSession } from '../core/YamlInspection';
+import { ProfileEditKind, ProfileVersion, ProfileVersionInfo, ProfileVersions } from '../core/ProfileVersions';
+import { SubscriptionIssue, SubscriptionUpdates } from '../core/SubscriptionUpdates';
 import { AppAccessControl, LexiAppAccessMode, LexiAppAccessPolicy } from '../core/AppAccessControl';
 import { AppAccessPresets, LexiAppPresetItem } from '../core/AppAccessPresets';
 import { BackupSyncService, LexiBackupDecodeResult, LexiWebdavConfig } from '../core/BackupSyncService';
-import { GeoDataAssets, LexiGeoAssetInfo } from '../core/GeoDataAssets';
+import { BackupPlan, BackupReport, BackupReview, RestoreMode, LexiPersistedState } from './BackupPlan';
+import { ExternalResources } from './ExternalResources';
+import { QuickFilter, QuickNodes } from '../core/QuickNodes';
+import { writeTextAtomic } from '../core/AtomicTextFile';
 import {
   IpPurityService,
   LexiIpPurityChannel,
   LexiIpPurityReport
 } from '../core/IpPurityService';
-import { LexiRuleEntry, LexiRuleMatchResult, RuleMatcher } from '../core/RuleMatcher';
+import { LexiRuleContext, LexiRuleEntry, LexiRuleMatchResult, RuleMatcher } from '../core/RuleMatcher';
 import { LexiDiagnosticSummary, RuntimeDiagnostics } from '../core/RuntimeDiagnostics';
 import { LexiTunSettings, LexiTunStack, TunConfig } from '../core/TunConfig';
 import { LexiWidgetSnapshot, WidgetStateBridge } from '../core/WidgetStateBridge';
@@ -85,48 +113,61 @@ export interface LexiFastestNodeResult {
   message: string;
 }
 
-interface LexiPersistedState {
-  tunSettings?: LexiTunSettings;
-  accessControlEnabled?: boolean;
-  accessControlMode?: LexiAppAccessMode;
-  appAccessList?: AppAccessItem[];
-  networkSettings?: LexiRuntimePolicy;
-  version: number;
-  profiles: ProfileSubscriptionModel[];
-  currentProfileId: string;
-  chains: LexiProxyChainDraft[];
-  selections: LexiSavedProxySelection[];
-  localeLang: string;
-  themeMode: ThemeModeKind;
-  seedColorId: string;
-  colorStyle: ColorStyleKind;
-  pureBlack: boolean;
-  liquidGlass: boolean;
-  navBarStyle: NavBarStyleKind;
-  dashboardWidgets: DashboardWidgetConfigItem[];
-  outboundMode: OutboundModeType;
-  proxiesViewStyle: ProxiesViewStyle;
-  proxiesSortKind: ProxiesSortKind;
-  hideTimeoutProxies: boolean;
-  testUrl: string;
-  overrideRules: OverrideRuleItem[];
-  favoriteNodeNames?: string[];
-  webdavUrl?: string;
-  webdavUser?: string;
-  webdavRemoteDir?: string;
-  webdavUseProxy?: boolean;
-  autoRun: boolean;
-  unifiedDelay?: boolean;
-  tcpConcurrent?: boolean;
-  autoCloseConnections?: boolean;
-  chainWarningAcknowledged?: boolean;
-}
-
 interface LexiProfileParseOutcome {
   ok: boolean;
   yamlContent: string;
   summary: ParsedYamlSummary;
   errorMessage: string;
+}
+
+interface LexiPreparedSubscription {
+  yaml: string;
+  local: LocalProxyNames;
+  summary: ParsedYamlSummary;
+}
+
+interface DownloadedSubscription {
+  target: ProfileSubscriptionModel;
+  converted: LexiProfileParseOutcome;
+  response: SubscriptionFetchResult;
+  isCurrent: () => boolean;
+  english: boolean;
+  invalid: string;
+  stale: string;
+}
+
+interface ManagedRouteChange {
+  kind: 'proxy' | 'mode' | 'leave';
+  mode: OutboundModeType;
+  group: string;
+  pick: string;
+}
+
+interface TunnelPlan {
+  yaml: string;
+  selected: Record<string, string>;
+  group: string;
+  exit: string;
+}
+
+export interface ChainPreview {
+  current: () => boolean;
+  build: () => Promise<LexiChainBuildResult>;
+}
+
+interface ChainPreviewState {
+  policy: LexiRuntimePolicy;
+  live?: ProxyChainPlan;
+  selections: LexiSavedProxySelection[];
+  groups: string[][];
+}
+
+interface StartupSnapshot {
+  revision: number;
+  profiles: ProfileSubscriptionModel[];
+  texts: string[];
+  active: number;
+  removedSample: boolean;
 }
 
 interface LexiRuntimeConfiguration {
@@ -147,20 +188,45 @@ export class AppStateStore {
   private chains: LexiProxyChainDraft[] = [];
   private selections: LexiSavedProxySelection[] = [];
   private persistenceTimer: number = -1;
+  private startupTask: Promise<void> | null = null;
+  private restoreSessionTask: Promise<void> | null = null;
+  private startupRevision: number = 0;
   private coreHomeDir: string = '';
   private vpnManager: VpnRuntimeManager = new VpnRuntimeManager();
-  private lastTrafficSampleAt: number = 0;
-  private lastUploadTotalSample: number = 0;
-  private lastDownloadTotalSample: number = 0;
+  private delayRevision: number = 0;
+  get nodeDelayRevision(): number { return this.delayRevision; }
+  private delayTests: ProxyDelayTests = new ProxyDelayTests(this.core, this.vpnManager, (): void => {
+    this.delayRevision++;
+    // Selecting a node can replace a group object during a running batch.
+    for (const group of this.proxyGroups) {
+      if (group.isTestingGroup && this.delayTests.progress(group.id)?.status !== 'running') {
+        group.isTestingGroup = false;
+      }
+    }
+    this.notify(false);
+  });
+  private trafficHistory: TrafficHistory = new TrafficHistory();
+  private localUsage: LocalUsage = new LocalUsage();
+  private trafficPollEpoch: number = 0;
   private isPollingLiveStats: boolean = false;
   private managedRuntime: boolean = false;
   private outboundProbeSeq: number = 0;
   private lastWidgetSignature: string = '';
   private lastWidgetTrafficPushAt: number = 0;
   private autoUpdateInFlight: boolean = false;
+  readonly subscriptionUpdates: SubscriptionUpdates = new SubscriptionUpdates();
+  private profileVersions: ProfileVersions = new ProfileVersions();
   lastOperationError: string = '';
   isVpnTransitioning: boolean = false;
   isChainConnecting: boolean = false;
+  pendingProxyGroup: string = '';
+  pendingProxyName: string = '';
+  pendingOutboundMode: OutboundModeType | '' = '';
+  pendingProfileId: string = '';
+  get routeBusy(): boolean {
+    return this.isChainConnecting || this.isVpnTransitioning || this.pendingProxyGroup.length > 0 ||
+      this.pendingOutboundMode.length > 0 || this.pendingProfileId.length > 0;
+  }
   chainWarningAcknowledged: boolean = false;
   chainConnected: boolean = false;
   private connectedChainNames: string[] = [];
@@ -278,7 +344,7 @@ export class AppStateStore {
     { id: 'currentOutbound', titleKey: 'status', descKey: '出口 IP、运行时长与启动按钮', enabled: true, removable: false, desktopOnly: false },
     { id: 'networkSpeed', titleKey: 'networkSpeed', descKey: '实时上传与下载速度统计', enabled: true, removable: true, desktopOnly: false },
     { id: 'outboundMode', titleKey: 'outboundMode', descKey: '规则 / 全局 / 直连 出站模式切换', enabled: true, removable: true, desktopOnly: false },
-    { id: 'vpnButton', titleKey: 'VPN', descKey: 'VPN 开关控制', enabled: true, removable: true, desktopOnly: false },
+    { id: 'vpnButton', titleKey: 'VPN', descKey: 'VPN 开关控制', enabled: false, removable: true, desktopOnly: false },
     { id: 'profiles', titleKey: 'profile', descKey: '当前配置与订阅信息', enabled: true, removable: true, desktopOnly: false },
     { id: 'serviceStatus', titleKey: 'serviceStatus', descKey: '常用服务连通性状态检测', enabled: true, removable: true, desktopOnly: false },
     { id: 'proxyGroups', titleKey: 'proxyGroup', descKey: '策略组概览', enabled: true, removable: true, desktopOnly: false },
@@ -316,10 +382,16 @@ export class AppStateStore {
   dnsQueriesCount: number = 0;
   dnsQueries: DnsQueryRecordItem[] = [];
   coreLogs: CoreLogRecordItem[] = [];
-  externalResources: ExternalResourceItem[] = [];
+  private logSequence: number = 0;
+  readonly resources: ExternalResources = new ExternalResources(this.vpnManager,
+    (): string => this.isRunning && this.hasManagedRuntime() && !this.isVpnTransitioning ?
+      JSON.stringify([this.currentProfileId, this.vpnManager.getRuntimeStatus().sessionId]) : '',
+    (): void => { this.notify(false); });
   overrideRules: OverrideRuleItem[] = [];
   favoriteNodeNames: string[] = [];
+  private quickNodes: QuickNodes = new QuickNodes();
   liveRules: LexiRuleEntry[] = [];
+  private ruleRequestId: number = 0;
 
   // Access Control (Disabled by default on install)
   accessControlEnabled: boolean = false;
@@ -341,8 +413,10 @@ export class AppStateStore {
   private lastSystemVpnCheckAt: number = 0;
   private liveStatsFailureCount: number = 0;
 
-  private constructor() {
-    this.startLiveTicker();
+  // Isolated restore candidates have no timers, files or listeners. They use the
+  // same policy compiler as the active store without publishing changes to it.
+  private constructor(live: boolean = true) {
+    if (live) { this.startLiveTicker(); }
   }
 
   setAppInForeground(inForeground: boolean): void {
@@ -356,6 +430,7 @@ export class AppStateStore {
         this.tickerId = -1;
       }
       this.liveConnections = [];
+      this.interruptTraffic();
       this.persistState();
       return;
     }
@@ -367,6 +442,8 @@ export class AppStateStore {
   }
 
   private async resumeFromBackgroundAsync(): Promise<void> {
+    if (this.startupTask) { await this.startupTask; }
+    if (!this.isAppInForeground) { return; }
     this.adoptWidgetPendingMode();
     await this.restoreExistingVpnSessionAsync();
     if (!this.isAppInForeground) {
@@ -398,7 +475,7 @@ export class AppStateStore {
 
   syncWidgetSnapshot(forcePush: boolean = false): void {
     const filesDir: string = this.vpnManager.getFilesDir();
-    if (filesDir.length === 0) {
+    if (filesDir.length === 0 || this.startupTask !== null) {
       return;
     }
     const isEn: boolean = this.localeLang === 'en_US';
@@ -442,6 +519,9 @@ export class AppStateStore {
   }
 
   async awaitStartupReadyAsync(maxWaitMs: number = 320): Promise<void> {
+    // The timeout limits the optional session probe. Profile data is required
+    // before consuming a widget action, shortcut, import or automatic refresh.
+    if (this.startupTask) { await this.startupTask; }
     let waitTimerId: number = -1;
     try {
       await Promise.race<void>([
@@ -460,14 +540,42 @@ export class AppStateStore {
     }
   }
 
-  initialize(filesDir: string): void {
+  private removeLegacySample(): boolean {
+    const id: string = 'prof_default_sample';
+    const sample: ProfileSubscriptionModel | undefined = this.profiles.find(
+      (p: ProfileSubscriptionModel): boolean => p.id === id);
+    if (!sample || sample.sourceType !== 'custom' || sample.url !== '' || sample.proxiesCount !== 0 ||
+      (sample.label !== '示例配置' && sample.label !== 'Sample Profile') ||
+      (sample.lastUpdatedText !== '默认内置' && sample.lastUpdatedText !== 'Built-in')) {
+      return false;
+    }
+    // Match the original YAML even when a backup has stale node counts or edit metadata.
+    const yaml: string = sample.yamlContent;
+    if (typeof yaml !== 'string' || yaml.length !== 634) { return false; }
+    let checksum: number = 0;
+    for (let i: number = 0; i < yaml.length; i++) {
+      checksum = (checksum * 31 + yaml.charCodeAt(i)) >>> 0;
+    }
+    if (checksum !== 72426573) { return false; }
+    this.profiles = this.profiles.filter((p: ProfileSubscriptionModel): boolean => p !== sample);
+    this.chains = this.chains.filter((draft: LexiProxyChainDraft): boolean => draft.profileId !== id);
+    this.selections = this.selections.filter((selection: LexiSavedProxySelection): boolean => selection.profileId !== id);
+    if (this.currentProfileId === id) {
+      this.currentProfileId = this.profiles.length > 0 ? this.profiles[0].id : '';
+    }
+    return true;
+  }
+
+  initialize(filesDir: string, deferLargeProfiles: boolean = false): void {
+    this.startupRevision++;
+    this.startupTask = null;
     this.coreHomeDir = filesDir + '/clash';
+    this.localUsage.open(filesDir, Date.now());
     this.core.initCore(this.coreHomeDir);
     this.vpnManager.setFilesDir(filesDir);
     this.vpnManager.enableBackgroundWatchdog();
     const raw: string = this.repository.initialize(filesDir, VpnRuntimeManager.BUNDLE_NAME);
     if (raw.length === 0) {
-      this.seedDefaultSampleProfile();
       this.adoptWidgetPendingMode();
       this.syncWidgetSnapshot(true);
       this.refreshIntranetIpAsync();
@@ -480,6 +588,7 @@ export class AppStateStore {
       this.currentProfileId = saved.currentProfileId;
       this.chains = saved.chains ?? [];
       this.selections = saved.selections ?? [];
+      const removedSample: boolean = this.removeLegacySample();
       this.localeLang = saved.localeLang;
       this.themeMode = saved.themeMode;
       this.seedColorId = saved.seedColorId;
@@ -489,7 +598,6 @@ export class AppStateStore {
       this.navBarStyle = saved.navBarStyle;
       this.dashboardWidgets = saved.dashboardWidgets;
       this.outboundMode = saved.outboundMode;
-      this.adoptWidgetPendingMode();
       this.proxiesViewStyle = saved.proxiesViewStyle;
       this.proxiesSortKind = saved.proxiesSortKind;
       this.hideTimeoutProxies = saved.hideTimeoutProxies;
@@ -529,40 +637,84 @@ export class AppStateStore {
       if (typeof saved.tcpConcurrent === 'boolean') { this.tcpConcurrent = saved.tcpConcurrent; }
       if (typeof saved.autoCloseConnections === 'boolean') { this.autoCloseConnections = saved.autoCloseConnections; }
       this.chainWarningAcknowledged = saved.chainWarningAcknowledged ?? false;
-      let repairedSavedProfiles: boolean = false;
-      for (let i: number = 0; i < this.profiles.length; i++) {
-        this.profiles[i].isUpdating = false;
-        const healed: string = ClashUriParser.repairBrokenProxiesIndent(this.profiles[i].yamlContent);
-        if (healed !== this.profiles[i].yamlContent) {
-          this.profiles[i].yamlContent = healed;
-          const healedSummary: ParsedYamlSummary = YamlProfileParser.parseYaml(healed);
-          if (healedSummary.valid) {
-            this.profiles[i].proxiesCount = healedSummary.proxiesCount;
-            this.profiles[i].groupsCount = healedSummary.groupsCount;
-            this.profiles[i].rulesCount = healedSummary.rulesCount;
-          }
-          repairedSavedProfiles = true;
-        }
-      }
-      if (repairedSavedProfiles) {
-        this.persistState();
+      const texts: string[] = [];
+      for (const item of this.profiles) {
+        item.isUpdating = false;
+        this.validateProfileHints(item);
+        texts.push(item.yamlContent);
       }
       const profile: ProfileSubscriptionModel | null = this.getCurrentProfile();
-      if (profile !== null) {
-        this.currentProfileId = profile.id;
-        const summary: ParsedYamlSummary = YamlProfileParser.parseYaml(profile.yamlContent);
-        if (summary.valid) {
-          this.applyParsedProfileToRuntime(summary);
-        } else if (this.core.hasOfflineNativeProbes()) {
-          this.restoreSummaryFromNativeAsync(profile);
-        }
+      if (profile !== null) { this.currentProfileId = profile.id; }
+      // Adopting the widget mode may persist immediately. Restore all saved
+      // settings first so a cold start cannot replace them with defaults.
+      this.adoptWidgetPendingMode();
+      const snapshot: StartupSnapshot = {
+        revision: this.startupRevision, profiles: this.profiles.slice(), texts: texts,
+        active: profile === null ? -1 : this.profiles.indexOf(profile), removedSample: removedSample
+      };
+      if (deferLargeProfiles && ProfileStartup.large(texts)) {
+        this.startupTask = this.loadStartupProfilesAsync(snapshot);
+        return;
       }
+      this.installStartupProfiles(snapshot, ProfileStartup.scan(texts, snapshot.active));
     } catch (error) {
       this.lastOperationError = '读取本地配置失败：' + (error as Error).message;
       this.appendLog('error', 'Storage', 'Load', this.lastOperationError);
     }
+    this.continueStartup();
+  }
+
+  private async loadStartupProfilesAsync(snapshot: StartupSnapshot): Promise<void> {
+    try {
+      const result: StartupProfiles = await ProfileStartup.scanAsync(snapshot.texts, snapshot.active);
+      if (snapshot.revision !== this.startupRevision) { return; }
+      await this.installStartupProfiles(snapshot, result);
+    } catch (_error) {
+      if (snapshot.revision !== this.startupRevision) { return; }
+      this.lastOperationError = this.localeLang === 'en_US' ? 'Unable to read saved profiles' : '读取本地配置失败';
+      this.appendLog('error', 'Storage', 'Load', this.lastOperationError);
+    } finally {
+      if (snapshot.revision === this.startupRevision) {
+        this.startupTask = null;
+        this.continueStartup();
+        this.notify(false);
+      }
+    }
+  }
+
+  private installStartupProfiles(snapshot: StartupSnapshot, result: StartupProfiles): Promise<void> | null {
+    const active: ProfileSubscriptionModel | undefined = snapshot.profiles[snapshot.active];
+    const apply: boolean = active !== undefined && active === this.getCurrentProfile() &&
+      active.yamlContent === snapshot.texts[snapshot.active] && !active.isUpdating;
+    let changed: boolean = snapshot.removedSample;
+    if (result.repairs.length > 0) {
+      const retained: Set<ProfileSubscriptionModel> = new Set<ProfileSubscriptionModel>(this.profiles);
+      for (const repair of result.repairs) {
+        const item: ProfileSubscriptionModel = snapshot.profiles[repair.index];
+        if (!retained.has(item) || item.isUpdating || item.yamlContent !== snapshot.texts[repair.index]) { continue; }
+        item.yamlContent = repair.yaml;
+        if (repair.valid) {
+          item.proxiesCount = repair.proxies;
+          item.groupsCount = repair.groups;
+          item.rulesCount = repair.rules;
+        }
+        changed = true;
+      }
+    }
+    if (changed) { this.persistState(); }
+    if (apply && active && result.active) {
+      if (result.active.valid) {
+        this.applyParsedProfileToRuntime(result.active);
+      } else if (this.core.hasOfflineNativeProbes()) {
+        return this.restoreSummaryFromNativeAsync(active);
+      }
+    }
+    return null;
+  }
+
+  private continueStartup(): void {
     this.refreshIntranetIpAsync();
-    if (this.autoRun && this.core.isReady() && this.profiles.length > 0 && !this.vpnManager.shouldKeepVpnRunning()) {
+    if (this.autoRun && this.core.isReady() && this.profiles.length > 0) {
       this.restoreExistingVpnSessionAsync().then((): void => {
         if (this.autoRun && this.core.isReady() && this.profiles.length > 0 && !this.isRunning && !this.isVpnTransitioning) {
           this.toggleRunningAsync();
@@ -575,7 +727,12 @@ export class AppStateStore {
 
   persistState(): void {
     if (this.persistenceTimer !== -1) { clearTimeout(this.persistenceTimer); this.persistenceTimer = -1; }
-    const state: LexiPersistedState = {
+    this.repository.save(JSON.stringify(this.snapshot()));
+    if (this.repository.errorMessage.length > 0) { this.lastOperationError = this.repository.errorMessage; }
+  }
+
+  private snapshot(portable: boolean = false): LexiPersistedState {
+    return {
       tunSettings: this.getTunSettings(),
       accessControlEnabled: this.accessControlEnabled, accessControlMode: this.accessControlMode,
       appAccessList: this.appAccessList,
@@ -588,55 +745,20 @@ export class AppStateStore {
       proxiesViewStyle: this.proxiesViewStyle, proxiesSortKind: this.proxiesSortKind,
       hideTimeoutProxies: this.hideTimeoutProxies, testUrl: this.testUrl, overrideRules: this.overrideRules,
       favoriteNodeNames: this.favoriteNodeNames,
-      webdavUrl: this.webdavUrl,
-      webdavUser: this.webdavUser,
-      webdavRemoteDir: this.webdavRemoteDir,
-      webdavUseProxy: this.webdavUseProxy,
+      webdavUrl: portable ? undefined : this.webdavUrl,
+      webdavUser: portable ? undefined : this.webdavUser,
+      webdavRemoteDir: portable ? undefined : this.webdavRemoteDir,
+      webdavUseProxy: portable ? undefined : this.webdavUseProxy,
       autoRun: this.autoRun,
       unifiedDelay: this.unifiedDelay,
       tcpConcurrent: this.tcpConcurrent,
       autoCloseConnections: this.autoCloseConnections,
       chainWarningAcknowledged: this.chainWarningAcknowledged
     };
-    this.repository.save(JSON.stringify(state));
-    if (this.repository.errorMessage.length > 0) { this.lastOperationError = this.repository.errorMessage; }
   }
 
   private buildPortablePersistedStateJson(): string {
-    // Exclude WebDAV credentials from portable backup exports so exported files never leak server passwords.
-    const snapshot: LexiPersistedState = {
-      tunSettings: this.getTunSettings(),
-      accessControlEnabled: this.accessControlEnabled,
-      accessControlMode: this.accessControlMode,
-      appAccessList: this.appAccessList,
-      networkSettings: this.networkPolicy(''),
-      version: 1,
-      profiles: this.profiles,
-      currentProfileId: this.currentProfileId,
-      chains: this.chains,
-      selections: this.selections,
-      localeLang: this.localeLang,
-      themeMode: this.themeMode,
-      seedColorId: this.seedColorId,
-      colorStyle: this.colorStyle,
-      pureBlack: this.pureBlack,
-      liquidGlass: this.liquidGlass,
-      navBarStyle: this.navBarStyle,
-      dashboardWidgets: this.dashboardWidgets,
-      outboundMode: this.outboundMode,
-      proxiesViewStyle: this.proxiesViewStyle,
-      proxiesSortKind: this.proxiesSortKind,
-      hideTimeoutProxies: this.hideTimeoutProxies,
-      testUrl: this.testUrl,
-      overrideRules: this.overrideRules,
-      favoriteNodeNames: this.favoriteNodeNames,
-      autoRun: this.autoRun,
-      unifiedDelay: this.unifiedDelay,
-      tcpConcurrent: this.tcpConcurrent,
-      autoCloseConnections: this.autoCloseConnections,
-      chainWarningAcknowledged: this.chainWarningAcknowledged
-    };
-    return JSON.stringify(snapshot);
+    return JSON.stringify(this.snapshot(true));
   }
 
   private loadPrivateWebdavPassword(): void {
@@ -658,29 +780,31 @@ export class AppStateStore {
     }
   }
 
-  saveWebdavSettings(url: string, username: string, password: string, remoteDir: string, useProxy: boolean): void {
-    this.webdavUrl = url.trim();
-    this.webdavUser = username.trim();
-    this.webdavPassword = password;
-    this.webdavRemoteDir = remoteDir.trim().length > 0 ? remoteDir.trim() : 'Yueying';
-    this.webdavUseProxy = useProxy;
+  saveWebdavSettings(url: string, username: string, password: string, remoteDir: string, useProxy: boolean): boolean {
+    const account: string = username.trim();
+    const folder: string = remoteDir.trim() || 'Yueying';
     const dir: string = this.vpnManager.getFilesDir();
     if (dir.length > 0) {
       try {
-        const credPath: string = `${dir}/webdav-creds.json`;
-        const tmpPath: string = `${credPath}.tmp`;
-        const file: fs.File = fs.openSync(tmpPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-        try {
-          fs.writeSync(file.fd, JSON.stringify({ password: this.webdavPassword }));
-        } finally {
-          fs.closeSync(file);
-        }
-        fs.renameSync(tmpPath, credPath);
+        writeTextAtomic(dir + '/webdav-creds.json', JSON.stringify({ password: password }), fs.OpenMode.WRITE_ONLY);
       } catch (_err) {
-        // Non-fatal in mocked or restricted storage environments.
+        this.lastOperationError = this.localeLang === 'en_US' ? 'Could not save WebDAV settings. Check free space.' :
+          '无法保存 WebDAV 设置，请检查存储空间。';
+        return false;
       }
     }
+    if (url.trim() !== this.webdavUrl || account !== this.webdavUser || password !== this.webdavPassword ||
+      folder !== this.webdavRemoteDir) {
+      this.webdavBackups = [];
+      this.webdavConnected = false;
+    }
+    this.webdavUrl = url.trim();
+    this.webdavUser = account;
+    this.webdavPassword = password;
+    this.webdavRemoteDir = folder;
+    this.webdavUseProxy = useProxy;
     this.notify();
+    return true;
   }
 
   getWebdavConfig(): LexiWebdavConfig {
@@ -697,33 +821,17 @@ export class AppStateStore {
     return await BackupSyncService.encodeBackup(this.buildPortablePersistedStateJson(), passphrase, appVersion);
   }
 
-  async restoreBackupContentAsync(rawContent: string, passphrase: string = ''): Promise<string> {
-    const decoded: LexiBackupDecodeResult = await BackupSyncService.decodeBackup(rawContent, passphrase);
-    if (!decoded.ok) {
-      return decoded.errorMessage;
-    }
-    let parsed: LexiPersistedState;
-    try {
-      parsed = JSON.parse(decoded.stateJson) as LexiPersistedState;
-    } catch (_err) {
-      return '恢复失败：解析快照 JSON 出错';
-    }
-    if (parsed.version !== 1 || !Array.isArray(parsed.profiles)) {
-      return '恢复失败：快照版本不受支持或缺少配置列表';
-    }
+  private readBackupSettings(parsed: LexiPersistedState): void {
     const tunSettings: LexiTunSettings = parsed.tunSettings ?? TunConfig.defaults();
-    if (TunConfig.validationError(tunSettings).length > 0) {
-      return '恢复失败：快照中的 TUN 配置无效';
-    }
-
-    // Apply atomically only after full decryption & schema validation succeed.
     this.profiles = parsed.profiles.map((p: ProfileSubscriptionModel): ProfileSubscriptionModel => {
       p.isUpdating = false;
+      this.validateProfileHints(p);
       return p;
     });
     this.currentProfileId = typeof parsed.currentProfileId === 'string' ? parsed.currentProfileId : '';
     this.chains = Array.isArray(parsed.chains) ? parsed.chains : [];
     this.selections = Array.isArray(parsed.selections) ? parsed.selections : [];
+    this.removeLegacySample();
     if (typeof parsed.localeLang === 'string' && parsed.localeLang.length > 0) { this.localeLang = parsed.localeLang; }
     if (parsed.themeMode) { this.themeMode = parsed.themeMode; }
     if (typeof parsed.seedColorId === 'string' && parsed.seedColorId.length > 0) { this.seedColorId = parsed.seedColorId; }
@@ -766,28 +874,206 @@ export class AppStateStore {
     if (typeof parsed.tcpConcurrent === 'boolean') { this.tcpConcurrent = parsed.tcpConcurrent; }
     if (typeof parsed.autoCloseConnections === 'boolean') { this.autoCloseConnections = parsed.autoCloseConnections; }
     this.chainWarningAcknowledged = parsed.chainWarningAcknowledged === true;
+  }
 
-    const activeProf: ProfileSubscriptionModel | null = this.getCurrentProfile();
-    if (activeProf !== null) {
-      this.currentProfileId = activeProf.id;
-      const summary: ParsedYamlSummary = YamlProfileParser.parseYaml(activeProf.yamlContent);
-      if (summary.valid) {
-        this.applyParsedProfileToRuntime(summary);
+  private restoring: boolean = false;
+  private restoreGeneration: number = 0;
+
+  async previewBackupAsync(raw: string, passphrase: string = ''): Promise<BackupReview> {
+    const en: boolean = this.localeLang === 'en_US';
+    try {
+      const decoded: LexiBackupDecodeResult = await BackupSyncService.decodeBackup(raw, passphrase);
+      if (!decoded.ok) {
+        const message: string = decoded.needsPassphrase ? 'Enter the backup passphrase.' :
+          (decoded.encrypted ? 'Cannot open the backup. Check the passphrase and file.' : 'Unrecognized backup file.');
+        return BackupPlan.unavailable(en ? message : decoded.errorMessage);
       }
-      if (this.hasManagedRuntime()) {
-        this.restartVpnAfterConfigChangeAsync();
+      const incoming: LexiPersistedState = JSON.parse(decoded.stateJson) as LexiPersistedState;
+      const error: string = BackupPlan.prepare(incoming, en);
+      if (error) { return BackupPlan.unavailable(error); }
+      const draft: AppStateStore = new AppStateStore(false);
+      // Old backups omit some interface preferences. Inherit their current values
+      // without handing the draft any of the current mutable profile objects.
+      const defaults: LexiPersistedState = this.snapshot();
+      defaults.profiles = [];
+      draft.readBackupSettings(defaults);
+      draft.readBackupSettings(incoming);
+      const current: LexiPersistedState = this.snapshot();
+      const report: BackupReport = BackupPlan.report(draft.snapshot(), current, decoded);
+      return this.createBackupReview(draft, report, JSON.stringify(current), en);
+    } catch (_error) {
+      return BackupPlan.unavailable(en ? 'Cannot read the backup data.' : '备份内容无法解析，请检查文件。');
+    }
+  }
+
+  async restoreBackupContentAsync(rawContent: string, passphrase: string = ''): Promise<string> {
+    const review: BackupReview = await this.previewBackupAsync(rawContent, passphrase);
+    return review.error || await review.apply('replace', []);
+  }
+
+  private createBackupReview(candidate: AppStateStore, report: BackupReport, baseline: string, en: boolean): BackupReview {
+    let pending: AppStateStore | null = candidate;
+    const generation: number = this.restoreGeneration;
+    const stale: string = en ? 'The data changed. Open the backup again.' : '本机数据已变更，请重新打开备份。';
+    const unchanged = (): boolean => generation === this.restoreGeneration && JSON.stringify(this.snapshot()) === baseline;
+    return {
+      report: report, error: '',
+      discard: (): void => { pending = null; baseline = ''; },
+      apply: async (mode: RestoreMode, selected: number[]): Promise<string> => {
+        if (pending === null || this.restoring || !unchanged()) { return stale; }
+        if (this.routeBusy) {
+          return en ? 'Please wait until the connection is stable.' : '连接状态切换中，请稍后再试。';
+        }
+        const draft: AppStateStore = pending;
+        pending = null;
+        this.restoring = true;
+        try {
+          if (mode !== 'copy' && mode !== 'replace') { return stale; }
+          return await this.commitBackup(draft, mode, selected.slice(), unchanged, stale, en);
+        } catch (_error) {
+          return en ? 'Restore failed. Check the file and available space.' : '恢复失败，请检查备份内容和可用空间。';
+        } finally {
+          baseline = '';
+          this.restoring = false;
+        }
       }
+    };
+  }
+
+  private async commitBackup(draft: AppStateStore, mode: RestoreMode, selected: number[],
+    unchanged: () => boolean, stale: string, en: boolean): Promise<string> {
+    const replace: boolean = mode === 'replace';
+    const live: boolean = this.isRunning;
+    const managed: boolean = this.hasManagedRuntime();
+    const sessionId: string = managed ? this.vpnManager.getRuntimeStatus().sessionId : '';
+    const sameSession = (): boolean => !this.routeBusy &&
+      live === this.isRunning && managed === this.hasManagedRuntime() &&
+      (!managed || this.vpnManager.getRuntimeStatus().sessionId === sessionId);
+    const local: LexiPersistedState = this.snapshot();
+    if (!replace && !BackupPlan.appendCopies(local, draft.snapshot(), selected, en)) {
+      return en ? 'Select at least one valid profile.' : '请至少选择一份有效配置。';
+    }
+    const target: ProfileSubscriptionModel[] = replace ? draft.profiles : local.profiles.slice(this.profiles.length);
+    if (replace && !target.length && live) {
+      return en ? 'An empty backup has no active profile. Disconnect before replacing all data.' :
+        '空备份没有可供运行的配置，请断开连接后再整份恢复。';
+    }
+    let active: ParsedYamlSummary | null = null;
+    for (let i: number = 0; i < target.length; i++) {
+      const p: ProfileSubscriptionModel = target[i];
+      let parsed: ParsedYamlSummary | null = await ProfileAnalysis.parse(p.yamlContent);
+      if (!parsed.valid) { parsed = await this.parseWithNativeFallback(p.yamlContent); }
+      if (!parsed || !parsed.valid) {
+        return en ? 'Cannot parse selected profile ' + (i + 1) : '无法解析所选的第 ' + (i + 1) + ' 份配置';
+      }
+      p.proxiesCount = parsed.proxiesCount;
+      p.groupsCount = parsed.groupsCount;
+      p.rulesCount = parsed.rulesCount;
+      if (p.id === (replace ? draft.currentProfileId : local.currentProfileId)) { active = parsed; }
+    }
+    if (!unchanged() || !sameSession()) { return stale; }
+    if (replace && active !== null) { draft.mixedPort = active.mixedPort; }
+    const next: LexiPersistedState = replace ? draft.snapshot() : local;
+    if (!replace && active && next.networkSettings) { next.networkSettings.mixedPort = active.mixedPort; }
+    // Remote storage accounts and private credentials belong to the destination device.
+    next.webdavUrl = this.webdavUrl;
+    next.webdavUser = this.webdavUser;
+    next.webdavUseProxy = this.webdavUseProxy;
+    next.webdavRemoteDir = this.webdavRemoteDir;
+    const staged: StagedState = this.repository.stageRestore(JSON.stringify(next));
+    let reloaded: boolean = false;
+    try {
+      if (live && replace) {
+        const error: string = await this.loadRestoreCandidate(draft, (): boolean => sameSession() && unchanged(), en);
+        if (error) { return error; }
+        reloaded = true;
+      }
+      if (!unchanged() || !sameSession()) {
+        if (reloaded && sameSession()) { await this.reapplyPreviousRuntime(); }
+        return stale;
+      }
+      try { staged.commit(); }
+      catch (_error) {
+        if (reloaded) { await this.reapplyPreviousRuntime(); }
+        return en ? 'Cannot replace the local state file.' : '无法替换本地配置文件，已保留原文件。';
+      }
+    } finally {
+      staged.discard();
+    }
+    if (replace) {
+      this.delayTests.reset(true);
+      this.subscriptionUpdates.clear();
+      this.profileVersions.clear();
+      this.readBackupSettings(next);
+      this.resetLiveConnections();
+      if (!live) { this.chainConnected = false; this.connectedChainNames = []; this.connectedChainGroup = ''; }
     } else {
-      this.currentProfileId = '';
-      this.liveRules = [];
+      this.profiles = next.profiles;
+      this.currentProfileId = next.currentProfileId;
+      this.chains = next.chains;
+      this.selections = next.selections;
+      this.overrideRules = next.overrideRules;
+    }
+    if (active !== null) {
+      this.applyParsedProfileToRuntime(active);
+    } else if (!this.profiles.length) {
+      this.invalidateLiveConfig();
+      this.nodeIndex.clear();
+      this.indexedNodes = null;
       this.proxyNodes = [];
       this.proxyGroups = [];
       this.currentGroupId = '';
     }
-    this.persistState();
-    this.notify();
-    this.appendLog('info', 'Backup', 'Restore', `已恢复备份快照（${this.profiles.length} 份配置）`);
+    this.quickNodes = new QuickNodes();
+    this.restoreGeneration++;
+    this.appendLog('info', 'Backup', replace ? 'Restore' : 'Import', String(target.length) + ' profiles');
+    this.notify(false);
     return '';
+  }
+
+  private async reapplyPreviousRuntime(): Promise<void> {
+    if (this.hasManagedRuntime()) { await this.restartVpnAfterConfigChangeAsync(false); return; }
+    const profile: ProfileSubscriptionModel | null = this.getCurrentProfile();
+    if (profile) { this.lastOperationError = this.setupRuntimeYaml(profile.yamlContent); }
+  }
+
+  private async loadRestoreCandidate(draft: AppStateStore, current: () => boolean, en: boolean): Promise<string> {
+    const failed: string = en ? 'The core did not accept the restored profile.' : '内核未接受备份配置，本机配置未替换。';
+    const profile: ProfileSubscriptionModel | null = draft.getCurrentProfile();
+    if (!profile) { return failed; }
+    const managed: boolean = this.hasManagedRuntime();
+    try {
+      if (managed && !await this.vpnManager.isSessionHealthy()) { return failed; }
+      if (!current()) { return en ? 'Connection or profile changed.' : '连接或配置已变更。'; }
+      let group: string = '';
+      let exit: string = '';
+      if (this.chainConnected) {
+        draft.chainConnected = true;
+        draft.connectedChainNames = this.connectedChainNames.slice();
+        draft.connectedChainGroup = this.connectedChainGroup;
+        group = this.connectedChainGroup;
+        exit = this.connectedChainNames[this.connectedChainNames.length - 1] ?? '';
+      }
+      let yaml: string = draft.runtimeYaml(profile.yamlContent, exit, draft.mixedPort, profile.id, undefined, group);
+      if (this.chainConnected) {
+        const compiled: LexiChainBuildResult = ProxyChainConfig.build(yaml, draft.connectedChainNames);
+        const selectable: boolean = group === 'GLOBAL' || YamlProfileParser.parseYaml(profile.yamlContent).parsedGroups.some(
+          (g: ProxyGroupItem): boolean => g.name === group && g.groupType === 'Selector' && g.nodeNames.includes(exit));
+        if (!exit || !selectable || compiled.errorMessage || !compiled.yamlContent || draft.outboundMode !== this.outboundMode) {
+          return en ? 'The active chain is incompatible with this backup.' : '备份与当前代理链不兼容，未替换配置。';
+        }
+        yaml = compiled.yamlContent;
+      }
+      const choices: Record<string, string> = draft.buildSelectedMap(yaml, profile.id, true);
+      if (group) { choices[group] = exit; }
+      if (managed) {
+        await this.vpnManager.reloadRuntimeConfig(yaml, choices, draft.outboundMode, group, exit);
+        return '';
+      }
+      if (this.core.execute(CoreMethodNames.CONFIG_VALIDATE, JSON.stringify({ yaml: yaml }))) { return failed; }
+      const config: LexiRuntimeConfiguration = { yaml: yaml, selectedMap: choices, testUrl: draft.testUrl };
+      return this.core.execute(CoreMethodNames.CONFIG_SETUP, JSON.stringify(config)) ? failed : '';
+    } catch (_error) { return failed; }
   }
 
   async testWebdavConnectionAsync(): Promise<string> {
@@ -833,17 +1119,23 @@ export class AppStateStore {
     }
   }
 
-  async restoreBackupFromWebdavAsync(fileName: string, passphrase: string = ''): Promise<string> {
+  async previewBackupFromWebdavAsync(fileName: string, passphrase: string = ''): Promise<BackupReview> {
+    const en: boolean = this.localeLang === 'en_US';
     if (fileName.trim().length === 0) {
-      return '请先选择要恢复的云端备份文件';
+      return BackupPlan.unavailable(en ? 'Select a backup file.' : '请先选择要恢复的云端备份文件');
     }
     try {
       const proxyPort: number = this.isRunning ? this.mixedPort : 0;
       const content: string = await BackupSyncService.downloadWebdavBackup(this.getWebdavConfig(), fileName, proxyPort);
-      return await this.restoreBackupContentAsync(content, passphrase);
-    } catch (err) {
-      return err instanceof Error ? err.message : String(err);
+      return await this.previewBackupAsync(content, passphrase);
+    } catch (_error) {
+      return BackupPlan.unavailable(en ? 'Could not download the backup.' : '下载备份失败，请检查云端文件和网络。');
     }
+  }
+
+  async restoreBackupFromWebdavAsync(fileName: string, passphrase: string = ''): Promise<string> {
+    const review: BackupReview = await this.previewBackupFromWebdavAsync(fileName, passphrase);
+    return review.error || await review.apply('replace', []);
   }
 
   static getInstance(): AppStateStore {
@@ -905,12 +1197,11 @@ export class AppStateStore {
 
   getRuntimeUnavailableReason(): string { return this.core.getUnavailableReason(); }
 
-  private networkPolicy(dnsProxy: string): LexiRuntimePolicy {
-    const rules: string[] = this.overrideRules.filter((rule: OverrideRuleItem): boolean => rule.enabled)
-      .map((rule: OverrideRuleItem): string => rule.ruleType + ',' + rule.payload + ',' + rule.targetGroup + (rule.noResolve ? ',no-resolve' : ''));
+  private networkPolicy(dnsProxy: string, profileId: string = this.currentProfileId, plan?: OverridePlan): LexiRuntimePolicy {
+    const rules: string[] = OverrideRules.lines(plan?.items ?? this.overrideRules, profileId);
     return {
       mixedPort: this.mixedPort, version: 1, mode: this.outboundMode, dnsProxy: dnsProxy, ipv6: this.ipv6Enabled,
-      blockStun: this.blockStun, sniffer: this.snifferEnabled, forceDnsMapping: this.forceDnsMapping,
+      blockStun: plan?.blockStun ?? this.blockStun, sniffer: this.snifferEnabled, forceDnsMapping: this.forceDnsMapping,
       parsePureIp: this.parsePureIp, enhancedMode: this.dnsEnhancedMode,
       nameservers: RuntimeConfig.servers(this.dnsNameserver), fallback: RuntimeConfig.servers(this.dnsFallback), rules: rules,
       selections: {},
@@ -950,6 +1241,7 @@ export class AppStateStore {
   }
 
   applyNetworkSettings(): void {
+    this.invalidateLiveConfig();
     this.notify();
     if (this.isRunning && this.hasManagedRuntime()) {
       this.restartVpnAfterConfigChangeAsync().catch((error: Error): void => {
@@ -959,35 +1251,65 @@ export class AppStateStore {
     }
   }
 
-  private runtimeYaml(yaml: string, dnsProxy: string = ''): string {
-    if (/^(ss|ssr|vmess|vless|trojan|hysteria2?|hy2|tuic|wireguard):\/\//m.test(yaml.trim())) {
-      const parsed: ClashUriBatchResult = ClashUriParser.parseBatchUris(yaml);
-      if (parsed.entries.length === 0) { throw new Error('无法编译节点订阅的隐私配置'); }
-      return this.runtimeYaml(ClashUriParser.buildCompleteYamlFromEntries(parsed.entries), dnsProxy);
-    }
-    const selected: Record<string, string> = this.buildSelectedMap(yaml);
-    const target: string = dnsProxy || this.resolvePreferredGlobalTarget(YamlProfileParser.parseYaml(yaml), selected);
+  private runtimeYaml(yaml: string, dnsProxy: string = '', candidatePort?: number,
+    profileId: string = this.currentProfileId, plan?: OverridePlan, chainGroup: string = ''): string {
+    const source: RuntimeProfile = RuntimeConfig.source(yaml);
+    const policy: LexiRuntimePolicy = this.runtimePolicy(source.parsed, profileId, dnsProxy, chainGroup, candidatePort, plan);
+    return RuntimeConfig.attach(source.yaml, policy);
+  }
+
+  private runtimePolicy(parsed: ParsedYamlSummary, profileId: string, dnsProxy: string, chainGroup: string,
+    candidatePort?: number, plan?: OverridePlan): LexiRuntimePolicy {
+    const selected: Record<string, string> = this.selectFromSummary(parsed, profileId, candidatePort !== undefined);
+    const target: string = dnsProxy || this.resolvePreferredGlobalTarget(parsed, selected,
+      profileId !== this.currentProfileId, this.outboundMode, profileId);
     if (dnsProxy.length > 0) {
-      selected[this.outboundMode === 'global' ? 'GLOBAL' : this.getProxyChainDraft().targetGroup] = dnsProxy;
+      selected[chainGroup || (this.outboundMode === 'global' ? 'GLOBAL' : this.getProxyChainDraft().targetGroup)] = dnsProxy;
     }
-    const policy: LexiRuntimePolicy = this.networkPolicy(target);
+    const policy: LexiRuntimePolicy = this.networkPolicy(target, profileId, plan);
+    if (candidatePort !== undefined) { policy.mixedPort = candidatePort; }
     policy.selections = selected;
-    return RuntimeConfig.attach(yaml, policy);
+    return policy;
   }
 
-  private buildVpnRuntimeYaml(yaml: string): string {
-    const draft: LexiProxyChainDraft = this.getProxyChainDraft();
-    const nodes: string[] = this.isChainConnecting ? draft.nodeNames : this.connectedChainNames;
-    const exit: string = (this.chainConnected || this.isChainConnecting) && nodes.length > 0
-      ? nodes[nodes.length - 1] : '';
-    return this.runtimeYaml(yaml, exit);
+  private buildVpnRuntimeYaml(yaml: string, candidatePort?: number, plan?: OverridePlan): string {
+    const group: string = this.chainConnected ? this.connectedChainGroup : '';
+    const exit: string = this.chainConnected ? (this.connectedChainNames[this.connectedChainNames.length - 1] ?? '') : '';
+    return this.runtimeYaml(yaml, exit, candidatePort, this.currentProfileId, plan, group);
   }
 
-  private setupRuntimeYaml(yaml: string, profileId: string = this.currentProfileId): string {
+  // A draft can be incomplete or target another group while the active tunnel is
+  // carrying traffic. Only an explicit first connection may consume that draft.
+  private prepareTunnel(profile: ProfileSubscriptionModel, firstConnection: boolean): TunnelPlan {
+    const chained: boolean = this.chainConnected || firstConnection;
+    const names: string[] = firstConnection ? this.getProxyChainDraft().nodeNames : this.connectedChainNames;
+    const group: string = chained ? ((!firstConnection && this.connectedChainGroup) ||
+      (this.outboundMode === 'global' ? 'GLOBAL' : this.getProxyChainDraft().targetGroup)) : '';
+    const exit: string = chained ? (names[names.length - 1] ?? '') : '';
+    const source: RuntimeProfile = RuntimeConfig.source(profile.yamlContent);
+    const policy: LexiRuntimePolicy = this.runtimePolicy(source.parsed, profile.id, exit, group);
+    let yaml: string = RuntimeConfig.attach(source.yaml, policy);
+    if (chained) {
+      const selectable: boolean = group === 'GLOBAL' || source.parsed.parsedGroups.some(
+        (g: ProxyGroupItem): boolean => g.name === group && g.groupType === 'Selector' && g.nodeNames.includes(exit));
+      const compiled: LexiChainBuildResult = ProxyChainConfig.build(yaml, names);
+      if (!group || !exit || names.length < 2 || !selectable || compiled.errorMessage || !compiled.yamlContent) {
+        throw new Error(this.localeLang === 'en_US' ? 'The active chain is unavailable. Check its group and nodes.' :
+          '当前代理链不可用，请检查节点和策略组。');
+      }
+      yaml = compiled.yamlContent;
+    }
+    // Applying dialer-proxy never changes group membership. Hand both layers
+    // the same selection snapshot instead of parsing the generated YAML again.
+    return { yaml: yaml, selected: policy.selections, group: group, exit: exit };
+  }
+
+  private setupRuntimeYaml(yaml: string, profileId: string = this.currentProfileId, plan?: OverridePlan): string {
     const selected: Record<string, string> = {};
     const parsed: ParsedYamlSummary = YamlProfileParser.parseYaml(yaml);
     for (let i: number = 0; i < parsed.parsedGroups.length; i++) {
       const group: ProxyGroupItem = parsed.parsedGroups[i];
+      if (group.nodeNames.length === 0) { continue; }
       const saved: LexiSavedProxySelection | undefined = this.selections.find((entry: LexiSavedProxySelection): boolean =>
         entry.profileId === profileId && entry.groupName === group.name && group.nodeNames.includes(entry.nodeName));
       selected[group.name] = saved?.nodeName ?? group.selectedName;
@@ -998,12 +1320,13 @@ export class AppStateStore {
       selected['GLOBAL'] = global.nodeName;
     }
     if (!selected['GLOBAL'] || (this.outboundMode === 'global' && selected['GLOBAL'] === 'DIRECT')) {
-      const globalTarget: string = this.resolvePreferredGlobalTarget(parsed, selected);
+      const globalTarget: string = this.resolvePreferredGlobalTarget(parsed, selected,
+        profileId !== this.currentProfileId, this.outboundMode, profileId);
       if (globalTarget.length > 0) {
         selected['GLOBAL'] = globalTarget;
       }
     }
-    const args: LexiRuntimeConfiguration = { yaml: this.runtimeYaml(yaml), selectedMap: selected, testUrl: this.testUrl };
+    const args: LexiRuntimeConfiguration = { yaml: this.runtimeYaml(yaml, '', undefined, profileId, plan), selectedMap: selected, testUrl: this.testUrl };
     return this.core.execute(CoreMethodNames.CONFIG_SETUP, JSON.stringify(args));
   }
 
@@ -1027,8 +1350,10 @@ export class AppStateStore {
     return this.resolveGroupLeafFromList(picked, groups, selectionsMap, depth + 1);
   }
 
-  private resolvePreferredGlobalTarget(parsed?: ParsedYamlSummary, selectionsMap?: Record<string, string>): string {
-    if (this.chainConnected && this.connectedChainGroup === 'GLOBAL' && this.connectedChainNames.length > 0) {
+  private resolvePreferredGlobalTarget(parsed?: ParsedYamlSummary, selectionsMap?: Record<string, string>,
+    leavingChain: boolean = false, mode: OutboundModeType = this.outboundMode,
+    profileId: string = this.currentProfileId): string {
+    if (!leavingChain && this.chainConnected && this.connectedChainGroup === 'GLOBAL' && this.connectedChainNames.length > 0) {
       return this.connectedChainNames[this.connectedChainNames.length - 1];
     }
     const groups: ProxyGroupItem[] = parsed ? parsed.parsedGroups : this.proxyGroups;
@@ -1039,6 +1364,11 @@ export class AppStateStore {
         name !== 'REJECT' &&
         nodes.some((n: ProxyNodeItem): boolean => n.name === name && n.port > 0 && n.providerName !== 'Group');
 
+    // A global selection may come from a secondary group. Keep a confirmed
+    // exit in both the restart map and DNS policy while the node still exists.
+    if (mode === 'global' && selectionsMap && isRealNode(selectionsMap['GLOBAL'] ?? '')) {
+      return selectionsMap['GLOBAL'];
+    }
     if (!parsed && this.currentGroupId.length > 0) {
       const viewed: ProxyGroupItem | null = this.getGroupById(this.currentGroupId);
       if (viewed !== null && viewed.groupType === 'Selector') {
@@ -1057,7 +1387,7 @@ export class AppStateStore {
       }
     }
     const savedGlobal: LexiSavedProxySelection | undefined = this.selections.find(
-      (entry: LexiSavedProxySelection): boolean => entry.profileId === this.currentProfileId && entry.groupName === 'GLOBAL'
+      (entry: LexiSavedProxySelection): boolean => entry.profileId === profileId && entry.groupName === 'GLOBAL'
     );
     if (savedGlobal !== undefined && isRealNode(savedGlobal.nodeName)) {
       return savedGlobal.nodeName;
@@ -1081,16 +1411,20 @@ export class AppStateStore {
     return '';
   }
 
-  private buildSelectedMap(yaml: string, profileId: string = this.currentProfileId): Record<string, string> {
+  private buildSelectedMap(yaml: string, profileId: string = this.currentProfileId, candidateOnly: boolean = false): Record<string, string> {
+    return this.selectFromSummary(YamlProfileParser.parseYaml(yaml), profileId, candidateOnly);
+  }
+
+  private selectFromSummary(parsed: ParsedYamlSummary, profileId: string, candidateOnly: boolean): Record<string, string> {
     const selected: Record<string, string> = {};
-    const parsed: ParsedYamlSummary = YamlProfileParser.parseYaml(yaml);
     for (let i: number = 0; i < parsed.parsedGroups.length; i++) {
       const group: ProxyGroupItem = parsed.parsedGroups[i];
+      if (group.nodeNames.length === 0) { continue; }
       const saved: LexiSavedProxySelection | undefined = this.selections.find((entry: LexiSavedProxySelection): boolean =>
         entry.profileId === profileId && entry.groupName === group.name && group.nodeNames.includes(entry.nodeName));
       selected[group.name] = saved?.nodeName ?? group.selectedName;
     }
-    for (let i: number = 0; i < this.proxyGroups.length; i++) {
+    for (let i: number = 0; !candidateOnly && i < this.proxyGroups.length; i++) {
       const g: ProxyGroupItem = this.proxyGroups[i];
       if (!selected[g.name] && g.selectedName.length > 0) {
         selected[g.name] = g.selectedName;
@@ -1098,11 +1432,13 @@ export class AppStateStore {
     }
     const global: LexiSavedProxySelection | undefined = this.selections.find((entry: LexiSavedProxySelection): boolean =>
       entry.profileId === profileId && entry.groupName === 'GLOBAL');
-    if (global !== undefined && (global.nodeName === 'DIRECT' || parsed.parsedNodes.some((node: ProxyNodeItem): boolean => node.name === global.nodeName) || this.proxyNodes.some((node: ProxyNodeItem): boolean => node.name === global.nodeName))) {
+    if (global !== undefined && (global.nodeName === 'DIRECT' || parsed.parsedNodes.some((node: ProxyNodeItem): boolean => node.name === global.nodeName) ||
+      (!candidateOnly && this.proxyNodes.some((node: ProxyNodeItem): boolean => node.name === global.nodeName)))) {
       selected['GLOBAL'] = global.nodeName;
     }
-    if (!selected['GLOBAL'] || (this.outboundMode === 'global' && !this.chainConnected)) {
-      const fallbackGlobal: string = this.resolvePreferredGlobalTarget(parsed, selected);
+    const changing: boolean = profileId !== this.currentProfileId;
+    if (!selected['GLOBAL'] || (this.outboundMode === 'global' && (changing || !this.chainConnected))) {
+      const fallbackGlobal: string = this.resolvePreferredGlobalTarget(parsed, selected, changing, this.outboundMode, profileId);
       if (fallbackGlobal.length > 0) {
         selected['GLOBAL'] = fallbackGlobal;
       }
@@ -1118,7 +1454,20 @@ export class AppStateStore {
     }
   }
 
-  private async restoreExistingVpnSessionAsync(): Promise<void> {
+  private restoreExistingVpnSessionAsync(): Promise<void> {
+    if (this.restoreSessionTask !== null) {
+      return this.restoreSessionTask;
+    }
+    const task: Promise<void> = this.doRestoreExistingVpnSessionAsync().finally((): void => {
+      if (this.restoreSessionTask === task) {
+        this.restoreSessionTask = null;
+      }
+    });
+    this.restoreSessionTask = task;
+    return task;
+  }
+
+  private async doRestoreExistingVpnSessionAsync(): Promise<void> {
     if (this.vpnManager.getFilesDir().length === 0) {
       return;
     }
@@ -1140,25 +1489,31 @@ export class AppStateStore {
     this.vpnEnabled = true;
     this.coreStatus = 'connected';
     this.core.setVpnTunnelActive(true);
-    await this.syncLiveRuntimeProxyPortAsync();
+    this.core.setSystemTunFallbackAllowed(this.isSelfCoveredByVpn());
+    this.core.setRuntimeProxyPort(this.mixedPort);
     const startedAt: number = this.vpnManager.getSessionStartedAt();
     this.runTimeSeconds = startedAt > 0 ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : 0;
-    this.lastTrafficSampleAt = 0;
+    this.beginTrafficSession(this.vpnManager.getRuntimeStatus().sessionId, true);
     this.reportBackgroundError();
     this.appendLog('info', 'VPN', 'LexiVpnExtension', 'Reattached to running VPN session');
     this.notify(false);
-    this.refreshOutboundIp();
+    this.syncLiveRuntimeProxyPortAsync().then((): void => {
+      this.refreshOutboundIp();
+    }).catch((): void => {
+      this.refreshOutboundIp();
+    });
   }
 
   private async restoreSummaryFromNativeAsync(profile: ProfileSubscriptionModel): Promise<void> {
-    const summary: ParsedYamlSummary | null = await this.parseWithNativeFallback(profile.yamlContent);
-    if (summary !== null && summary.valid && this.currentProfileId === profile.id) {
+    const text: string = profile.yamlContent;
+    const summary: ParsedYamlSummary | null = await this.parseWithNativeFallback(text);
+    if (summary !== null && summary.valid && this.getCurrentProfile() === profile && profile.yamlContent === text) {
       this.applyParsedProfileToRuntime(summary);
       this.notify(false);
     }
   }
 
-  private async parseWithNativeFallback(rawContent: string): Promise<ParsedYamlSummary | null> {
+  private async parseWithNativeFallback(rawContent: string, existing?: ParsedYamlSummary): Promise<ParsedYamlSummary | null> {
     if (!this.core.hasOfflineNativeProbes()) {
       return null;
     }
@@ -1234,7 +1589,7 @@ export class AppStateStore {
           hidden: false
         });
       }
-      const headerSummary: ParsedYamlSummary = YamlProfileParser.parseYaml(rawContent);
+      const headerSummary: ParsedYamlSummary = existing ?? await ProfileAnalysis.parse(rawContent);
       return {
         valid: nodes.length > 0 || groups.length > 0,
         errorMessage: '',
@@ -1258,6 +1613,7 @@ export class AppStateStore {
       return;
     }
     this.tickerId = setInterval((): void => {
+      const newDay: boolean = this.localUsage.rollDay(Date.now());
       if (this.isRunning) {
         if (this.hasManagedRuntime()) {
           const startedAt: number = this.vpnManager.getSessionStartedAt();
@@ -1267,8 +1623,8 @@ export class AppStateStore {
           this.runTimeSeconds += 1;
           this.memorySnapshot = this.core.queryMemoryStats(true);
         }
-        this.notifyLiveStats();
       }
+      if (this.isRunning || newDay) { this.notifyLiveStats(); }
     }, 1000);
   }
 
@@ -1280,17 +1636,95 @@ export class AppStateStore {
     }
   }
 
+  get usageRevision(): number { return this.localUsage.revision; }
+
+  usageReport(): UsageReport { return this.localUsage.report(); }
+
+  setMonthlyUsageLimit(gb: number): boolean {
+    const saved: boolean = this.localUsage.setLimit(gb, Date.now());
+    this.notifyLiveStats();
+    return saved;
+  }
+
+  clearLocalUsage(): boolean {
+    const cleared: boolean = this.localUsage.clear(Date.now());
+    this.notifyLiveStats();
+    return cleared;
+  }
+
+  get trafficRevision(): number {
+    return this.trafficHistory.revision;
+  }
+
+  captureTraffic(): TrafficFrame {
+    return this.trafficHistory.capture();
+  }
+
+  private interruptTraffic(): void {
+    this.trafficPollEpoch++;
+    this.trafficHistory.interrupt();
+    this.localUsage.flush(Date.now());
+    this.currentUploadSpeed = 0;
+    this.currentDownloadSpeed = 0;
+  }
+
+  private resetTrafficDisplay(): void {
+    this.peakUploadSpeed = 0;
+    this.peakDownloadSpeed = 0;
+    this.totalUploadBytes = 0;
+    this.totalDownloadBytes = 0;
+    this.uploadWaveHistory = this.uploadWaveHistory.map((): number => 0);
+    this.downloadWaveHistory = this.downloadWaveHistory.map((): number => 0);
+  }
+
+  private beginTrafficSession(session: string, resume: boolean = false): void {
+    this.interruptTraffic();
+    if (resume && this.trafficHistory.isSession(session)) { return; }
+    if (!resume) { this.localUsage.begin(session, Date.now()); }
+    this.trafficHistory.reset(session);
+    this.resetTrafficDisplay();
+  }
+
+  private updateTraffic(session: string, now: number, snap: LexiControllerTraffic): number {
+    this.localUsage.record(session, now, snap.uploadTotal, snap.downloadTotal);
+    const data: TrafficReading = this.trafficHistory.record(session, now, snap.uploadTotal,
+      snap.downloadTotal, snap.connections.length);
+    if (data.newSession) {
+      this.resetTrafficDisplay();
+      this.invalidateLiveConfig();
+    }
+    this.currentUploadSpeed = data.uploadSpeed;
+    this.currentDownloadSpeed = data.downloadSpeed;
+    this.peakUploadSpeed = Math.max(this.peakUploadSpeed, this.currentUploadSpeed);
+    this.peakDownloadSpeed = Math.max(this.peakDownloadSpeed, this.currentDownloadSpeed);
+    this.totalUploadBytes = this.trafficHistory.totalUpload;
+    this.totalDownloadBytes = this.trafficHistory.totalDownload;
+    this.uploadWaveHistory = this.uploadWaveHistory.slice(1).concat([this.currentUploadSpeed]);
+    this.downloadWaveHistory = this.downloadWaveHistory.slice(1).concat([this.currentDownloadSpeed]);
+    return data.elapsedMs;
+  }
+
+  private resetLiveConnections(): void {
+    this.liveConnections = [];
+    this.recentRequests = ConnectionMonitor.markClosed(this.recentRequests);
+  }
+
+  clearClosedRequests(): void {
+    this.recentRequests = this.recentRequests.filter((item: TrackerRecordItem): boolean => item.isActive);
+    this.recentRequestsCount = this.recentRequests.length;
+    this.notify(false);
+  }
+
   private markVpnDisconnected(message: string): void {
+    this.invalidateLiveConfig();
     this.isRunning = false;
     this.vpnEnabled = false;
     this.managedRuntime = false;
     this.coreStatus = 'disconnected';
     this.core.setVpnTunnelActive(false);
     this.core.setRuntimeProxyPort(0);
-    this.currentUploadSpeed = 0;
-    this.currentDownloadSpeed = 0;
-    this.liveConnections = [];
-    this.lastTrafficSampleAt = 0;
+    this.interruptTraffic();
+    this.resetLiveConnections();
     this.liveStatsFailureCount = 0;
     this.lastSystemVpnCheckAt = 0;
     this.lastOperationError = message;
@@ -1307,10 +1741,12 @@ export class AppStateStore {
       return;
     }
     this.isPollingLiveStats = true;
+    const epoch: number = this.trafficPollEpoch;
     try {
       this.reportBackgroundError();
       const status: LexiVpnRuntimeStatus = this.vpnManager.getRuntimeStatus();
       if (status.status === 'stopped' || status.status === 'error') {
+        this.invalidateLiveConfig();
         this.isRunning = false;
         this.vpnEnabled = false;
         this.managedRuntime = false;
@@ -1318,8 +1754,8 @@ export class AppStateStore {
         this.core.setVpnTunnelActive(false);
         this.core.setRuntimeProxyPort(0);
         this.vpnManager.stopKeepAlive();
-        this.currentUploadSpeed = 0;
-        this.currentDownloadSpeed = 0;
+        this.interruptTraffic();
+        this.resetLiveConnections();
         if (status.error.length > 0) {
           this.lastOperationError = status.error;
         }
@@ -1328,7 +1764,7 @@ export class AppStateStore {
       }
       if (Date.now() - this.lastSystemVpnCheckAt >= 5000) {
         const active: boolean = await this.vpnManager.systemVpnIsActive();
-        if (this.isVpnTransitioning || !this.isRunning ||
+        if (epoch !== this.trafficPollEpoch || this.isVpnTransitioning || !this.isRunning ||
           this.vpnManager.getRuntimeStatus().sessionId !== status.sessionId) { return; }
         this.lastSystemVpnCheckAt = Date.now();
         if (!active) {
@@ -1344,88 +1780,22 @@ export class AppStateStore {
         }
       }
       const snap: LexiControllerTraffic = await this.vpnManager.getConnectionsSnapshot();
+      // A late response must not restore rows from a stopped or replaced tunnel.
+      if (epoch !== this.trafficPollEpoch || !this.isAppInForeground || this.isVpnTransitioning || !this.isRunning ||
+        this.vpnManager.getRuntimeStatus().sessionId !== status.sessionId) { return; }
       this.liveStatsFailureCount = 0;
       const now: number = Date.now();
-      const validWindow: boolean = this.lastTrafficSampleAt > 0 &&
-        now > this.lastTrafficSampleAt &&
-        now - this.lastTrafficSampleAt < 10000 &&
-        snap.uploadTotal >= this.lastUploadTotalSample &&
-        snap.downloadTotal >= this.lastDownloadTotalSample;
-      const elapsedSec: number = Math.max(0.001, (now - this.lastTrafficSampleAt) / 1000);
-      const upSpeed: number = validWindow ? (snap.uploadTotal - this.lastUploadTotalSample) / elapsedSec : 0;
-      const downSpeed: number = validWindow ? (snap.downloadTotal - this.lastDownloadTotalSample) / elapsedSec : 0;
-      this.currentUploadSpeed = Math.max(0, Math.round(upSpeed));
-      this.currentDownloadSpeed = Math.max(0, Math.round(downSpeed));
-      this.peakUploadSpeed = Math.max(this.peakUploadSpeed, this.currentUploadSpeed);
-      this.peakDownloadSpeed = Math.max(this.peakDownloadSpeed, this.currentDownloadSpeed);
-      this.totalUploadBytes = snap.uploadTotal;
-      this.totalDownloadBytes = snap.downloadTotal;
-      this.lastUploadTotalSample = snap.uploadTotal;
-      this.lastDownloadTotalSample = snap.downloadTotal;
-      this.lastTrafficSampleAt = now;
-      this.uploadWaveHistory = this.uploadWaveHistory.slice(1).concat([this.currentUploadSpeed]);
-      this.downloadWaveHistory = this.downloadWaveHistory.slice(1).concat([this.currentDownloadSpeed]);
+      const elapsedMs: number = this.updateTraffic(status.sessionId, now, snap);
 
-      const mappedConnections: TrackerRecordItem[] = [];
-      for (let i: number = 0; i < snap.connections.length; i++) {
-        const entry: Record<string, Object> = snap.connections[i];
-        const metaRaw: Object | undefined = entry['metadata'];
-        const meta: Record<string, Object> = (metaRaw !== undefined && metaRaw !== null && typeof metaRaw === 'object')
-          ? (metaRaw as Record<string, Object>)
-          : ({} as Record<string, Object>);
-        const chainsRaw: Object[] = Array.isArray(entry['chains']) ? (entry['chains'] as Object[]) : [];
-        const chainStrings: string[] = chainsRaw.map((c: Object): string => String(c));
-        const exitNode: string = chainStrings.length > 0 ? chainStrings[chainStrings.length - 1] : 'DIRECT';
-        const netUpper: string = String(meta['network'] ?? 'TCP').toUpperCase();
-        const netType: 'TCP' | 'UDP' = netUpper === 'UDP' ? 'UDP' : 'TCP';
-        const srcName: string = String(meta['process'] ?? meta['sourceIP'] ?? 'System');
-        const dstIp: string = String(meta['destinationIP'] ?? '');
-        const hostName: string = String(meta['host'] ?? (dstIp.length > 0 ? dstIp : 'unknown'));
-        const item: TrackerRecordItem = {
-          id: String(entry['id'] ?? `${i}`),
-          sourceProcess: srcName,
-          sourceIconLetter: srcName.length > 0 ? srcName.substring(0, 1).toUpperCase() : 'S',
-          targetHost: hostName,
-          destinationIp: dstIp,
-          network: netType,
-          ruleName: String(entry['rule'] ?? 'MATCH'),
-          rulePayload: String(entry['rulePayload'] ?? ''),
-          exitNodeName: exitNode,
-          exitRegionCode: YamlProfileParser.inferRegionFromName(exitNode),
-          downloadBytes: Number(entry['download'] ?? 0),
-          uploadBytes: Number(entry['upload'] ?? 0),
-          downloadSpeed: 0,
-          uploadSpeed: 0,
-          startTimeText: String(entry['start'] ?? ''),
-          durationSeconds: 0,
-          asnInfo: String(meta['type'] ?? ''),
-          proxyChain: chainStrings,
-          isActive: true
-        };
-        mappedConnections.push(item);
-      }
-      this.liveConnections = mappedConnections;
-      if (mappedConnections.length > 0) {
-        const seenIds: Set<string> = new Set<string>();
-        for (let i: number = 0; i < this.recentRequests.length; i++) {
-          seenIds.add(this.recentRequests[i].id);
-        }
-        const newlyAdded: TrackerRecordItem[] = [];
-        for (let i: number = 0; i < mappedConnections.length; i++) {
-          const item: TrackerRecordItem = mappedConnections[i];
-          if (!seenIds.has(item.id)) {
-            seenIds.add(item.id);
-            newlyAdded.push(item);
-          }
-        }
-        if (newlyAdded.length > 0) {
-          this.recentRequests = newlyAdded.concat(this.recentRequests).slice(0, 200);
-        }
-      }
+      const snapshot: ConnectionSnapshot = ConnectionMonitor.sample(
+        snap.connections, this.liveConnections, this.recentRequests, now, elapsedMs);
+      this.liveConnections = snapshot.active;
+      this.recentRequests = snapshot.recent;
       this.recentRequestsCount = this.recentRequests.length;
       this.dnsQueriesCount = this.dnsQueries.length;
       this.notifyLiveStats();
     } catch (error) {
+      if (epoch !== this.trafficPollEpoch || !this.isAppInForeground || !this.isRunning) { return; }
       this.liveStatsFailureCount++;
       const status: LexiVpnRuntimeStatus = this.vpnManager.getRuntimeStatus();
       // Keep a single transient query failure from clearing a live tunnel, but
@@ -1538,6 +1908,57 @@ export class AppStateStore {
     this.notify();
   }
 
+  setAppAccessBatchSelected(bundleNames: string[], nextSelected: boolean): number {
+    if (this.isVpnTransitioning || bundleNames.length === 0) {
+      return 0;
+    }
+    const targetSet: Set<string> = new Set<string>(bundleNames);
+    let changed: number = 0;
+    for (let i: number = 0; i < this.appAccessList.length; i++) {
+      const entry: AppAccessItem = this.appAccessList[i];
+      if (targetSet.has(entry.bundleName) && entry.isSelected !== nextSelected) {
+        entry.isSelected = nextSelected;
+        changed++;
+      }
+    }
+    if (changed > 0) {
+      this.notify();
+    }
+    return changed;
+  }
+
+  setAllAppAccessSelected(nextSelected: boolean): number {
+    if (this.isVpnTransitioning || this.appAccessList.length === 0) {
+      return 0;
+    }
+    let changed: number = 0;
+    for (let i: number = 0; i < this.appAccessList.length; i++) {
+      if (this.appAccessList[i].isSelected !== nextSelected) {
+        this.appAccessList[i].isSelected = nextSelected;
+        changed++;
+      }
+    }
+    if (changed > 0) {
+      this.notify();
+    }
+    return changed;
+  }
+
+  clearAppAccessList(onlyUnselected: boolean = false): number {
+    if (this.isVpnTransitioning || this.appAccessList.length === 0) {
+      return 0;
+    }
+    const before: number = this.appAccessList.length;
+    this.appAccessList = onlyUnselected
+      ? this.appAccessList.filter((app: AppAccessItem): boolean => app.isSelected)
+      : [];
+    const removed: number = before - this.appAccessList.length;
+    if (removed > 0) {
+      this.notify();
+    }
+    return removed;
+  }
+
   importAppAccessBatch(entries: LexiAppPresetItem[]): number {
     if (this.isVpnTransitioning || entries.length === 0) {
       return 0;
@@ -1597,6 +2018,7 @@ export class AppStateStore {
   }
 
   async toggleRunningAsync(reconnect: boolean = false): Promise<boolean> {
+    if (this.startupTask) { await this.startupTask; }
     if (this.isVpnTransitioning) {
       return this.isRunning;
     }
@@ -1628,35 +2050,39 @@ export class AppStateStore {
         this.notify(false);
         return false;
       }
-      let yamlToRun: string = this.buildVpnRuntimeYaml(profile.yamlContent);
-      if ((this.chainConnected || this.isChainConnecting) && this.getProxyChainValidationError().length === 0) {
-        const compiled: LexiChainBuildResult = ProxyChainConfig.build(yamlToRun,
-          this.isChainConnecting ? this.getProxyChainDraft().nodeNames : this.connectedChainNames);
-        if (compiled.errorMessage.length === 0 && compiled.yamlContent.length > 0) {
-          yamlToRun = compiled.yamlContent;
-        }
+      let tunnel: TunnelPlan;
+      try {
+        tunnel = this.prepareTunnel(profile, this.isChainConnecting && !this.chainConnected);
+      } catch (error) {
+        this.lastOperationError = error instanceof Error ? error.message : String(error);
+        this.notify(false);
+        return false;
       }
-      const selectedMap: Record<string, string> = this.buildSelectedMap(yamlToRun, profile.id);
 
       this.isVpnTransitioning = true;
       this.coreStatus = 'connecting';
+      this.invalidateLiveConfig();
       this.notify(false);
       try {
-        await this.vpnManager.startVpn(yamlToRun, selectedMap, this.getAppAccessPolicy(), this.getTunSettings());
+        await this.vpnManager.startVpn(tunnel.yaml, tunnel.selected, this.getAppAccessPolicy(), this.getTunSettings());
         this.isRunning = true;
         this.vpnEnabled = true;
         this.managedRuntime = true;
         this.coreStatus = 'connected';
         this.core.setVpnTunnelActive(true);
-        await this.syncLiveRuntimeProxyPortAsync();
+        this.core.setSystemTunFallbackAllowed(this.isSelfCoveredByVpn());
+        this.core.setRuntimeProxyPort(this.mixedPort);
         const startedAt: number = this.vpnManager.getSessionStartedAt();
         this.runTimeSeconds = startedAt > 0 ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : 0;
-        this.lastTrafficSampleAt = 0;
-        this.lastUploadTotalSample = 0;
-        this.lastDownloadTotalSample = 0;
+        this.beginTrafficSession(this.vpnManager.getRuntimeStatus().sessionId);
         this.appendLog('info', 'Core', 'Runtime', `VPN TUN & mihomo connected (${this.vpnManager.getKeepAliveStatus()})`);
+        this.isVpnTransitioning = false;
         this.notify();
-        this.refreshOutboundAndServices();
+        this.syncLiveRuntimeProxyPortAsync().then((): void => {
+          this.refreshOutboundAndServices();
+        }).catch((): void => {
+          this.refreshOutboundAndServices();
+        });
         return true;
       } catch (err) {
         this.isRunning = false;
@@ -1682,6 +2108,7 @@ export class AppStateStore {
         this.lastOperationError = err instanceof Error ? err.message : String(err);
         this.appendLog('error', 'VPN', 'Stop', this.lastOperationError);
       } finally {
+        this.invalidateLiveConfig();
         this.isVpnTransitioning = false;
         this.isRunning = false;
         this.vpnEnabled = false;
@@ -1690,9 +2117,8 @@ export class AppStateStore {
         this.core.setVpnTunnelActive(false);
         this.core.setRuntimeProxyPort(0);
         this.runTimeSeconds = 0;
-        this.currentUploadSpeed = 0;
-        this.currentDownloadSpeed = 0;
-        this.liveConnections = [];
+        this.interruptTraffic();
+        this.resetLiveConnections();
         this.chainConnected = false;
         this.connectedChainNames = [];
         this.appendLog('info', 'VPN', 'LexiVpnExtension', 'VPN stopped');
@@ -1752,77 +2178,36 @@ export class AppStateStore {
     this.notify(false);
   }
 
-  private async applyOutboundModeWhileVpnRunningAsync(mode: OutboundModeType, needDisconnectChain: boolean): Promise<void> {
-    try {
-      if (needDisconnectChain) {
-        const err: string = await this.disconnectProxyChainAsync();
-        if (err.length > 0) {
-          this.lastOperationError = err;
-          this.notify(false);
-          return;
-        }
-      }
-      const profile: ProfileSubscriptionModel | null = this.getCurrentProfile();
-      if (profile === null) { throw new Error('当前配置不存在'); }
-      const yaml: string = this.buildVpnRuntimeYaml(profile.yamlContent);
-      await this.vpnManager.reloadRuntimeConfig(
-        yaml,
-        this.buildSelectedMap(yaml, profile.id),
-        mode,
-        '',
-        '',
-        this.autoCloseConnections
-      );
-      if (mode === 'global') {
-        const globalTarget: string = this.resolvePreferredGlobalTarget();
-        if (globalTarget.length > 0) {
-          await this.vpnManager.selectProxy('GLOBAL', globalTarget);
-          this.rememberProxySelection('GLOBAL', globalTarget);
-        }
-      }
-      if (this.autoCloseConnections) {
-        try {
-          await this.vpnManager.closeAllConnections();
-        } catch (_closeErr) {
-          // ignore benign close errors
-        }
-        this.liveConnections = [];
-      }
-      this.notify();
-      this.refreshOutboundAndServices();
-    } catch (err) {
-      this.lastOperationError = err instanceof Error ? err.message : String(err);
-      this.notify(false);
+  async setOutboundMode(mode: OutboundModeType): Promise<string> {
+    if (this.routeBusy) {
+      return this.localeLang === 'en_US' ? 'Connection update in progress.' : '正在更新连接，请稍后再试。';
     }
-  }
-
-  setOutboundMode(mode: OutboundModeType): void {
-    if (this.isChainConnecting || this.isVpnTransitioning) { return; }
     this.lastOperationError = '';
-    if (this.outboundMode === mode) {
-      return;
-    }
+    if (this.outboundMode === mode) { return ''; }
     if (this.isRunning && this.hasManagedRuntime()) {
-      const wasChained: boolean = this.chainConnected;
-      this.outboundMode = mode;
-      this.appendLog('info', 'Config', 'Mode', `Outbound mode set to ${mode}`);
-      this.notify();
-      this.applyOutboundModeWhileVpnRunningAsync(mode, wasChained);
-      return;
+      const profile: ProfileSubscriptionModel | null = this.getCurrentProfile();
+      if (!profile) {
+        this.lastOperationError = this.localeLang === 'en_US' ? 'Profile unavailable.' : '当前配置不存在';
+        return this.lastOperationError;
+      }
+      const change: ManagedRouteChange = this.chainConnected ? this.leavingRoute(mode) :
+        { kind: 'mode', mode: mode, group: '', pick: '' };
+      return this.applyManagedRoute(profile, change);
     }
     if (this.chainConnected) {
       const error: string = this.disconnectProxyChain();
-      if (error.length > 0) { this.lastOperationError = error; return; }
+      if (error.length > 0) { this.lastOperationError = error; return error; }
     }
     if (this.isRunning) {
       const error: string = this.core.execute(CoreMethodNames.CONFIG_UPDATE, JSON.stringify({ mode: mode }));
-      if (error.length > 0) { this.lastOperationError = error; return; }
+      if (error.length > 0) { this.lastOperationError = error; return error; }
     }
     this.outboundMode = mode;
     if (this.isRunning) {
-      this.appendLog('info', 'Config', 'Mode', `Outbound mode set to ${mode}`);
+      this.appendLog('info', 'Config', 'Mode', 'Outbound mode set to ' + mode);
     }
     this.notify();
+    return '';
   }
 
   private refreshOutboundAndServices(): void {
@@ -1892,6 +2277,10 @@ export class AppStateStore {
     }
     const activeNode: ProxyNodeItem | null = this.getActiveSelectedProxyNode();
     return activeNode !== null ? activeNode.name : '';
+  }
+
+  getConnectedChainNames(): string[] {
+    return this.chainConnected ? this.connectedChainNames.slice() : [];
   }
 
   getKeepAliveStatus(): string {
@@ -2077,6 +2466,7 @@ export class AppStateStore {
   }
 
   getActiveSelectedProxyNode(): ProxyNodeItem | null {
+    if (!this.proxyNodes.length && !this.proxyGroups.length) { return null; }
     const draft: LexiProxyChainDraft = this.getProxyChainDraft();
     let candidateName: string = '';
     if (this.outboundMode === 'global') {
@@ -2102,8 +2492,8 @@ export class AppStateStore {
         return exact;
       }
     }
-    const imported: ProxyNodeItem[] = this.getImportedProfileNodes();
-    return imported.length > 0 ? imported[0] : null;
+    return this.proxyNodes.find((node: ProxyNodeItem): boolean =>
+      node.port > 0 && node.providerName !== 'Group' && node.name !== 'DIRECT' && node.name !== 'REJECT') ?? null;
   }
 
   getProxyChainDraft(): LexiProxyChainDraft {
@@ -2128,23 +2518,123 @@ export class AppStateStore {
       }
     }
     const draft: LexiProxyChainDraft = { profileId: this.currentProfileId, targetGroup: defaultGroup, nodeNames: [] };
-    if (this.currentProfileId.length > 0) { this.chains.push(draft); }
+    if (this.currentProfileId.length > 0 && !this.startupTask) { this.chains.push(draft); }
     return draft;
+  }
+
+  private liveChainPlan(): ProxyChainPlan | undefined {
+    if (!this.chainConnected) { return undefined; }
+    const global: boolean = this.connectedChainGroup === 'GLOBAL' || this.connectedChainMode === 'global';
+    return {
+      label: '', mode: global ? 'global' : 'rule', targetGroup: global ? '' : this.connectedChainGroup,
+      nodeNames: this.connectedChainNames.slice()
+    };
+  }
+
+  private chainDraftPlan(): ProxyChainPlan {
+    const draft: LexiProxyChainDraft = this.getProxyChainDraft();
+    const global: boolean = this.outboundMode === 'global';
+    return {
+      label: '', mode: global ? 'global' : 'rule', targetGroup: global ? '' : draft.targetGroup,
+      nodeNames: draft.nodeNames.slice()
+    };
+  }
+
+  openChainLibrary(): ChainLibrary | null {
+    const profile: ProfileSubscriptionModel | null = this.getCurrentProfile();
+    if (!profile) { return null; }
+    const en: boolean = this.localeLang === 'en_US';
+    const stale: string = en ? 'Profile or chain changed. Reopen saved plans.' : '配置或代理链已变更，请重新打开方案。';
+    const yaml: string = profile.yamlContent;
+    const mode: OutboundModeType = this.outboundMode;
+    const catalog: ChainCatalog = new ChainCatalog(this.proxyNodes, this.proxyGroups);
+    const draft: ProxyChainPlan = this.chainDraftPlan();
+    const live: ProxyChainPlan | undefined = this.liveChainPlan();
+    const before: string = JSON.stringify(draft);
+    const running: string = JSON.stringify(live ?? null);
+    const saved: string = JSON.stringify(profile.savedChains ?? []);
+    let consumed: boolean = false;
+    const current = (): boolean => !consumed && this.getCurrentProfile() === profile && this.outboundMode === mode &&
+      profile.yamlContent === yaml && JSON.stringify(profile.savedChains ?? []) === saved &&
+      JSON.stringify(this.chainDraftPlan()) === before && JSON.stringify(this.liveChainPlan() ?? null) === running;
+    const guard = (): string => {
+      if (!current()) { return stale; }
+      if (profile.isUpdating || this.restoring || this.routeBusy) {
+        return en ? 'Wait for the current update to finish.' : '请等待当前更新完成后重试。';
+      }
+      return '';
+    };
+    const validate = (plan: ProxyChainPlan): string => {
+      const check: string = guard();
+      if (check) { return check; }
+      if (!ChainPlans.shape(plan)) {
+        return en ? 'Choose a mode, a group and at least two different nodes.' : '请选择模式、策略组和至少两个不同的节点。';
+      }
+      const status: ChainStatus = catalog.inspect(plan);
+      if (!status.ready) { return ChainPlans.summary(status, en); }
+      const issue: string = ProxyChainConfig.validate(yaml, plan.nodeNames);
+      if (issue) {
+        return en ? 'Check the YAML for duplicate nodes or unsupported references.' : issue;
+      }
+      return '';
+    };
+    const finish = (): string => {
+      consumed = true;
+      this.notify();
+      return '';
+    };
+    return {
+      profile: profile.label, mode: mode, draft: draft, live: live, catalog: catalog, current: current,
+      saved: (profile.savedChains ?? []).map((plan: ProxyChainPlan): ProxyChainPlan => ChainPlans.copy(plan)),
+      save: (plan: ProxyChainPlan, replace: string): string => {
+        const plans: ProxyChainPlan[] = profile.savedChains ?? [];
+        const problem: string = guard() || ChainPlans.saveError(plans, plan.label, replace, en) || validate(plan);
+        if (problem) { return problem; }
+        const next: ProxyChainPlan[] = plans.filter((entry: ProxyChainPlan): boolean => entry.label !== replace);
+        profile.savedChains = [ChainPlans.copy(plan)].concat(next);
+        return finish();
+      },
+      remove: (label: string): string => {
+        const problem: string = guard();
+        if (problem) { return problem; }
+        const plans: ProxyChainPlan[] = profile.savedChains ?? [];
+        const next: ProxyChainPlan[] = plans.filter((entry: ProxyChainPlan): boolean => entry.label !== label);
+        if (next.length === plans.length) { return stale; }
+        profile.savedChains = next.length ? next : undefined;
+        return finish();
+      },
+      use: (plan: ProxyChainPlan): string => {
+        const problem: string = validate(plan);
+        if (problem) { return problem; }
+        if (mode !== plan.mode) {
+          if (plan.mode === 'global') { return en ? 'Switch to Global mode first.' : '请先切换到全局模式。'; }
+          return en ? 'Switch to Rule mode first.' : '请先切换到规则模式。';
+        }
+        const target: LexiProxyChainDraft = this.getProxyChainDraft();
+        if (plan.mode === 'rule') { target.targetGroup = plan.targetGroup; }
+        target.nodeNames = plan.nodeNames.slice();
+        return finish();
+      }
+    };
   }
 
   getChainCandidates(): ProxyNodeItem[] {
     const draft: LexiProxyChainDraft = this.getProxyChainDraft();
-    const group: ProxyGroupItem | undefined = this.proxyGroups.find((candidate: ProxyGroupItem): boolean => candidate.name === draft.targetGroup);
-    return this.proxyNodes.filter((node: ProxyNodeItem): boolean => node.port > 0 && node.providerName !== 'Group' &&
-      (this.outboundMode === 'global' || (group !== undefined && group.nodeNames.includes(node.name))));
+    if (this.outboundMode === 'global') { return this.getImportedProfileNodes(); }
+    const group: ProxyGroupItem | undefined = this.proxyGroups.find((candidate: ProxyGroupItem): boolean =>
+      candidate.name === draft.targetGroup && candidate.groupType === 'Selector');
+    if (!group) { return []; }
+    const members: Set<string> = new Set<string>(group.nodeNames);
+    return this.proxyNodes.filter((node: ProxyNodeItem): boolean =>
+      node.port > 0 && node.providerName !== 'Group' && members.has(node.name));
   }
 
   addProxyChainNode(nodeName: string): string {
-    if (this.isChainConnecting || this.isVpnTransitioning) { return '正在应用代理链，请稍后修改'; }
+    if (this.routeBusy) { return this.localeLang === 'en_US' ? 'Wait for the current connection update.' : '正在应用代理链，请稍后修改'; }
     const draft: LexiProxyChainDraft = this.getProxyChainDraft();
-    if (draft.nodeNames.includes(nodeName)) { return '不能重复添加同一个节点'; }
+    if (draft.nodeNames.includes(nodeName)) { return this.localeLang === 'en_US' ? 'This node is already in the chain.' : '不能重复添加同一个节点'; }
     if (!this.getChainCandidates().some((node: ProxyNodeItem): boolean => node.name === nodeName)) {
-      return '只能添加当前代理组中的独立代理节点';
+      return this.localeLang === 'en_US' ? 'Choose a single node in the selected group.' : '只能添加当前代理组中的独立代理节点';
     }
     draft.nodeNames = draft.nodeNames.concat([nodeName]);
     this.notify();
@@ -2152,7 +2642,7 @@ export class AppStateStore {
   }
 
   moveProxyChainNode(fromIndex: number, toIndex: number): void {
-    if (this.isChainConnecting || this.isVpnTransitioning) { return; }
+    if (this.routeBusy) { return; }
     const draft: LexiProxyChainDraft = this.getProxyChainDraft();
     if (fromIndex < 0 || fromIndex >= draft.nodeNames.length || toIndex < 0 || toIndex >= draft.nodeNames.length) { return; }
     const next: string[] = draft.nodeNames.slice();
@@ -2163,14 +2653,14 @@ export class AppStateStore {
   }
 
   removeProxyChainNode(nodeName: string): void {
-    if (this.isChainConnecting || this.isVpnTransitioning) { return; }
+    if (this.routeBusy) { return; }
     const draft: LexiProxyChainDraft = this.getProxyChainDraft();
     draft.nodeNames = draft.nodeNames.filter((candidate: string): boolean => candidate !== nodeName);
     this.notify();
   }
 
   setProxyChainGroup(groupName: string): string {
-    if (this.isChainConnecting || this.isVpnTransitioning) { return '正在应用代理链，请稍后修改'; }
+    if (this.routeBusy) { return this.localeLang === 'en_US' ? 'Wait for the current connection update.' : '正在应用代理链，请稍后修改'; }
     if (this.getProxyChainDraft().targetGroup === groupName) { return ''; }
     if (this.chainConnected) {
       if (this.hasManagedRuntime()) {
@@ -2188,7 +2678,7 @@ export class AppStateStore {
   }
 
   clearProxyChain(): string {
-    if (this.isChainConnecting || this.isVpnTransitioning) { return '正在应用代理链，请稍后修改'; }
+    if (this.routeBusy) { return this.localeLang === 'en_US' ? 'Wait for the current connection update.' : '正在应用代理链，请稍后修改'; }
     if (this.chainConnected) {
       if (this.hasManagedRuntime()) {
         this.disconnectProxyChainAsync();
@@ -2202,25 +2692,95 @@ export class AppStateStore {
     return '';
   }
 
+  private chainPreviewError(): LexiChainBuildResult {
+    return { yamlContent: '', errorMessage: this.localeLang === 'en_US' ?
+      'Cannot build the chain. Check the YAML, node names and references.' : '无法生成代理链，请检查 YAML、节点名称和引用。' };
+  }
+
+  // The confirmation dialog, the workers and the copy action must agree on
+  // one configuration. Latency samples and traffic updates do not invalidate it.
+  openChainPreview(): ChainPreview | null {
+    const profile: ProfileSubscriptionModel | null = this.getCurrentProfile();
+    if (!profile) { return null; }
+    const original: string = profile.yamlContent;
+    const nodes: ProxyNodeItem[] = this.proxyNodes;
+    const draft: ProxyChainPlan = this.chainDraftPlan();
+    const exit: string = draft.nodeNames[draft.nodeNames.length - 1] ?? '';
+    const group: string = draft.mode === 'global' ? 'GLOBAL' : draft.targetGroup;
+    const stamp = (): string => {
+      const state: ChainPreviewState = {
+        policy: this.networkPolicy(''), live: this.liveChainPlan(),
+        selections: this.selections.filter((s: LexiSavedProxySelection): boolean => s.profileId === profile.id),
+        groups: this.proxyGroups.map((g: ProxyGroupItem): string[] => [g.name, g.selectedName])
+      };
+      return JSON.stringify(state);
+    };
+    const originalStamp: string = stamp();
+    const current = (): boolean => this.getCurrentProfile() === profile && profile.yamlContent === original &&
+      this.proxyNodes === nodes && ChainPlans.sameRoute(draft, this.chainDraftPlan()) && stamp() === originalStamp;
+    const stale: LexiChainBuildResult = { yamlContent: '', errorMessage: this.localeLang === 'en_US' ?
+      'Profile, draft or settings changed. Open a new preview.' : '配置、草稿或设置已变更，请重新预览。' };
+    return {
+      current: current,
+      build: async (): Promise<LexiChainBuildResult> => {
+        if (!current()) { return stale; }
+        try {
+          const source: RuntimeProfile = await ProfileAnalysis.source(original);
+          if (!current()) { return stale; }
+          const policy: LexiRuntimePolicy = this.runtimePolicy(source.parsed, profile.id, exit, group);
+          const result: LexiChainBuildResult = await ProfileAnalysis.renderChain(source.yaml, policy, draft.nodeNames);
+          if (!current()) { return stale; }
+          return result.errorMessage && this.localeLang === 'en_US' ? this.chainPreviewError() : result;
+        } catch (_error) { return this.chainPreviewError(); }
+      }
+    };
+  }
+
   buildProxyChainPreview(): LexiChainBuildResult {
     const profile: ProfileSubscriptionModel | null = this.getCurrentProfile();
-    if (profile === null) { return { yamlContent: '', errorMessage: '请先添加配置' }; }
+    if (profile === null) { return { yamlContent: '', errorMessage: this.localeLang === 'en_US' ? 'Add a profile first.' : '请先添加配置' }; }
     const names: string[] = this.getProxyChainDraft().nodeNames;
     const exit: string = names.length > 0 ? names[names.length - 1] : '';
-    return ProxyChainConfig.build(this.runtimeYaml(profile.yamlContent, exit), names);
+    try {
+      const result: LexiChainBuildResult = ProxyChainConfig.build(this.runtimeYaml(profile.yamlContent, exit), names);
+      if (!result.errorMessage || this.localeLang !== 'en_US') { return result; }
+    } catch (_error) {
+      // A malformed profile must not throw from an ArkUI render or expose its contents.
+    }
+    return this.chainPreviewError();
   }
 
   getProxyChainValidationError(): string {
-    if (this.outboundMode === 'direct') { return '直连模式无法使用链式代理，请切换为规则或全局模式'; }
+    return this.proxyChainSelectionError() || this.buildProxyChainPreview().errorMessage;
+  }
+
+  async checkChainDraftAsync(): Promise<string> {
+    const selection: string = this.proxyChainSelectionError();
+    if (selection) { return selection; }
+    const profile: ProfileSubscriptionModel | null = this.getCurrentProfile();
+    const en: boolean = this.localeLang === 'en_US';
+    if (!profile) { return en ? 'Add a profile first.' : '请先添加配置'; }
+    const text: string = profile.yamlContent;
+    const draft: ProxyChainPlan = this.chainDraftPlan();
+    const error: string = await ProfileAnalysis.chainError(text, draft.nodeNames);
+    if (this.getCurrentProfile() !== profile || profile.yamlContent !== text ||
+      this.outboundMode !== draft.mode || !ChainPlans.sameRoute(draft, this.chainDraftPlan())) {
+      return en ? 'The chain draft changed.' : '代理链草稿已变更。';
+    }
+    return en && error ? 'Check the YAML for duplicate nodes or unsupported references.' : error;
+  }
+
+  private proxyChainSelectionError(): string {
+    if (this.outboundMode === 'direct') { return this.localeLang === 'en_US' ? 'Switch from Direct to Rule or Global to use a chain.' : '直连模式无法使用链式代理，请切换为规则或全局模式'; }
     const draft: LexiProxyChainDraft = this.getProxyChainDraft();
-    if (draft.nodeNames.length < 2) { return '至少添加两个节点'; }
+    if (draft.nodeNames.length < 2) { return this.localeLang === 'en_US' ? 'Select at least two nodes.' : '至少添加两个节点'; }
     if (this.outboundMode === 'rule') {
       const group: ProxyGroupItem | undefined = this.proxyGroups.find((candidate: ProxyGroupItem): boolean => candidate.name === draft.targetGroup);
-      if (group === undefined || group.groupType !== 'Selector') { return '请选择一个手动选择代理组'; }
+      if (group === undefined || group.groupType !== 'Selector') { return this.localeLang === 'en_US' ? 'Choose a manual group or repair your draft under Plans.' : '请选择一个手动选择代理组'; }
     }
-    const candidates: string[] = this.getChainCandidates().map((node: ProxyNodeItem): string => node.name);
-    if (draft.nodeNames.some((name: string): boolean => !candidates.includes(name))) { return '链中包含已失效或不属于当前代理组的节点，请移除后重选'; }
-    return this.buildProxyChainPreview().errorMessage;
+    const candidates: Set<string> = new Set<string>(this.getChainCandidates().map((node: ProxyNodeItem): string => node.name));
+    if (draft.nodeNames.some((name: string): boolean => !candidates.has(name))) { return this.localeLang === 'en_US' ? 'Nodes are unavailable or outside the group. Repair the draft under Plans.' : '链中包含已失效或不属于当前代理组的节点，请移除后重选'; }
+    return '';
   }
 
   getProxyChainUdpWarning(): string {
@@ -2229,7 +2789,10 @@ export class AppStateStore {
       const node: ProxyNodeItem | null = this.getNodeByName(name);
       return node !== null && (!node.udp || node.protocol.toLowerCase() === 'http');
     });
-    return limited.length > 0 ? '链中存在仅支持 TCP 或关闭 UDP 的节点：' + limited.join('、') + '。不支持的 UDP 将被拒绝，不会回落直连。' : '';
+    if (!limited.length) { return ''; }
+    return this.localeLang === 'en_US' ?
+      'UDP is unavailable on ' + limited.join(', ') + '. Unsupported UDP traffic is blocked without a direct fallback.' :
+      '链中存在仅支持 TCP 或关闭 UDP 的节点：' + limited.join('、') + '。不支持的 UDP 将被拒绝，不会回落直连。';
   }
 
   isProxyChainDraftApplied(): boolean {
@@ -2250,27 +2813,20 @@ export class AppStateStore {
     }
     const profile: ProfileSubscriptionModel | null = this.getCurrentProfile();
     if (profile !== null) {
-      let yamlToRun: string = this.buildVpnRuntimeYaml(profile.yamlContent);
-      if ((this.chainConnected || this.isChainConnecting) && this.getProxyChainValidationError().length === 0) {
-        const compiled: LexiChainBuildResult = ProxyChainConfig.build(yamlToRun,
-          this.isChainConnecting ? this.getProxyChainDraft().nodeNames : this.connectedChainNames);
-        if (compiled.errorMessage.length === 0 && compiled.yamlContent.length > 0) {
-          yamlToRun = compiled.yamlContent;
-        }
-      }
-      const selectedMap: Record<string, string> = this.buildSelectedMap(yamlToRun, profile.id);
       try {
         if (await this.vpnManager.isSessionHealthy()) {
+          if (!this.isRunning || this.getCurrentProfile() !== profile || this.isChainConnecting || this.pendingProfileId) { return; }
+          const tunnel: TunnelPlan = this.prepareTunnel(profile, false);
           await this.vpnManager.reloadRuntimeConfig(
-            yamlToRun,
-            selectedMap,
+            tunnel.yaml,
+            tunnel.selected,
             this.outboundMode,
-            '',
-            '',
+            tunnel.group,
+            tunnel.exit,
             closeConnections
           );
           if (closeConnections) {
-            this.liveConnections = [];
+            this.resetLiveConnections();
           }
           this.refreshOutboundIp();
           return;
@@ -2288,35 +2844,124 @@ export class AppStateStore {
     this.notify(false);
   }
 
-  private async disconnectChainAndSelectAsync(targetGroup: string, nodeName: string): Promise<void> {
-    const profile: ProfileSubscriptionModel | null = this.getCurrentProfile();
-    if (profile === null) { return; }
-    const cleared: LexiChainBuildResult = ProxyChainConfig.build(this.runtimeYaml(profile.yamlContent), []);
-    const nextYaml: string = cleared.errorMessage.length === 0 && cleared.yamlContent.length > 0
-      ? cleared.yamlContent
-      : this.runtimeYaml(profile.yamlContent);
-    this.chainConnected = false;
-    this.connectedChainNames = [];
-    const selectedMap: Record<string, string> = this.buildSelectedMap(nextYaml, profile.id);
-    selectedMap[targetGroup] = nodeName;
-    try {
-      await this.vpnManager.reloadRuntimeConfig(nextYaml, selectedMap, this.outboundMode, targetGroup, nodeName);
-      this.liveConnections = [];
-      this.appendLog('info', 'ProxyChain', targetGroup, `已断开链式代理并切换为 ${nodeName}`);
-      this.refreshOutboundIp();
-    } catch (err) {
-      this.lastOperationError = err instanceof Error ? err.message : String(err);
+  // Stage the group choice, DNS path and (in global mode) actual exit in the
+  // same controller reload. Never publish an optimistic pick as a saved one.
+  private async applyManagedRoute(profile: ProfileSubscriptionModel, change: ManagedRouteChange): Promise<string> {
+    const en: boolean = this.localeLang === 'en_US';
+    if (this.routeBusy || this.restoring || this.updatingOverrides || profile.isUpdating) {
+      return en ? 'Connection update in progress.' : '正在更新连接，请稍后再试。';
     }
-    this.notify();
+    const chained: boolean = this.chainConnected;
+    const original: string = profile.yamlContent;
+    const selecting: boolean = change.kind === 'proxy';
+    const switchingMode: boolean = change.kind === 'mode';
+    const group: string = change.group;
+    const pick: string = change.pick;
+    const previous: OutboundModeType = this.outboundMode;
+    const mode: OutboundModeType = change.mode;
+    const running: boolean = this.isRunning;
+    const session: string = this.vpnManager.getRuntimeStatus().sessionId;
+    const current = (): boolean => this.getCurrentProfile() === profile && profile.yamlContent === original &&
+      this.outboundMode === previous && this.chainConnected === chained && this.isRunning === running &&
+      !this.isVpnTransitioning && this.vpnManager.getRuntimeStatus().sessionId === session;
+    const stale: string = en ? 'Profile or session changed. Please retry.' : '配置或连接状态已变更，请重试。';
+    if (chained) { this.isChainConnecting = true; }
+    if (switchingMode) { this.pendingOutboundMode = mode; }
+    if (selecting) {
+      this.pendingProxyGroup = group;
+      this.pendingProxyName = pick;
+    }
+    this.notify(false);
+    try {
+      const source: RuntimeProfile = await ProfileAnalysis.source(original);
+      if (!current()) { return stale; }
+      const selected: Record<string, string> = this.selectFromSummary(source.parsed, profile.id, false);
+      if (group) { selected[group] = pick; }
+      const leaf: string = switchingMode && mode === 'global' ?
+        this.resolvePreferredGlobalTarget(undefined, selected, true) :
+        this.resolveGroupLeafFromList(pick, this.proxyGroups, selected);
+      const syncGlobal: boolean = (selecting || switchingMode) && mode === 'global' && leaf.length > 0;
+      if (syncGlobal) { selected['GLOBAL'] = leaf; }
+      const preferred: string = this.resolvePreferredGlobalTarget(source.parsed, selected, true, mode);
+      const dns: string = syncGlobal && leaf !== 'DIRECT' && leaf !== 'REJECT' ? leaf : preferred;
+      const policy: LexiRuntimePolicy = this.networkPolicy(dns, profile.id);
+      policy.mode = mode;
+      policy.selections = selected;
+      const close: boolean = chained || this.autoCloseConnections;
+      let yaml: string = '';
+      if (chained) {
+        const cleared: LexiChainBuildResult = await ProfileAnalysis.renderChain(source.yaml, policy, []);
+        if (cleared.errorMessage || !cleared.yamlContent) { throw new Error(cleared.errorMessage); }
+        yaml = cleared.yamlContent;
+      } else {
+        // Preserve any dialer-proxy present in the subscription itself.
+        yaml = await ProfileAnalysis.attach(source.yaml, policy);
+      }
+      if (!current()) { return stale; }
+      if (running) {
+        if (switchingMode) {
+          const target: string = group || (syncGlobal ? 'GLOBAL' : '');
+          const value: string = group ? pick : (syncGlobal ? leaf : '');
+          await this.vpnManager.reloadRuntimeConfig(yaml, selected, mode, target, value, close, true);
+        } else if (close) {
+          await this.vpnManager.reloadRuntimeConfig(yaml, selected, mode, group, pick);
+        } else {
+          await this.vpnManager.reloadRuntimeConfig(yaml, selected, mode, group, pick, false);
+        }
+        if (!current()) { return stale; }
+      }
+      const target: ProxyGroupItem | undefined = this.proxyGroups.find((g: ProxyGroupItem): boolean => g.name === group);
+      if (selecting && target) { this.quickNodes.record(profile.id, group, target.selectedName, pick); }
+      if (group) { this.rememberProxySelection(group, pick); }
+      if (switchingMode) {
+        this.outboundMode = mode;
+        this.appendLog('info', 'Config', 'Mode', 'Outbound mode set to ' + mode);
+      }
+      if (syncGlobal) { this.rememberProxySelection('GLOBAL', leaf); }
+      if (selecting && target && (target.groupType === 'URLTest' || target.groupType === 'Fallback')) {
+        target.fixedName = pick;
+      }
+      this.lastOperationError = '';
+      if (chained) {
+        this.chainConnected = false;
+        this.connectedChainNames = [];
+        this.connectedChainGroup = '';
+        this.appendLog('info', 'ProxyChain', group, selecting ? '已断开链式代理并切换为 ' + pick : '已断开链式代理');
+      } else if (selecting) {
+        this.appendLog('info', 'Proxy', group, (en ? 'Selected ' : '已选择 ') + pick);
+      }
+      if (close) { this.resetLiveConnections(); }
+      this.notify();
+      if (this.isRunning) {
+        if (chained) { this.refreshOutboundIp(); }
+        else { this.refreshOutboundAndServices(); }
+      }
+      return '';
+    } catch (error) {
+      if (!current()) { return stale; }
+      const message: string = switchingMode ?
+        (en ? 'Mode change was not confirmed. Check the connection and retry.' : '内核未确认模式切换，请检查连接后重试。') :
+        chained ? (error instanceof Error ? error.message : String(error)) :
+        (en ? 'Proxy change was not confirmed. Check the connection and retry.' : '内核未确认节点切换，请检查连接后重试。');
+      this.lastOperationError = message;
+      this.appendLog('error', chained ? 'ProxyChain' : 'Proxy', group, message);
+      return message;
+    } finally {
+      if (chained) { this.isChainConnecting = false; }
+      this.pendingOutboundMode = '';
+      this.pendingProxyGroup = '';
+      this.pendingProxyName = '';
+      this.notify(false);
+    }
   }
 
   async connectProxyChainAsync(): Promise<string> {
-    if (this.isChainConnecting || this.isVpnTransitioning) { return '连接正在更新，请稍后重试'; }
-    const invalid: string = this.getProxyChainValidationError();
+    if (this.routeBusy) { return this.localeLang === 'en_US' ? 'Connection update in progress.' : '连接正在更新，请稍后重试'; }
+    const invalid: string = this.proxyChainSelectionError();
     if (invalid.length > 0) { return invalid; }
     if (!this.core.isReady()) { return this.core.getUnavailableReason(); }
     const profile: ProfileSubscriptionModel | null = this.getCurrentProfile();
-    if (profile === null) { return '请先添加配置'; }
+    if (profile === null) { return this.localeLang === 'en_US' ? 'Add a profile first.' : '请先添加配置'; }
     const draft: LexiProxyChainDraft = this.getProxyChainDraft();
     const chainNames: string[] = draft.nodeNames.slice();
     const compiled: LexiChainBuildResult = this.buildProxyChainPreview();
@@ -2341,7 +2986,6 @@ export class AppStateStore {
     this.notify(false);
     try {
       if (!this.isRunning) {
-        this.rememberProxySelection(targetGroup, exit);
         const started: boolean = await this.toggleRunningAsync();
         if (!started) {
           this.chainConnected = prevChainConnected;
@@ -2356,6 +3000,7 @@ export class AppStateStore {
         this.connectedChainNames = chainNames.slice();
         this.connectedChainGroup = targetGroup;
         this.connectedChainMode = this.outboundMode;
+        this.rememberProxySelection(targetGroup, exit);
         this.appendLog('info', 'ProxyChain', targetGroup, '已连接：' + chainNames.join(' → '));
         this.notify();
         return '';
@@ -2369,7 +3014,7 @@ export class AppStateStore {
       this.connectedChainGroup = targetGroup;
       this.connectedChainMode = this.outboundMode;
       this.rememberProxySelection(targetGroup, exit);
-      this.liveConnections = [];
+      this.resetLiveConnections();
       this.appendLog('info', 'ProxyChain', targetGroup, '已连接：' + chainNames.join(' → '));
       this.notify();
       this.refreshOutboundIp();
@@ -2396,11 +3041,12 @@ export class AppStateStore {
     if (!this.hasManagedRuntime()) {
       return this.disconnectProxyChain();
     }
-    if (this.isChainConnecting) { return ''; }
     const profile: ProfileSubscriptionModel | null = this.getCurrentProfile();
-    if (profile === null) { return '当前配置不存在'; }
-    const cleared: LexiChainBuildResult = ProxyChainConfig.build(this.runtimeYaml(profile.yamlContent), []);
-    if (cleared.errorMessage.length > 0) { return cleared.errorMessage; }
+    if (profile === null) { return this.localeLang === 'en_US' ? 'Profile unavailable.' : '当前配置不存在'; }
+    return this.applyManagedRoute(profile, this.leavingRoute(this.outboundMode));
+  }
+
+  private leavingRoute(mode: OutboundModeType): ManagedRouteChange {
     const groupName: string = this.connectedChainGroup.length > 0
       ? this.connectedChainGroup
       : (this.outboundMode === 'global' ? 'GLOBAL' : this.getProxyChainDraft().targetGroup);
@@ -2409,42 +3055,19 @@ export class AppStateStore {
       ? 'DIRECT'
       : (this.connectedChainNames.length > 0 ? this.connectedChainNames[0] : 'DIRECT');
 
-    this.isChainConnecting = true;
-    this.notify(false);
-    try {
-      const selectedMap: Record<string, string> = this.buildSelectedMap(cleared.yamlContent, profile.id);
-      selectedMap[groupName] = fallback;
-      if (this.isRunning) {
-        await this.vpnManager.reloadRuntimeConfig(cleared.yamlContent, selectedMap, this.outboundMode, groupName, fallback);
-      }
-      this.rememberProxySelection(groupName, fallback);
-      this.chainConnected = false;
-      this.connectedChainNames = [];
-      this.liveConnections = [];
-      this.appendLog('info', 'ProxyChain', groupName, '已断开链式代理');
-      this.notify();
-      if (this.isRunning) { this.refreshOutboundIp(); }
-      return '';
-    } catch (err) {
-      const msg: string = err instanceof Error ? err.message : String(err);
-      this.lastOperationError = msg;
-      this.appendLog('error', 'ProxyChain', groupName, '断开链式代理失败：' + msg);
-      return msg;
-    } finally {
-      this.isChainConnecting = false;
-      this.notify(false);
-    }
+    return { kind: mode === this.outboundMode ? 'leave' : 'mode', mode: mode, group: groupName, pick: fallback };
   }
 
   connectProxyChain(): string {
-    const invalid: string = this.getProxyChainValidationError();
+    const invalid: string = this.proxyChainSelectionError();
     if (invalid.length > 0) { return invalid; }
     if (!this.core.isReady()) { return this.core.getUnavailableReason(); }
-    if (!this.isRunning) { return '请先在仪表盘启动 VPN 连接，再连接代理链'; }
+    if (!this.isRunning) { return this.localeLang === 'en_US' ? 'Start the VPN from the dashboard first.' : '请先在仪表盘启动 VPN 连接，再连接代理链'; }
     const profile: ProfileSubscriptionModel | null = this.getCurrentProfile();
-    if (profile === null) { return '请先添加配置'; }
+    if (profile === null) { return this.localeLang === 'en_US' ? 'Add a profile first.' : '请先添加配置'; }
     const draft: LexiProxyChainDraft = this.getProxyChainDraft();
     const compiled: LexiChainBuildResult = this.buildProxyChainPreview();
+    if (compiled.errorMessage || !compiled.yamlContent) { return compiled.errorMessage || '无法生成代理链'; }
     const targetGroup: string = this.outboundMode === 'global' ? 'GLOBAL' : draft.targetGroup;
     const exit: string = draft.nodeNames[draft.nodeNames.length - 1];
     if (this.hasManagedRuntime()) {
@@ -2484,7 +3107,7 @@ export class AppStateStore {
   disconnectProxyChain(): string {
     if (!this.chainConnected) { return ''; }
     const profile: ProfileSubscriptionModel | null = this.getCurrentProfile();
-    if (profile === null) { return '当前配置不存在'; }
+    if (profile === null) { return this.localeLang === 'en_US' ? 'Profile unavailable.' : '当前配置不存在'; }
     const cleared: LexiChainBuildResult = ProxyChainConfig.build(this.runtimeYaml(profile.yamlContent), []);
     if (cleared.errorMessage.length > 0) { return cleared.errorMessage; }
     const group: ProxyGroupItem | undefined = this.proxyGroups.find((candidate: ProxyGroupItem): boolean => candidate.name === this.connectedChainGroup);
@@ -2512,7 +3135,7 @@ export class AppStateStore {
     this.chainConnected = false;
     this.connectedChainNames = [];
     const closeError: string = this.core.execute(CoreMethodNames.CONNECTION_CLOSE_ALL);
-    if (closeError.length === 0) { this.liveConnections = []; }
+    if (closeError.length === 0) { this.resetLiveConnections(); }
     this.appendLog('info', 'ProxyChain', this.connectedChainGroup, '已断开链式代理');
     this.notify();
     return closeError.length > 0 ? '链式代理已断开，但关闭旧连接失败：' + closeError : '';
@@ -2526,13 +3149,32 @@ export class AppStateStore {
     if (group !== undefined) { group.selectedName = nodeName; }
   }
 
+  private indexedNodes: ProxyNodeItem[] | null = null;
+  private nodeIndex: Map<string, ProxyNodeItem> = new Map<string, ProxyNodeItem>();
+  private indexedLength: number = 0;
+
   getNodeByName(name: string): ProxyNodeItem | null {
-    for (let i = 0; i < this.proxyNodes.length; i++) {
-      if (this.proxyNodes[i].name === name) {
-        return this.proxyNodes[i];
-      }
+    // Profiles replace the array; synthesized group nodes only append. Preserve first-match
+    // semantics without rescanning thousands of entries for every cell and every progress tick.
+    if (this.indexedNodes !== this.proxyNodes || this.indexedLength > this.proxyNodes.length) {
+      this.nodeIndex.clear();
+      this.indexedNodes = this.proxyNodes;
+      this.indexedLength = 0;
     }
-    return null;
+    while (this.indexedLength < this.proxyNodes.length) {
+      const node: ProxyNodeItem = this.proxyNodes[this.indexedLength++];
+      if (!this.nodeIndex.has(node.name)) { this.nodeIndex.set(node.name, node); }
+    }
+    return this.nodeIndex.get(name) ?? null;
+  }
+
+  quickGroup(): ProxyGroupItem | undefined {
+    if (!this.currentProfileId || this.chainConnected) { return undefined; }
+    return QuickNodes.preferred(this.proxyGroups, this.currentGroupId);
+  }
+
+  quickChoices(group: ProxyGroupItem, filter: QuickFilter, query: string): string[] {
+    return this.quickNodes.names(this.currentProfileId, group, this.favoriteNodeNames, filter, query);
   }
 
   isNodeFavorite(nodeName: string): boolean {
@@ -2558,6 +3200,22 @@ export class AppStateStore {
   }
 
   selectFastestNodeInGroup(groupId: string): LexiFastestNodeResult {
+    const best: LexiFastestNodeResult = this.fastestNode(groupId);
+    if (!best.ok) { return best; }
+    this.selectProxyInGroup(groupId, best.nodeName);
+    if (this.lastOperationError) { best.ok = false; best.message = this.lastOperationError; }
+    return best;
+  }
+
+  async selectFastestNodeInGroupAsync(groupId: string, allowed?: Set<string>): Promise<LexiFastestNodeResult> {
+    const best: LexiFastestNodeResult = this.fastestNode(groupId, allowed);
+    if (!best.ok) { return best; }
+    const error: string = await this.selectProxyInGroup(groupId, best.nodeName);
+    if (error) { best.ok = false; best.message = error; }
+    return best;
+  }
+
+  private fastestNode(groupId: string, allowed?: Set<string>): LexiFastestNodeResult {
     const grp: ProxyGroupItem | null = this.getGroupById(groupId);
     if (grp === null) {
       return {
@@ -2571,6 +3229,7 @@ export class AppStateStore {
     let bestDelay: number = 999999;
     for (let i: number = 0; i < grp.nodeNames.length; i++) {
       const memberName: string = grp.nodeNames[i];
+      if (allowed && !allowed.has(memberName)) { continue; }
       if (memberName === 'DIRECT' || memberName === 'REJECT') {
         continue;
       }
@@ -2590,15 +3249,6 @@ export class AppStateStore {
           : '请先测速后再一键选择最低延迟节点'
       };
     }
-    this.selectProxyInGroup(grp.id, bestName);
-    if (this.lastOperationError.length > 0) {
-      return {
-        ok: false,
-        nodeName: bestName,
-        delayMs: bestDelay,
-        message: this.lastOperationError
-      };
-    }
     return {
       ok: true,
       nodeName: bestName,
@@ -2609,87 +3259,213 @@ export class AppStateStore {
     };
   }
 
+  getOverrideTargets(profileId: string): string[] {
+    const targets: string[] = ['DIRECT', 'REJECT', 'REJECT-DROP'];
+    const profile: ProfileSubscriptionModel | undefined = this.profiles.find(
+      (item: ProfileSubscriptionModel): boolean => item.id === profileId);
+    if (profile) {
+      try {
+        // Only actual YAML groups can be used in a core rule. The display parser may
+        // synthesize a group called Proxy for a profile containing only standalone nodes.
+        for (const group of ClashUriParser.listProfileGroupBlocks(profile.yamlContent)) {
+          if (OverrideRules.validTarget(group.name) && !targets.includes(group.name)) { targets.push(group.name); }
+        }
+      } catch (_err) {
+        // The native parser can accept group syntax that cannot be inspected locally.
+      }
+    }
+    return targets;
+  }
+
+  private updatingOverrides: boolean = false;
+
+  async changeOverrideAsync(profileId: string, change: OverrideChange): Promise<string> {
+    const en: boolean = this.localeLang === 'en_US';
+    const stale: string = en ? 'The profile or rules changed. Please retry.' : '配置或规则已变更，请重试。';
+    const profile: ProfileSubscriptionModel | undefined = this.profiles.find(
+      (item: ProfileSubscriptionModel): boolean => item.id === profileId);
+    const active: ProfileSubscriptionModel | null = this.getCurrentProfile();
+    if (!profile || !active) { return stale; }
+    if (this.updatingOverrides || this.routeBusy || profile.isUpdating || active.isUpdating) {
+      return en ? 'Wait for the current update to finish.' : '正在更新，请稍后重试。';
+    }
+    let plan: OverridePlan;
+    try {
+      const needsTargets: boolean = change.kind === 'save' || change.kind === 'toggle';
+      const targets: string[] = needsTargets ? this.getOverrideTargets(profileId) : ['DIRECT', 'REJECT'];
+      plan = OverrideRules.plan(this.overrideRules, this.blockStun, profileId, targets, change, en);
+      for (const rule of plan.items) {
+        if (!rule.enabled || rule.profileId || ['DIRECT', 'REJECT', 'REJECT-DROP'].includes(rule.targetGroup) ||
+          this.overrideRules.includes(rule)) { continue; }
+        for (const other of this.profiles) {
+          if (other.id !== profileId && !this.getOverrideTargets(other.id).includes(rule.targetGroup)) {
+            return en ? 'That group is missing in another profile. Choose this profile only.' :
+              '其他配置中没有此策略组，请选择“仅此配置”。';
+          }
+        }
+      }
+    } catch (err) {
+      return (err as Error).message;
+    }
+    const previous: string = JSON.stringify(this.overrideRules);
+    const blocked: boolean = this.blockStun;
+    const activeYaml: string = active.yamlContent;
+    const viewedYaml: string = profile.yamlContent;
+    const current = (): boolean => this.profiles.includes(profile) && this.getCurrentProfile() === active &&
+      active.yamlContent === activeYaml && profile.yamlContent === viewedYaml && this.blockStun === blocked &&
+      JSON.stringify(this.overrideRules) === previous;
+    const changed: boolean = blocked !== plan.blockStun ||
+      JSON.stringify(OverrideRules.lines(this.overrideRules, active.id)) !== JSON.stringify(OverrideRules.lines(plan.items, active.id));
+    this.updatingOverrides = true;
+    try {
+      if (changed && this.isRunning && this.hasManagedRuntime()) {
+        const error: string = await this.loadCandidateAsync(active, activeYaml, current, undefined, plan);
+        if (error) { return error; }
+      } else if (changed && this.isRunning) {
+        const yaml: string = this.runtimeYaml(activeYaml, '', undefined, active.id, plan);
+        const rejected: string = this.core.execute(CoreMethodNames.CONFIG_VALIDATE, JSON.stringify({ yaml: yaml }));
+        if (rejected || this.setupRuntimeYaml(activeYaml, active.id, plan)) {
+          return en ? 'The local core rejected the change.' : '本地内核未接受修改，原规则已保留。';
+        }
+      }
+      if (!current()) { return stale; }
+      this.overrideRules = plan.items;
+      this.blockStun = plan.blockStun;
+      if (changed) { this.invalidateLiveConfig(); }
+      this.notify();
+      return '';
+    } catch (_error) {
+      return en ? 'Could not apply the change. Saved rules are unchanged.' : '修改未能生效，已保留原规则。';
+    } finally {
+      this.updatingOverrides = false;
+    }
+  }
+
+  // Stage changes on the existing tunnel. Both the subscription preview and the rule editor
+  // wait for a successful controller response before committing user-visible state.
+  private async loadCandidateAsync(profile: ProfileSubscriptionModel, yaml: string, current: () => boolean,
+    candidate?: ParsedYamlSummary, overrides?: OverridePlan): Promise<string> {
+    const en: boolean = this.localeLang === 'en_US';
+    const stale: string = en ? 'Profile or session changed. Please retry.' : '配置或连接状态已变更，请重试。';
+    const sessionId: string = this.vpnManager.getRuntimeStatus().sessionId;
+    const mode: OutboundModeType = this.outboundMode;
+    const chained: boolean = this.chainConnected;
+    const names: string[] = chained ? this.connectedChainNames.slice() : [];
+    const chainGroup: string = chained ? this.connectedChainGroup : '';
+    const chainExit: string = names[names.length - 1] ?? '';
+    const sameSession = (): boolean => this.isRunning && !this.isVpnTransitioning && this.hasManagedRuntime() &&
+      this.currentProfileId === profile.id && this.vpnManager.getRuntimeStatus().sessionId === sessionId;
+    const valid = (): boolean => current() && sameSession() && this.outboundMode === mode &&
+      this.chainConnected === chained && (!chained || (this.connectedChainGroup === chainGroup &&
+        names.length === this.connectedChainNames.length &&
+        names.every((name: string, i: number): boolean => name === this.connectedChainNames[i])));
+    if (!await this.vpnManager.isSessionHealthy()) {
+      return en ? 'VPN controller unavailable. No changes saved.' : 'VPN 控制器不可用，未保存修改。';
+    }
+    if (!valid()) { return stale; }
+    // Reuse the exact parsed candidate reviewed by the user. Legacy URI lists
+    // still go through conversion before applying the policy.
+    let source: RuntimeProfile;
+    if (candidate && !RuntimeConfig.needsConversion(yaml)) { source = { yaml: yaml, parsed: candidate }; }
+    else { source = await ProfileAnalysis.source(yaml); }
+    if (!valid()) { return stale; }
+    const policy: LexiRuntimePolicy = this.runtimePolicy(source.parsed, profile.id, chainExit, chainGroup,
+      candidate?.mixedPort, overrides);
+    let runtime: string = '';
+    if (chained) {
+      const selectable: boolean = chainGroup === 'GLOBAL' || source.parsed.parsedGroups.some(
+        (group: ProxyGroupItem): boolean => group.name === chainGroup && group.groupType === 'Selector' &&
+          group.nodeNames.includes(chainExit));
+      const chain: LexiChainBuildResult = await ProfileAnalysis.renderChain(source.yaml, policy, names);
+      if (!selectable || !chainExit || chain.errorMessage || !chain.yamlContent) {
+        return en ? 'The active chain requires a missing node or group. No changes saved.' :
+          '当前代理链依赖的节点或策略组不可用，未保存修改。';
+      }
+      runtime = chain.yamlContent;
+    } else {
+      runtime = await ProfileAnalysis.attach(source.yaml, policy);
+    }
+    if (!valid()) { return stale; }
+    await this.vpnManager.reloadRuntimeConfig(runtime, policy.selections, mode, chainGroup, chainExit);
+    if (!valid()) {
+      if (sameSession()) { await this.restartVpnAfterConfigChangeAsync(); }
+      return stale;
+    }
+    this.resetLiveConnections();
+    return '';
+  }
+
   getEffectiveRules(): LexiRuleEntry[] {
     const prof: ProfileSubscriptionModel | null = this.getCurrentProfile();
     const yaml: string = prof !== null ? prof.yamlContent : '';
     const live: LexiRuleEntry[] | undefined = this.isRunning && this.liveRules.length > 0 ? this.liveRules : undefined;
-    return RuleMatcher.combineRules(this.overrideRules, yaml, live);
+    return RuleMatcher.combineRules(OverrideRules.effective(this.overrideRules, this.currentProfileId), yaml, live);
+  }
+
+  private invalidateLiveConfig(): void {
+    this.resources.invalidate();
+    this.ruleRequestId++;
+    this.liveRules = [];
   }
 
   async refreshRulesAsync(): Promise<LexiRuleEntry[]> {
-    if (this.isRunning && this.hasManagedRuntime()) {
-      try {
-        this.liveRules = await this.vpnManager.getRules();
-        this.notify(false);
-        return this.liveRules;
-      } catch (_err) {
-        // Fall back to static combined rules if controller is unreachable.
-      }
-    } else {
-      this.liveRules = [];
+    if (!this.isRunning || !this.hasManagedRuntime()) {
+      this.invalidateLiveConfig();
+      return this.getEffectiveRules();
+    }
+    const requestId: number = ++this.ruleRequestId;
+    const session: string = this.vpnManager.getRuntimeStatus().sessionId;
+    const profile: string = this.currentProfileId;
+    let rules: LexiRuleEntry[] = [];
+    try {
+      rules = await this.vpnManager.getRules();
+    } catch (_err) {
+      // Discard stale live data on failure and show the current local configuration.
+    }
+    if (requestId === this.ruleRequestId) {
+      this.liveRules = this.isRunning && this.currentProfileId === profile &&
+        this.vpnManager.getRuntimeStatus().sessionId === session ? rules : [];
+      this.notify(false);
     }
     return this.getEffectiveRules();
   }
 
-  testRuleMatch(input: string): LexiRuleMatchResult {
-    return RuleMatcher.testMatch(input, this.getEffectiveRules(), this.localeLang === 'en_US');
+  testRuleMatch(input: string, context: LexiRuleContext = {}): LexiRuleMatchResult {
+    return RuleMatcher.testMatch(input, this.getEffectiveRules(), this.localeLang === 'en_US', context);
   }
 
-  private async selectProxyWhileVpnRunningAsync(groupName: string, nodeName: string): Promise<void> {
-    try {
-      await this.vpnManager.selectProxy(groupName, nodeName);
-      if (this.outboundMode === 'global') {
-        const resolvedLeaf: string = (nodeName === 'DIRECT' || nodeName === 'REJECT')
-          ? nodeName
-          : (this.resolveGroupLeafFromList(nodeName, this.proxyGroups) || nodeName);
-        if (resolvedLeaf.length > 0) {
-          await this.vpnManager.selectProxy('GLOBAL', resolvedLeaf);
-          this.rememberProxySelection('GLOBAL', resolvedLeaf);
-        }
-      }
-      if (this.autoCloseConnections) {
-        try {
-          await this.vpnManager.closeAllConnections();
-        } catch (_closeErr) {
-          // ignore benign close errors
-        }
-        this.liveConnections = [];
-      }
-      await this.restartVpnAfterConfigChangeAsync(this.autoCloseConnections);
-      this.refreshOutboundAndServices();
-    } catch (err) {
-      this.lastOperationError = err instanceof Error ? err.message : String(err);
-      this.notify(false);
+  async selectProxyInGroup(groupId: string, nodeName: string): Promise<string> {
+    const en: boolean = this.localeLang === 'en_US';
+    if (this.routeBusy) {
+      this.lastOperationError = en ? 'Connection update in progress.' : '正在更新连接，请稍后再试。';
+      return this.lastOperationError;
     }
-  }
-
-  selectProxyInGroup(groupId: string, nodeName: string): void {
     this.lastOperationError = '';
     const targetGrp: ProxyGroupItem | null = this.getGroupById(groupId);
     if (!targetGrp) {
-      this.lastOperationError = '代理组不存在';
-      return;
+      this.lastOperationError = en ? 'Proxy group not found.' : '代理组不存在';
+      return this.lastOperationError;
     }
     if (!targetGrp.nodeNames.includes(nodeName) || targetGrp.groupType === 'LoadBalance') {
-      this.lastOperationError = '此代理组不支持选择该节点'; return;
+      this.lastOperationError = en ? 'This proxy cannot be selected in that group.' : '此代理组不支持选择该节点';
+      return this.lastOperationError;
+    }
+    if ((this.chainConnected || this.isRunning) && this.hasManagedRuntime()) {
+      const profile: ProfileSubscriptionModel | null = this.getCurrentProfile();
+      if (!profile) {
+        this.lastOperationError = en ? 'Profile unavailable.' : '当前配置不存在';
+        return this.lastOperationError;
+      }
+      return this.applyManagedRoute(profile, { kind: 'proxy', mode: this.outboundMode, group: targetGrp.name, pick: nodeName });
     }
     if (this.chainConnected) {
-      if (this.hasManagedRuntime()) {
-        this.rememberProxySelection(targetGrp.name, nodeName);
-        this.disconnectChainAndSelectAsync(targetGrp.name, nodeName);
-      } else {
-        const error: string = this.disconnectProxyChain();
-        if (error.length > 0) { this.lastOperationError = error; return; }
-      }
+      const error: string = this.disconnectProxyChain();
+      if (error.length > 0) { this.lastOperationError = error; return error; }
     }
-    if (this.isRunning && this.hasManagedRuntime()) {
-      if (!this.chainConnected) {
-        this.selectProxyWhileVpnRunningAsync(targetGrp.name, nodeName);
-      }
-    } else if (this.isRunning) {
+    if (this.isRunning) {
       const error: string = this.core.execute(CoreMethodNames.PROXY_SELECT,
         JSON.stringify({ 'group-name': targetGrp.name, 'proxy-name': nodeName }));
-      if (error.length > 0) { this.lastOperationError = error; return; }
+      if (error.length > 0) { this.lastOperationError = error; return error; }
     }
     const targetId: string = targetGrp.id;
     const nextGroups: ProxyGroupItem[] = [];
@@ -2713,147 +3489,79 @@ export class AppStateStore {
       }
     }
     this.proxyGroups = nextGroups;
+    this.quickNodes.record(this.currentProfileId, targetGrp.name, targetGrp.selectedName, nodeName);
     this.rememberProxySelection(targetGrp.name, nodeName);
+    if (this.outboundMode === 'global' && targetGrp.name !== 'GLOBAL') {
+      const leaf: string = this.resolveGroupLeafFromList(nodeName, this.proxyGroups);
+      if (leaf) { this.rememberProxySelection('GLOBAL', leaf); }
+    }
     if (this.isRunning) {
       this.appendLog('info', 'Proxy', targetGrp.name, `Selected ${nodeName}`);
     }
     this.notify();
+    return '';
+  }
+
+  private delayContext(url: string): DelayContext {
+    const profileId: string = this.currentProfileId;
+    const nodes: ProxyNodeItem[] = this.proxyNodes;
+    const tunnel: boolean = this.vpnEnabled;
+    const online: boolean = this.isRunning && this.hasManagedRuntime();
+    const offline: boolean = !online && this.core.hasOfflineNativeProbes();
+    return {
+      profileId: profileId, source: online ? 'online' : offline ? 'offline' : 'core',
+      // The bundled offline probe uses a fixed target. A custom live URL is not sent to that probe.
+      url: offline ? AppStateStore.DEFAULT_TEST_URL : url,
+      yaml: offline ? (this.getCurrentProfile()?.yamlContent ?? '') : '',
+      valid: (): boolean => this.currentProfileId === profileId && this.proxyNodes === nodes &&
+        this.vpnEnabled === tunnel
+    };
+  }
+
+  getNodeDelayHistory(name: string): DelaySummary {
+    return this.delayTests.history(this.currentProfileId, name);
+  }
+
+  clearNodeDelayHistory(name: string): void {
+    this.delayTests.forget(this.currentProfileId, name);
+    this.notify(false);
+  }
+
+  getGroupDelayProgress(groupId: string): DelayProgress | null {
+    return this.delayTests.progress(groupId);
+  }
+
+  cancelGroupDelays(groupId: string): void {
+    this.delayTests.cancel(groupId);
+  }
+
+  dismissGroupDelayProgress(groupId: string): void {
+    this.delayTests.dismiss(groupId);
+    this.notify(false);
+  }
+
+  async retryFailedDelays(groupId: string): Promise<void> {
+    const failed: string[] = this.delayTests.failedNames(groupId);
+    if (failed.length > 0) { await this.testGroupDelays(groupId, failed); }
   }
 
   async testSingleNodeDelay(nodeName: string): Promise<void> {
     const node: ProxyNodeItem = this.storeNodeOrEnsure(nodeName);
-    if (node.isTesting) {
-      return;
-    }
-    node.isTesting = true;
-    this.notify(false);
-
-    let delay: number = -1;
-    if (this.isRunning && this.hasManagedRuntime()) {
-      delay = await this.vpnManager.testProxyDelay(node.name, this.testUrl, 5000, 1);
-    } else if (this.core.hasOfflineNativeProbes()) {
-      const prof: ProfileSubscriptionModel | null = this.getCurrentProfile();
-      if (prof !== null) {
-        delay = await this.core.testOfflineDelayNative(prof.yamlContent, node.name);
-      }
-    } else {
-      delay = await this.core.testNodeDelay(node.name, node.regionCode, this.testUrl, 5000);
-    }
-    node.delayMs = delay;
-    node.isTesting = false;
-    this.notify(false);
+    await this.delayTests.single(this.delayContext(this.testUrl), node);
   }
 
-  async testGroupDelays(groupId: string): Promise<void> {
-    const grp: ProxyGroupItem | null = this.getGroupById(groupId);
-    if (!grp || grp.isTestingGroup) {
-      return;
+  async testGroupDelays(groupId: string, subset?: string[]): Promise<void> {
+    const group: ProxyGroupItem | null = this.getGroupById(groupId);
+    if (!group || group.isTestingGroup) { return; }
+    const names: Set<string> = new Set<string>();
+    const included: Set<string> | null = subset === undefined ? null : new Set<string>(subset);
+    const nodes: ProxyNodeItem[] = [];
+    for (const name of group.nodeNames) {
+      if (names.has(name) || (included && !included.has(name)) || name === 'REJECT') { continue; }
+      names.add(name);
+      nodes.push(this.storeNodeOrEnsure(name));
     }
-    grp.isTestingGroup = true;
-    const profileId: string = this.currentProfileId;
-    const targets: string[] = [];
-    for (let i = 0; i < grp.nodeNames.length; i++) {
-      const memberName: string = grp.nodeNames[i];
-      const node: ProxyNodeItem = this.storeNodeOrEnsure(memberName);
-      node.isTesting = memberName !== 'REJECT';
-      if (memberName !== 'REJECT' && !targets.includes(memberName)) {
-        targets.push(memberName);
-      }
-    }
-    this.notify(false);
-
-    if (this.isRunning && this.hasManagedRuntime()) {
-      let cursor: number = 0;
-      let lastNotifyAt: number = 0;
-      let notifyTimer: number = -1;
-      const flushNotify = (): void => {
-        if (notifyTimer !== -1) {
-          clearTimeout(notifyTimer);
-          notifyTimer = -1;
-        }
-        lastNotifyAt = Date.now();
-        this.notify(false);
-      };
-      const scheduleNotify = (): void => {
-        const elapsed: number = Date.now() - lastNotifyAt;
-        if (elapsed >= 100) {
-          flushNotify();
-        } else if (notifyTimer === -1) {
-          notifyTimer = setTimeout((): void => {
-            notifyTimer = -1;
-            lastNotifyAt = Date.now();
-            this.notify(false);
-          }, 100 - elapsed);
-        }
-      };
-      const workers: Promise<void>[] = [];
-      const workerCount: number = Math.min(16, targets.length);
-      for (let w: number = 0; w < workerCount; w++) {
-        workers.push((async (): Promise<void> => {
-          while (cursor < targets.length && this.currentProfileId === profileId) {
-            const name: string = targets[cursor++];
-            const node: ProxyNodeItem = this.storeNodeOrEnsure(name);
-            node.delayMs = await this.vpnManager.testProxyDelay(name, this.resolveGroupTestUrl(grp), 3500, 0);
-            node.isTesting = false;
-            scheduleNotify();
-          }
-        })());
-      }
-      await Promise.all(workers);
-      if (notifyTimer !== -1) {
-        clearTimeout(notifyTimer);
-        notifyTimer = -1;
-      }
-    } else if (this.core.hasOfflineNativeProbes()) {
-      const prof: ProfileSubscriptionModel | null = this.getCurrentProfile();
-      if (prof !== null && targets.length > 0) {
-        const jobId: string = this.core.beginOfflineDelayJobNative(prof.yamlContent, targets);
-        if (jobId.length > 0) {
-          while (this.currentProfileId === profileId) {
-            const rawSnap: string = this.core.pollOfflineDelayJobNative(jobId);
-            const snap: Record<string, Object> = JSON.parse(rawSnap) as Record<string, Object>;
-            const results: Array<Record<string, Object>> = Array.isArray(snap['results'])
-              ? (snap['results'] as Array<Record<string, Object>>)
-              : [];
-            for (let i: number = 0; i < results.length; i++) {
-              const res: Record<string, Object> = results[i];
-              const targetNode: ProxyNodeItem = this.storeNodeOrEnsure(String(res['name'] ?? ''));
-              const errStr: string = typeof res['error'] === 'string' ? String(res['error']) : '';
-              const dVal: number = Number(res['delay'] ?? 0);
-              targetNode.delayMs = errStr.length > 0 || dVal <= 0 ? -1 : dVal;
-              targetNode.isTesting = false;
-            }
-            if (results.length > 0) {
-              this.notify(false);
-            }
-            if (snap['done'] === true) {
-              break;
-            }
-            await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, 80); });
-          }
-        }
-      }
-      if (this.currentProfileId !== profileId) { return; }
-      for (let i: number = 0; i < grp.nodeNames.length; i++) {
-        const node: ProxyNodeItem | null = this.getNodeByName(grp.nodeNames[i]);
-        if (node !== null) { node.isTesting = false; }
-      }
-    } else {
-      const tasks: Promise<void>[] = [];
-      for (let i = 0; i < grp.nodeNames.length; i++) {
-        const node: ProxyNodeItem = this.storeNodeOrEnsure(grp.nodeNames[i]);
-        const task: Promise<void> = this.core.testNodeDelay(node.name, node.regionCode, this.resolveGroupTestUrl(grp), 5000)
-          .then((ms: number): void => {
-            node.delayMs = ms;
-            node.isTesting = false;
-            this.notify(false);
-          });
-        tasks.push(task);
-      }
-      await Promise.all(tasks);
-    }
-    grp.isTestingGroup = false;
-    this.notify(false);
+    await this.delayTests.group(this.delayContext(this.resolveGroupTestUrl(group)), group, nodes);
   }
 
   private storeNodeOrEnsure(name: string): ProxyNodeItem {
@@ -2890,61 +3598,12 @@ export class AppStateStore {
   }
 
   private applyParsedProfileToRuntime(summary: ParsedYamlSummary): void {
+    this.delayTests.reset();
+    this.invalidateLiveConfig();
     this.mixedPort = summary.mixedPort;
     this.allowLan = summary.allowLan;
     this.proxyNodes = summary.parsedNodes.slice();
-    if (!this.getNodeByName('DIRECT')) {
-      this.proxyNodes.push({
-        id: 'node_builtin_direct',
-        name: 'DIRECT',
-        protocol: 'Direct',
-        regionCode: 'CN',
-        server: 'localhost',
-        port: 0,
-        udp: true,
-        delayMs: 0,
-        isTesting: false,
-        providerName: 'Builtin'
-      });
-    }
-    if (!this.getNodeByName('REJECT')) {
-      this.proxyNodes.push({
-        id: 'node_builtin_reject',
-        name: 'REJECT',
-        protocol: 'Reject',
-        regionCode: 'GL',
-        server: 'localhost',
-        port: 0,
-        udp: false,
-        delayMs: 0,
-        isTesting: false,
-        providerName: 'Builtin'
-      });
-    }
-    if (summary.parsedGroups.length > 0) {
-      this.proxyGroups = summary.parsedGroups.slice();
-    } else {
-      const names: string[] = [];
-      for (let i = 0; i < summary.parsedNodes.length; i++) {
-        names.push(summary.parsedNodes[i].name);
-      }
-      names.push('DIRECT');
-      names.push('REJECT');
-      this.proxyGroups = [
-        {
-          id: 'grp_proxy',
-          name: 'Proxy',
-          groupType: 'Selector',
-          iconText: 'P',
-          selectedName: names[0],
-          fixedName: '',
-          testUrl: this.testUrl,
-          isTestingGroup: false,
-          nodeNames: names,
-          hidden: false
-        }
-      ];
-    }
+    this.proxyGroups = summary.parsedGroups.slice();
 
     // Ensure every group name and group member is backed by a ProxyNodeItem in this.proxyNodes
     for (let gIdx = 0; gIdx < this.proxyGroups.length; gIdx++) {
@@ -2981,36 +3640,105 @@ export class AppStateStore {
     this.currentGroupId = this.proxyGroups.length > 0 ? this.proxyGroups[0].id : '';
   }
 
-  selectProfile(profileId: string): void {
+  private profileBusyMessage(): string {
+    return this.localeLang === 'en_US' ? 'Wait for the current update to finish.' : '正在更新连接或配置，请稍候。';
+  }
+
+  private profileError(reason: string): string {
+    this.lastOperationError = reason;
+    return reason;
+  }
+
+  async selectProfile(profileId: string): Promise<string> {
     this.lastOperationError = '';
-    if (this.currentProfileId === profileId) {
-      return;
+    if (this.currentProfileId === profileId) { return ''; }
+    const target: ProfileSubscriptionModel | undefined = this.profiles.find(
+      (item: ProfileSubscriptionModel): boolean => item.id === profileId);
+    if (!target) { return this.profileError(this.localeLang === 'en_US' ? 'Profile not found.' : '配置不存在'); }
+    return this.activateProfile(target);
+  }
+
+  // Stage the new configuration without changing the current profile, live chain,
+  // selections or list. A rejected import or replacement must leave all four intact.
+  private async activateProfile(target: ProfileSubscriptionModel, imported?: ParsedYamlSummary,
+    removing?: ProfileSubscriptionModel): Promise<string> {
+    const en: boolean = this.localeLang === 'en_US';
+    const before: ProfileSubscriptionModel | null = this.getCurrentProfile();
+    if (this.routeBusy || this.restoring || this.updatingOverrides || target.isUpdating || before?.isUpdating) {
+      return this.profileError(this.profileBusyMessage());
     }
-    const prof: ProfileSubscriptionModel | undefined = this.profiles.find((candidate: ProfileSubscriptionModel): boolean => candidate.id === profileId);
-    if (prof === undefined) { this.lastOperationError = '配置不存在'; return; }
-    const summary: ParsedYamlSummary = YamlProfileParser.parseYaml(prof.yamlContent);
-    if (!summary.valid && !this.core.hasOfflineNativeProbes()) {
-      this.lastOperationError = summary.errorMessage;
-      return;
-    }
-    if (this.hasManagedRuntime()) {
-      this.chainConnected = false;
-      this.currentProfileId = profileId;
-      if (summary.valid) {
-        this.applyParsedProfileToRuntime(summary);
-      } else {
-        this.restoreSummaryFromNativeAsync(prof);
+    const text: string = target.yamlContent;
+    const original: string = before?.yamlContent ?? '';
+    const managed: boolean = this.hasManagedRuntime();
+    const running: boolean = this.isRunning;
+    const live: boolean = managed && running;
+    const mode: OutboundModeType = this.outboundMode;
+    const session: string = live ? this.vpnManager.getRuntimeStatus().sessionId : '';
+    const stale: string = en ? 'Profile or connection changed. Please retry.' : '配置或连接状态已变更，请重试。';
+    const current = (): boolean => this.getCurrentProfile() === before && (before?.yamlContent ?? '') === original &&
+      (imported !== undefined || this.profiles.includes(target)) && target.yamlContent === text &&
+      this.isRunning === running && !this.isVpnTransitioning && this.outboundMode === mode &&
+      this.hasManagedRuntime() === managed && (!live || this.vpnManager.getRuntimeStatus().sessionId === session);
+    this.pendingProfileId = target.id;
+    let committed: boolean = false;
+    let deferred: boolean = live || (!imported && ProfileAnalysis.isLarge(text));
+    if (deferred) { this.notify(false); }
+    try {
+      let source: RuntimeProfile;
+      if (imported) { source = { yaml: text, parsed: imported }; }
+      else if (ProfileAnalysis.isLarge(text)) { source = await ProfileAnalysis.source(text); }
+      else { source = RuntimeConfig.source(text); }
+      let summary: ParsedYamlSummary = source.parsed;
+      if (!summary.valid && this.core.hasOfflineNativeProbes()) {
+        if (!deferred) { deferred = true; this.notify(false); }
+        const native: ParsedYamlSummary | null = await this.parseWithNativeFallback(source.yaml, summary);
+        if (native) { summary = native; }
       }
-      this.notify();
-      this.restartVpnAfterConfigChangeAsync();
-      return;
+      if (!current()) { return this.profileError(stale); }
+      if (!summary.valid) {
+        return this.profileError(summary.errorMessage || (en ? 'Check the profile before switching.' : '请检查配置后再切换。'));
+      }
+      if (live) {
+        if (!await this.vpnManager.isSessionHealthy()) {
+          return this.profileError(en ? 'VPN controller unavailable. No changes saved.' : 'VPN 控制器不可用，未保存修改。');
+        }
+        if (!current()) { return this.profileError(stale); }
+        const policy: LexiRuntimePolicy = this.runtimePolicy(summary, target.id, '', '', summary.mixedPort);
+        const yaml: string = await ProfileAnalysis.attach(source.yaml, policy);
+        if (!current()) { return this.profileError(stale); }
+        const exit: string = mode === 'global' ? (policy.selections['GLOBAL'] ?? '') : '';
+        await this.vpnManager.reloadRuntimeConfig(yaml, policy.selections, mode, exit ? 'GLOBAL' : '', exit, true, true);
+        if (!current()) { return this.profileError(stale); }
+      } else if (!managed) {
+        // Keep the legacy local-core stop semantics when deleting a running profile.
+        if (removing && running && !this.toggleRunning()) { return this.profileError(this.lastOperationError); }
+        const error: string = this.prepareProfileChange(source.yaml, target.id);
+        if (error) { return this.profileError(error); }
+      }
+      if (imported) { this.profiles.push(target); }
+      if (removing) { this.removeProfileData(removing.id); }
+      this.currentProfileId = target.id;
+      this.chainConnected = false;
+      this.connectedChainGroup = '';
+      this.connectedChainNames = [];
+      this.applyParsedProfileToRuntime(summary);
+      if (live) {
+        this.resetLiveConnections();
+        this.refreshOutboundIp();
+      }
+      this.lastOperationError = '';
+      committed = true;
+      return '';
+    } catch (_error) {
+      if (!current()) { return this.profileError(stale); }
+      return this.profileError(live ?
+        (en ? 'Profile switch was not confirmed. Check the connection and retry.' : '内核未确认配置切换，请检查连接后重试。') :
+        (en ? 'Could not open the profile. Check the configuration.' : '无法打开配置，请检查配置内容。'));
+    } finally {
+      this.pendingProfileId = '';
+      if (removing && committed) { this.persistState(); }
+      if (committed || deferred) { this.notify(committed && !removing); }
     }
-    if (!summary.valid) { this.lastOperationError = summary.errorMessage; return; }
-    const error: string = this.prepareProfileChange(prof.yamlContent, profileId);
-    if (error.length > 0) { this.lastOperationError = error; return; }
-    this.currentProfileId = profileId;
-    this.applyParsedProfileToRuntime(summary);
-    this.notify();
   }
 
   private prepareProfileChange(yaml: string, profileId: string = this.currentProfileId): string {
@@ -3023,30 +3751,20 @@ export class AppStateStore {
       const error: string = this.disconnectProxyChain();
       if (error.length > 0) { return error; }
     }
-    const error: string = this.core.execute(CoreMethodNames.CONFIG_VALIDATE, JSON.stringify({ yaml: this.runtimeYaml(yaml) }));
+    const error: string = this.core.execute(CoreMethodNames.CONFIG_VALIDATE, JSON.stringify({ yaml: this.runtimeYaml(yaml, '', undefined, profileId) }));
     if (error.length > 0) { return error; }
     return this.setupRuntimeYaml(yaml, profileId);
   }
 
   private async normalizeAndConvertProfileContent(rawInput: string): Promise<LexiProfileParseOutcome> {
-    let yamlContent: string = YamlProfileParser.normalizeInput(rawInput);
-    const hasProxiesSection: boolean = /^\s*proxies\s*:/m.test(yamlContent);
-    if (!hasProxiesSection && ClashUriParser.hasAnySupportedUriLine(yamlContent)) {
-      const batch: ClashUriBatchResult = ClashUriParser.parseBatchUris(yamlContent);
-      if (batch.entries.length === 0) {
-        return {
-          ok: false,
-          yamlContent: yamlContent,
-          summary: YamlProfileParser.parseYaml(''),
-          errorMessage: batch.errors.length > 0 ? batch.errors[0] : '无法解析节点链接，请检查 URI 格式'
-        };
-      }
-      yamlContent = ClashUriParser.buildCompleteYamlFromEntries(batch.entries);
+    const input: ProfileInput = await ProfileAnalysis.input(rawInput);
+    const yamlContent: string = input.yaml;
+    let summary: ParsedYamlSummary = input.summary;
+    if (input.conversionError) {
+      return { ok: false, yamlContent: yamlContent, summary: summary, errorMessage: input.conversionError };
     }
-
-    let summary: ParsedYamlSummary = YamlProfileParser.parseYaml(yamlContent);
     if (!summary.valid) {
-      const nativeSummary: ParsedYamlSummary | null = await this.parseWithNativeFallback(yamlContent);
+      const nativeSummary: ParsedYamlSummary | null = await this.parseWithNativeFallback(yamlContent, summary);
       if (nativeSummary !== null && nativeSummary.valid) {
         summary = nativeSummary;
       }
@@ -3065,6 +3783,29 @@ export class AppStateStore {
       summary: summary,
       errorMessage: ''
     };
+  }
+
+  private validateProfileHints(p: ProfileSubscriptionModel): void {
+    if (p.savedChains !== undefined) {
+      p.savedChains = ChainPlans.valid(p.savedChains) ?
+        p.savedChains.map((plan: ProxyChainPlan): ProxyChainPlan => ChainPlans.copy(plan)) : undefined;
+    }
+    if (p.suggestedLabel !== undefined) {
+      p.suggestedLabel = SubscriptionHeaders.safeLabel(p.suggestedLabel) || undefined;
+    }
+    if (!SubscriptionHeaders.validInterval(p.suggestedIntervalMinutes ?? 0)) {
+      p.suggestedIntervalMinutes = undefined;
+    }
+    if (typeof p.usageReported !== 'boolean') { p.usageReported = undefined; }
+  }
+
+  useSuggestedInterval(profileId: string, expected: number): boolean {
+    const profile: ProfileSubscriptionModel | undefined = this.profiles.find(
+      (item: ProfileSubscriptionModel): boolean => item.id === profileId);
+    if (!profile || profile.isUpdating || profile.sourceType !== 'url' ||
+      profile.suggestedIntervalMinutes !== expected || !SubscriptionHeaders.validInterval(expected)) { return false; }
+    this.updateProfileSyncPolicy(profileId, profile.updateChannel ?? 'auto', true, expected);
+    return true;
   }
 
   updateProfileSyncPolicy(
@@ -3088,36 +3829,36 @@ export class AppStateStore {
     }
   }
 
+  async updateAllSubscriptionsAsync(retry: boolean = false): Promise<void> {
+    await this.subscriptionUpdates.run(this.profiles, retry,
+      (p: ProfileSubscriptionModel): boolean => this.profiles.includes(p),
+      (p: ProfileSubscriptionModel): Promise<string> => this.syncProfileById(p.id),
+      (): void => { this.notify(false); });
+  }
+
   async checkAndRunAutoUpdateProfilesAsync(nowMs: number = Date.now()): Promise<number> {
-    if (this.autoUpdateInFlight) {
-      return 0;
-    }
-    const dueIds: string[] = [];
-    for (let i: number = 0; i < this.profiles.length; i++) {
-      const p: ProfileSubscriptionModel = this.profiles[i];
-      if (p.sourceType !== 'url' || !p.autoUpdate || p.isUpdating || p.url.trim().length === 0) {
-        continue;
-      }
-      const intervalMs: number = Math.max(60, p.autoUpdateIntervalMinutes || 1440) * 60000;
-      const lastTs: number = p.lastUpdatedTimestamp ?? 0;
-      if (lastTs > 0 && nowMs - lastTs >= intervalMs) {
-        dueIds.push(p.id);
-      }
-    }
-    if (dueIds.length === 0) {
-      return 0;
-    }
+    if (this.startupTask) { await this.startupTask; }
+    if (this.autoUpdateInFlight || this.subscriptionUpdates.progress?.running) { return 0; }
+    const due: ProfileSubscriptionModel[] = this.profiles.filter(
+      (p: ProfileSubscriptionModel): boolean => SubscriptionUpdates.due(p, nowMs));
+    if (due.length === 0) { return 0; }
     this.autoUpdateInFlight = true;
     let updatedCount: number = 0;
+    let failedCount: number = 0;
     try {
-      for (let i: number = 0; i < dueIds.length; i++) {
-        const err: string = await this.syncProfileById(dueIds[i]);
-        if (err.length === 0) {
-          updatedCount += 1;
-        }
+      for (const p of due) {
+        // A pending profile may have been disabled, edited, refreshed or replaced by a backup.
+        if (!this.profiles.includes(p) || !SubscriptionUpdates.due(p, nowMs)) { continue; }
+        const error: string = await this.syncProfileById(p.id, true);
+        if (!this.profiles.includes(p)) { continue; }
+        if (!error) { updatedCount++; }
+        else { failedCount++; }
       }
       if (updatedCount > 0) {
-        this.appendLog('info', 'Profile', 'AutoSync', `已静默自动更新 ${updatedCount} 份订阅配置`);
+        this.appendLog('info', 'Profile', 'AutoSync', '已静默自动更新 ' + updatedCount + ' 份订阅配置');
+      }
+      if (failedCount > 0) {
+        this.appendLog('warning', 'Profile', 'AutoSync', failedCount + ' 份订阅未能自动更新，请在配置页查看原因');
       }
     } finally {
       this.autoUpdateInFlight = false;
@@ -3125,109 +3866,386 @@ export class AppStateStore {
     return updatedCount;
   }
 
-  async syncProfileById(profileId: string): Promise<string> {
+  countSavedChoices(profileId: string): number {
+    return this.selections.filter((pick: LexiSavedProxySelection): boolean => pick.profileId === profileId).length;
+  }
+
+  async reviewSavedChoices(profileId: string): Promise<ChoiceReview | null> {
+    const profile: ProfileSubscriptionModel | undefined = this.profiles.find(
+      (item: ProfileSubscriptionModel): boolean => item.id === profileId);
+    if (!profile) { return null; }
+    const text: string = profile.yamlContent;
+    const original: LexiSavedProxySelection[] = this.selections;
+    const saved: LexiSavedProxySelection[] = original.filter(
+      (choice: LexiSavedProxySelection): boolean => choice.profileId === profileId);
+    const report: ChoiceReport = await ProfileAnalysis.choices(text, saved);
+    const sameProfile = (): boolean => this.profiles.includes(profile) && profile.yamlContent === text;
+    if (!sameProfile() || this.selections !== original) { return null; }
+
+    // Retain exact identities inside the review. Display names can be masked or
+    // truncated, and must never determine which preference gets removed.
+    const obsolete: Set<LexiSavedProxySelection> = new Set<LexiSavedProxySelection>();
+    for (const item of report.unavailable) { obsolete.add(saved[item.index]); }
+    const next: LexiSavedProxySelection[] = original.filter(
+      (choice: LexiSavedProxySelection): boolean => !obsolete.has(choice));
+    const stale: string = this.localeLang === 'en_US' ? 'Profile or choices changed. Run the check again.' :
+      '配置或选择已变化，请重新检查。';
+    let used: boolean = false;
+    const change = (undo: boolean): string => {
+      if (!obsolete.size || !sameProfile() || used !== undo || this.selections !== (undo ? next : original)) {
+        return stale;
+      }
+      if (this.routeBusy || profile.isUpdating || this.restoring) { return this.profileBusyMessage(); }
+      used = true;
+      this.selections = undo ? original : next;
+      this.notify();
+      return '';
+    };
+    return { report: report, forget: (): string => change(false), undo: (): string => change(true) };
+  }
+
+  private subscriptionTargets(profileId: string): string[] {
+    return OverrideRules.effective(this.overrideRules, profileId)
+      .map((rule: OverrideRuleItem): string => rule.targetGroup);
+  }
+
+  private subscriptionGuard(target: ProfileSubscriptionModel): () => boolean {
+    const yaml: string = target.yamlContent;
+    const url: string = target.url;
+    const stamp: number = target.lastUpdatedTimestamp ?? 0;
+    const edit: number = target.lastEditedTimestamp ?? 0;
+    const channel: SubscriptionUpdateChannel = target.updateChannel ?? 'auto';
+    const local: string = JSON.stringify(target.localProxyNames ?? null);
+    const rules: string = JSON.stringify(OverrideRules.lines(this.overrideRules, target.id));
+    return (): boolean => this.profiles.includes(target) && target.url === url && target.yamlContent === yaml &&
+      (target.lastUpdatedTimestamp ?? 0) === stamp && (target.lastEditedTimestamp ?? 0) === edit &&
+      (target.updateChannel ?? 'auto') === channel &&
+      JSON.stringify(target.localProxyNames ?? null) === local &&
+      JSON.stringify(OverrideRules.lines(this.overrideRules, target.id)) === rules;
+  }
+
+  getProfileVersions(profileId: string): ProfileVersionInfo[] {
+    return this.profileVersions.list(profileId);
+  }
+
+  clearProfileVersions(profileId: string): void {
+    this.profileVersions.clear(profileId);
+    this.notify(false);
+  }
+
+  async previewProfileVersionAsync(profileId: string, versionId: number): Promise<SubscriptionReview> {
+    const en: boolean = this.localeLang === 'en_US';
+    const stale: string = en ? 'Version unavailable or profile changed. Reopen the history.' :
+      '历史版本已失效或配置已变更，请重新查看历史。';
+    const target: ProfileSubscriptionModel | undefined = this.profiles.find(
+      (item: ProfileSubscriptionModel): boolean => item.id === profileId);
+    const entry: ProfileVersion | undefined = this.profileVersions.find(profileId, versionId);
+    if (!target || !entry || target.yamlContent === entry.yaml) { throw new Error(stale); }
+    if (target.isUpdating) { throw new Error(en ? 'Wait for the update to finish.' : '请等更新完成后再试。'); }
+    const unchanged = this.subscriptionGuard(target);
+    const current = (): boolean => unchanged() && this.profileVersions.find(profileId, versionId) === entry;
+    let summary: ParsedYamlSummary;
+    let report: SubscriptionReport;
+    try {
+      // Restore the original bytes and pin order. A subscription download or another local merge
+      // would change the reviewed version and could silently remove locally deleted nodes.
+      summary = await ProfileAnalysis.parse(entry.yaml);
+      if (!summary.valid) {
+        const native: ParsedYamlSummary | null = await this.parseWithNativeFallback(entry.yaml);
+        if (!native || !native.valid) { throw new Error('invalid'); }
+        summary = native;
+      }
+      report = await ProfileAnalysis.compare(target, entry.yaml, summary, null, 0, this.selections,
+        this.favoriteNodeNames, this.subscriptionTargets(profileId));
+      report.restore = {
+        version: ProfileVersions.summary(entry), currentLocal: ProfileVersions.localCount(target.localProxyNames),
+        canUndo: ProfileVersions.canSave(target), remote: target.sourceType === 'url'
+      };
+    } catch (_error) {
+      throw new Error(en ? 'Unable to compare this version. The profile was kept.' : '无法比较此版本，原配置未修改。');
+    }
+    if (!current() || target.isUpdating) { throw new Error(stale); }
+    let consumed: boolean = false;
+    return {
+      report: report,
+      apply: async (): Promise<string> => {
+        if (consumed || !current() || target.isUpdating) { return stale; }
+        consumed = true;
+        target.isUpdating = true;
+        this.notify(false);
+        try {
+          return await this.applyProfileCandidate(target, null, entry.yaml, summary, ProfileVersions.copyNames(entry.local), current);
+        } finally {
+          target.isUpdating = false;
+          this.notify();
+        }
+      }
+    };
+  }
+
+  /**
+   * Fetch once and review the exact candidate, including the same local-node merge as normal sync.
+   * No profile state, timestamps, selections or VPN settings change until apply() is called.
+   */
+  async previewSubscriptionAsync(profileId: string): Promise<SubscriptionReview> {
+    const target: ProfileSubscriptionModel | undefined = this.profiles.find(
+      (item: ProfileSubscriptionModel): boolean => item.id === profileId);
+    const english: boolean = this.localeLang === 'en_US';
+    const stale: string = english ? 'Profile changed. Preview the update again.' : '配置已变更，请重新预览。';
+    if (!target || target.sourceType !== 'url' || !target.url.trim()) {
+      throw new Error(english ? 'A remote subscription is required.' : '仅远程订阅支持预览。');
+    }
+    if (target.isUpdating) {
+      throw new Error(english ? 'An update is already in progress.' : '订阅正在更新，请稍后重试。');
+    }
+    const url: string = target.url;
+    const channel: SubscriptionUpdateChannel = target.updateChannel ?? 'auto';
+    const isCurrent = this.subscriptionGuard(target);
+    const downloadFailure: string = english ? 'Download failed. Check your connection and update channel.' :
+      '订阅下载失败，请检查网络连接与更新通道。';
+    let response: SubscriptionFetchResult;
+    try {
+      response = await this.core.fetchSubscriptionFromUrl(url, channel, this.isRunning ? this.mixedPort : 0);
+    } catch (_error) {
+      throw new Error(downloadFailure);
+    }
+    if (!response.ok) { throw new Error(downloadFailure); }
+    const invalid: string = english ? 'Cannot compare this subscription. The profile was not changed.' :
+      '无法解析或合并此订阅，原配置未修改。';
+    let converted: LexiProfileParseOutcome;
+    try {
+      converted = await this.normalizeAndConvertProfileContent(response.yamlContent);
+    } catch (_error) {
+      throw new Error(invalid);
+    }
+    if (!isCurrent() || target.isUpdating) { throw new Error(stale); }
+    if (!converted.ok) { throw new Error(invalid); }
+    return this.reviewDownloaded({
+      target: target, response: response, converted: converted, isCurrent: isCurrent,
+      english: english, invalid: invalid, stale: stale
+    }, []);
+  }
+
+  private async reviewDownloaded(download: DownloadedSubscription, choices: number[]): Promise<SubscriptionReview> {
+    const target: ProfileSubscriptionModel = download.target;
+    const converted: LexiProfileParseOutcome = download.converted;
+    const response: SubscriptionFetchResult = download.response;
+    const english: boolean = download.english;
+    const stale: string = download.stale;
+    const isCurrent = download.isCurrent;
+    if (!isCurrent() || target.isUpdating) { throw new Error(stale); }
+    let prepared: LexiPreparedSubscription;
+    let report: SubscriptionReport;
+    let resolved: ResolvedLocalGroups;
+    try { resolved = this.resolveLocalGroups(target, converted, choices); }
+    catch (_error) { throw new Error(download.invalid); }
+    if (resolved.change && !resolved.change.destination) {
+      throw new Error(english ? 'No manual group is available for your local nodes. The profile was kept.' :
+        '新订阅中没有可供本地节点使用的手动策略组，已保留原配置。');
+    }
+    try {
+      prepared = await this.prepareSubscriptionUpdate(target, converted, resolved.names);
+      report = await ProfileAnalysis.compare(target, prepared.yaml, prepared.summary, response,
+        prepared.local.prepend.length + prepared.local.append.length, this.selections, this.favoriteNodeNames,
+        this.subscriptionTargets(target.id));
+      if (resolved.change) { report.reassigned = SubscriptionDiff.displayMoves(resolved.change); }
+    } catch (_err) {
+      // YAML parser errors can include raw subscription content.
+      throw new Error(download.invalid);
+    }
+    if (!isCurrent() || target.isUpdating) { throw new Error(stale); }
+    let consumed: boolean = false;
+    let replacing: boolean = false;
+    const usable = (): boolean => !consumed && !replacing && isCurrent() && !target.isUpdating;
+    const review: SubscriptionReview = {
+      report: report,
+      apply: async (confirmReassignment: boolean = false): Promise<string> => {
+        if (!usable()) { return stale; }
+        if (resolved.change && !confirmReassignment) { return SubscriptionUpdates.describe('localGroup', english); }
+        consumed = true;
+        target.isUpdating = true;
+        this.notify(false);
+        try {
+          return await this.applyProfileCandidate(target, response, prepared.yaml, prepared.summary, prepared.local, isCurrent);
+        } finally {
+          target.isUpdating = false;
+          this.notify();
+        }
+      }
+    };
+    if (resolved.change && resolved.change.groups.length > 1) {
+      const options: number = resolved.change.groups.length;
+      const selected: number[] = resolved.change.moves.map((move: LocalGroupMove): number => move.target);
+      review.reassign = async (sourceIndex: number, targetIndex: number): Promise<SubscriptionReview> => {
+        if (!usable() || !Number.isInteger(sourceIndex) || !Number.isInteger(targetIndex) ||
+          sourceIndex < 0 || sourceIndex >= selected.length || targetIndex < 0 || targetIndex >= options) {
+          throw new Error(stale);
+        }
+        if (selected[sourceIndex] === targetIndex) { return review; }
+        replacing = true;
+        try {
+          const next: number[] = selected.slice();
+          next[sourceIndex] = targetIndex;
+          // Recompute the whole diff from the same download. An older confirmation
+          // can neither race this operation nor install the previous destination.
+          const replacement: SubscriptionReview = await this.reviewDownloaded(download, next);
+          consumed = true;
+          return replacement;
+        } finally {
+          replacing = false;
+        }
+      };
+    }
+    return review;
+  }
+
+  async syncProfileById(profileId: string, scheduled: boolean = false): Promise<string> {
     const target: ProfileSubscriptionModel | undefined = this.profiles.find(
       (profile: ProfileSubscriptionModel): boolean => profile.id === profileId);
-    if (!target || target.isUpdating) {
-      return '';
+    const en: boolean = this.localeLang === 'en_US';
+    if (!target || target.sourceType !== 'url' || !target.url.trim()) {
+      return en ? 'A remote subscription is required.' : '仅远程订阅支持更新。';
     }
+    if (target.isUpdating) { return en ? 'Update in progress.' : '订阅正在更新。'; }
+    const channel: SubscriptionUpdateChannel = target.updateChannel ?? 'auto';
+    const url: string = target.url;
+    const schedule: number = ProfileSummary.nextSync(target);
+    const current = (): boolean => this.profiles.includes(target) && target.url === url &&
+      (target.updateChannel ?? 'auto') === channel && (!scheduled || ProfileSummary.nextSync(target) === schedule);
+    const fail = (issue: SubscriptionIssue, message: string = '', status: number = 0): string => {
+      if (this.profiles.includes(target)) { this.subscriptionUpdates.record(profileId, issue, scheduled, status); }
+      return message || SubscriptionUpdates.describe(issue, en);
+    };
     target.isUpdating = true;
     this.notify(false);
+    let phase: SubscriptionIssue = 'network';
     try {
-      const channel: SubscriptionUpdateChannel = target.updateChannel ?? 'auto';
       const proxyPort: number = this.isRunning ? this.mixedPort : 0;
-      const fetchRes: SubscriptionFetchResult = await this.core.fetchSubscriptionFromUrl(target.url, channel, proxyPort);
-      if (!fetchRes.ok) { return fetchRes.errorMessage; }
-      const converted: LexiProfileParseOutcome = await this.normalizeAndConvertProfileContent(fetchRes.yamlContent);
-      if (!this.profiles.includes(target)) { return '配置已删除，已取消更新'; }
-      if (!converted.ok) { return converted.errorMessage; }
-      return this.applySubscriptionUpdate(target, fetchRes, converted);
-    } catch (error) {
-      return (error as Error).message;
+      const response: SubscriptionFetchResult = await this.core.fetchSubscriptionFromUrl(url, channel, proxyPort);
+      if (!current()) { return fail('changed'); }
+      if (!response.ok) {
+        if (channel === 'proxy' && proxyPort <= 0) { return fail('proxy'); }
+        const code: RegExpMatchArray | null = response.errorMessage.match(/HTTP [0-9]{3}/);
+        return fail('network', code ? code[0] + ' · ' + SubscriptionUpdates.describe('network', en) : '',
+          code ? Number(code[0].slice(5)) : 0);
+      }
+      phase = 'format';
+      const converted: LexiProfileParseOutcome = await this.normalizeAndConvertProfileContent(response.yamlContent);
+      if (!current()) { return fail('changed'); }
+      if (!converted.ok) { return fail('format'); }
+      // Local proxy imports made during the download are included in the merge.
+      const resolved: ResolvedLocalGroups = this.resolveLocalGroups(target, converted);
+      if (resolved.change) { return fail('localGroup'); }
+      const unchanged = this.subscriptionGuard(target);
+      const prepared: LexiPreparedSubscription = await this.prepareSubscriptionUpdate(target, converted, resolved.names);
+      if (!unchanged() || !current()) { return fail('changed'); }
+      phase = 'apply';
+      const error: string = await this.applyProfileCandidate(target, response, prepared.yaml, prepared.summary, prepared.local,
+        (): boolean => unchanged() && current());
+      if (!error) { return ''; }
+      if (!current() || !unchanged()) { return fail('changed', error); }
+      const missing: string[] = SubscriptionDiff.removedTargets(target.yamlContent, prepared.yaml, prepared.summary,
+        this.subscriptionTargets(profileId));
+      return fail(missing.length ? 'overrides' : 'apply', error);
+    } catch (_error) {
+      return fail(phase);
     } finally {
       target.isUpdating = false;
       this.notify();
     }
   }
 
-  private applySubscriptionUpdate(
-    target: ProfileSubscriptionModel, fetchRes: SubscriptionFetchResult, converted: LexiProfileParseOutcome
-  ): string {
+  private resolveLocalGroups(
+    target: ProfileSubscriptionModel, converted: LexiProfileParseOutcome, choices: number[] = []
+  ): ResolvedLocalGroups {
     // Read the latest edits after the download, including changes made while it was in flight.
     const local: LocalProxyNames = target.localProxyNames ??
       YamlProfileParser.inferLegacyLocalProxyNames(target.yamlContent, converted.summary.parsedNodes);
-    const finalYaml: string = ClashUriParser.mergeLocalProxies(converted.yamlContent, converted.summary.proxiesCount,
-      target.yamlContent, local);
-    const parsed: ParsedYamlSummary = finalYaml === converted.yamlContent
-      ? converted.summary : YamlProfileParser.parseYaml(finalYaml);
-    if (!parsed.valid) { return parsed.errorMessage; }
-    if (this.currentProfileId === target.id && !this.hasManagedRuntime()) {
-      const error: string = this.prepareProfileChange(finalYaml);
-      if (error.length > 0) { return error; }
+    return LocalProxyGroups.forUpdate(local, converted.summary.parsedGroups, choices);
+  }
+
+  private async prepareSubscriptionUpdate(
+    target: ProfileSubscriptionModel, converted: LexiProfileParseOutcome, local: LocalProxyNames
+  ): Promise<LexiPreparedSubscription> {
+    if (!local.prepend.length && !local.append.length) {
+      return { yaml: converted.yamlContent, local: local, summary: converted.summary };
     }
+    const merged: MergedProfile | null = await ProfileAnalysis.merge(target.yamlContent, converted.yamlContent,
+      converted.summary.proxiesCount, local);
+    if (!merged) { throw new Error('无法合并本地节点'); }
+    return { yaml: merged.yaml, local: local, summary: merged.summary };
+  }
+
+  // Local restores, preview confirmation, one-tap updates and scheduled updates share this transaction.
+  private async applyProfileCandidate(target: ProfileSubscriptionModel, response: SubscriptionFetchResult | null,
+    finalYaml: string, parsed: ParsedYamlSummary, local: LocalProxyNames | undefined,
+    isCurrent: () => boolean, localEdit: ProfileEditKind = 'restore'): Promise<string> {
+    const en: boolean = this.localeLang === 'en_US';
+    const stale: string = en ? 'Profile or rules changed. Please retry.' : '配置或覆写规则已变更，请重试。';
+    if (!isCurrent()) { return stale; }
+    if (target.yamlContent === finalYaml) {
+      if (!response) { return stale; }
+      // Subscription details can change without touching the running tunnel or measurements.
+      target.localProxyNames = local;
+      this.updateSubscriptionInfo(target, response);
+      return '';
+    }
+    const missing: string[] = SubscriptionDiff.removedTargets(target.yamlContent, finalYaml, parsed,
+      this.subscriptionTargets(target.id));
+    if (missing.length) {
+      return en ? 'Update removes an override target. Edit the override first.' :
+        '更新会移除覆写规则使用的出站策略，请先调整覆写。';
+    }
+    const active: boolean = this.currentProfileId === target.id;
+    if (this.updatingOverrides || (active && this.routeBusy) || this.pendingProfileId === target.id) {
+      return en ? 'Wait for the connection to settle and retry.' : '连接或规则正在切换，请稍后重试。';
+    }
+    const live: boolean = active && this.isRunning && this.hasManagedRuntime();
+    try {
+      if (live) {
+        const reason: string = await this.loadCandidateAsync(target, finalYaml, isCurrent, parsed);
+        if (reason) { return reason; }
+        if (!isCurrent() || this.currentProfileId !== target.id) { return stale; }
+      } else if (active && !this.hasManagedRuntime()) {
+        const error: string = this.prepareProfileChange(finalYaml);
+        if (error) { return en ? 'The core rejected the update. The profile was kept.' : '内核未接受更新，原配置未修改。'; }
+      }
+    } catch (_error) {
+      return en ? 'Could not apply the update. The profile was kept.' : '更新未能生效，原配置未修改。';
+    }
+    this.profileVersions.save(target, finalYaml, response ? 'update' : localEdit);
+    this.delayTests.forget(target.id);
     target.localProxyNames = local;
     target.yamlContent = finalYaml;
-    target.usedUploadBytes = fetchRes.uploadBytes;
-    target.usedDownloadBytes = fetchRes.downloadBytes;
-    target.totalBytes = fetchRes.totalBytes;
-    target.expireTimestamp = fetchRes.expireTimestamp;
     target.groupsCount = parsed.groupsCount;
     target.proxiesCount = parsed.proxiesCount;
     target.rulesCount = parsed.rulesCount;
-    target.lastUpdatedTimestamp = Date.now();
-    target.lastUpdatedText = fetchRes.usedChannel === 'proxy' ? '刚刚（代理）' : '刚刚';
-
-    if (this.currentProfileId === target.id) {
+    if (response) { this.updateSubscriptionInfo(target, response); }
+    else { this.markProfileEdited(target); }
+    if (active) {
       this.applyParsedProfileToRuntime(parsed);
-      if (this.hasManagedRuntime()) {
-        this.restartVpnAfterConfigChangeAsync();
-      }
+      if (live) { this.refreshOutboundIp(); }
     }
     return '';
   }
 
-  private seedDefaultSampleProfile(): void {
-    if (this.profiles.length > 0) {
-      return;
-    }
-    const yamlContent: string = YamlProfileParser.getDirectSampleYaml();
-    const summary: ParsedYamlSummary = YamlProfileParser.parseYaml(yamlContent);
-    const id: string = 'prof_default_sample';
-    const sampleProf: ProfileSubscriptionModel = {
-      id: id,
-      label: this.localeLang === 'en_US' ? 'Sample Profile' : '示例配置',
-      sourceType: 'custom',
-      url: '',
-      usedUploadBytes: 0,
-      usedDownloadBytes: 0,
-      totalBytes: 0,
-      expireTimestamp: 0,
-      lastUpdatedText: this.localeLang === 'en_US' ? 'Built-in' : '默认内置',
-      lastUpdatedTimestamp: Date.now(),
-      updateChannel: 'auto',
-      autoUpdate: false,
-      autoUpdateIntervalMinutes: 1440,
-      isUpdating: false,
-      groupsCount: summary.groupsCount,
-      proxiesCount: summary.proxiesCount,
-      rulesCount: summary.rulesCount,
-      yamlContent: yamlContent
-    };
-    this.profiles = [sampleProf];
-    this.currentProfileId = id;
-    if (summary.valid) {
-      this.applyParsedProfileToRuntime(summary);
-    }
-    this.persistState();
+  private updateSubscriptionInfo(target: ProfileSubscriptionModel, response: SubscriptionFetchResult): void {
+    this.subscriptionUpdates.forget(target.id);
+    target.usedUploadBytes = response.uploadBytes;
+    target.usedDownloadBytes = response.downloadBytes;
+    target.totalBytes = response.totalBytes;
+    target.expireTimestamp = response.expireTimestamp;
+    target.usageReported = response.usageReported;
+    target.suggestedLabel = response.suggestedLabel;
+    target.suggestedIntervalMinutes = response.suggestedIntervalMinutes;
+    target.lastUpdatedTimestamp = Date.now();
+    target.lastEditedTimestamp = undefined;
+    target.lastUpdatedText = response.usedChannel === 'proxy' ? '刚刚（代理）' : '刚刚';
   }
 
   async addNewProfile(label: string, url: string, sourceType: ProfileSourceKind, customYaml: string): Promise<string> {
-    const id: string = 'prof_' + Date.now() + '_' + Math.floor(Math.random() * 1000000);
     let yamlContent: string = customYaml;
-    let upBytes: number = 0;
-    let downBytes: number = 0;
-    let totBytes: number = 0;
-    let expSec: number = 0;
+    let response: SubscriptionFetchResult | null = null;
 
     if (sourceType === 'url') {
       const proxyPort: number = this.isRunning ? this.mixedPort : 0;
@@ -3236,10 +4254,7 @@ export class AppStateStore {
         return fetchRes.errorMessage;
       }
       yamlContent = fetchRes.yamlContent;
-      upBytes = fetchRes.uploadBytes;
-      downBytes = fetchRes.downloadBytes;
-      totBytes = fetchRes.totalBytes;
-      expSec = fetchRes.expireTimestamp;
+      response = fetchRes;
     } else if (sourceType === 'file') {
       if (yamlContent.trim().length === 0) {
         return '请粘贴或输入有效的 YAML 配置或节点链接';
@@ -3254,15 +4269,18 @@ export class AppStateStore {
     if (!converted.ok) {
       return converted.errorMessage;
     }
-    yamlContent = converted.yamlContent;
+    const newProf: ProfileSubscriptionModel = this.profileFromInput(label, url, sourceType, converted, response);
+    return this.activateProfile(newProf, converted.summary);
+  }
+
+  private profileSerial: number = 0;
+
+  private profileFromInput(label: string, url: string, sourceType: ProfileSourceKind, converted: LexiProfileParseOutcome,
+    response: SubscriptionFetchResult | null): ProfileSubscriptionModel {
+    const id: string = 'prof_' + Date.now() + '_' + Math.floor(Math.random() * 1000000) + '_' + (++this.profileSerial);
+    const yamlContent: string = converted.yamlContent;
     const summary: ParsedYamlSummary = converted.summary;
 
-    if (!this.hasManagedRuntime()) {
-      const runtimeError: string = this.prepareProfileChange(yamlContent, id);
-      if (runtimeError.length > 0) { return runtimeError; }
-    } else {
-      this.chainConnected = false;
-    }
     const finalLabel: string = label.trim().length > 0
       ? label.trim()
       : (sourceType === 'custom' ? '自定义配置' : `配置 ${this.profiles.length + 1}`);
@@ -3272,10 +4290,10 @@ export class AppStateStore {
       label: finalLabel,
       sourceType: sourceType,
       url: sourceType === 'url' ? url.trim() : '',
-      usedUploadBytes: upBytes,
-      usedDownloadBytes: downBytes,
-      totalBytes: totBytes,
-      expireTimestamp: expSec,
+      usedUploadBytes: 0,
+      usedDownloadBytes: 0,
+      totalBytes: 0,
+      expireTimestamp: 0,
       lastUpdatedText: '刚刚',
       lastUpdatedTimestamp: Date.now(),
       updateChannel: 'auto',
@@ -3288,21 +4306,72 @@ export class AppStateStore {
       yamlContent: yamlContent
     };
 
-    if (sourceType === 'url') {
+    if (response) {
+      this.updateSubscriptionInfo(newProf, response);
       newProf.localProxyNames = { prepend: [], append: [] };
     }
-    this.profiles.push(newProf);
-    this.currentProfileId = id;
-    this.applyParsedProfileToRuntime(summary);
-    this.notify();
-    if (this.hasManagedRuntime()) {
-      this.restartVpnAfterConfigChangeAsync();
+    return newProf;
+  }
+
+  openSubscriptionImports(input: string): SubscriptionImportReview {
+    return SubscriptionImports.open(input, (): ProfileSubscriptionModel[] => this.profiles,
+      (address: string, name: string, channel: SubscriptionUpdateChannel): Promise<ProfileFetch> =>
+        this.downloadImport(address, name, channel),
+      (chosen: StagedProfile[]): string => this.commitImports(chosen), this.localeLang === 'en_US');
+  }
+
+  private async downloadImport(address: string, name: string, channel: SubscriptionUpdateChannel): Promise<ProfileFetch> {
+    const port: number = this.isRunning ? this.mixedPort : 0;
+    if (channel === 'proxy' && port <= 0) { return { error: 'proxy' }; }
+    const response: SubscriptionFetchResult = await this.core.fetchSubscriptionFromUrl(address, channel, port);
+    if (!response.ok) { return { error: 'network' }; }
+    try {
+      const converted: LexiProfileParseOutcome = await this.normalizeAndConvertProfileContent(response.yamlContent);
+      const summary: ParsedYamlSummary = converted.summary;
+      if (!converted.ok || !(summary.proxiesCount || summary.groupsCount || summary.rulesCount)) {
+        return { error: 'format' };
+      }
+      const profile: ProfileSubscriptionModel = this.profileFromInput(name, address, 'url', converted, response);
+      profile.autoUpdate = false;
+      profile.updateChannel = channel;
+      return { item: { profile: profile, summary: summary } };
+    } catch (_error) { return { error: 'format' }; }
+  }
+
+  private commitImports(chosen: StagedProfile[]): string {
+    const en: boolean = this.localeLang === 'en_US';
+    const first: boolean = this.profiles.length === 0;
+    if (!chosen.length || this.routeBusy || this.updatingOverrides || this.restoring || this.startupTask ||
+      (first && this.isRunning)) { return this.profileBusyMessage(); }
+    const next: LexiPersistedState = this.snapshot();
+    next.profiles = this.profiles.concat(chosen.map((entry: StagedProfile): ProfileSubscriptionModel => entry.profile));
+    const ids: Set<string> = new Set<string>(next.profiles.map((item: ProfileSubscriptionModel): string => item.id));
+    if (ids.size !== next.profiles.length) {
+      return en ? 'Profile list changed. Recheck the links.' : '配置列表已变化，请重新检查链接。';
     }
+    if (first) {
+      next.currentProfileId = chosen[0].profile.id;
+      if (next.networkSettings) { next.networkSettings.mixedPort = chosen[0].summary.mixedPort; }
+    }
+    // Commit all staged profiles together, keeping the current tunnel untouched.
+    // A storage failure leaves the preview open and can be retried without a download.
+    try {
+      const staged: StagedState = this.repository.stageRestore(JSON.stringify(next));
+      staged.commit();
+    } catch (_error) {
+      return en ? 'Could not save the profiles. Free up space and retry.' : '无法写入配置，请检查存储空间后重试。';
+    }
+    this.profiles = next.profiles;
+    if (first) {
+      this.currentProfileId = next.currentProfileId;
+      this.applyParsedProfileToRuntime(chosen[0].summary);
+    }
+    this.notify(false);
     return '';
   }
 
   private localProxyNamesAfterEdit(
-    profile: ProfileSubscriptionModel, nodes: ProxyNodeItem[], added?: LocalProxyNames
+    profile: ProfileSubscriptionModel, nodes: ProxyNodeItem[], added?: LocalProxyNames, group: string = ''
   ): LocalProxyNames {
     const local: LocalProxyNames = profile.localProxyNames ?? YamlProfileParser.inferLegacyLocalProxyNames(profile.yamlContent);
     const prepend: Set<string> = new Set<string>(local.prepend.concat(added?.prepend ?? []));
@@ -3327,7 +4396,83 @@ export class AppStateStore {
         beforeSubscription = false;
       }
     }
+    LocalProxyGroups.inherit(local, next, added, group);
     return next;
+  }
+
+  private async nativeYamlStatus(text: string): Promise<NativeYamlStatus> {
+    // inspectProfile reads locally, without starting or reconfiguring the core.
+    if (!this.core.isReady()) { return 'unavailable'; }
+    try {
+      const raw: string = await this.core.inspectProfileNative(text);
+      if (!raw) { return 'unavailable'; }
+      const result: Record<string, Object> = JSON.parse(raw) as Record<string, Object>;
+      const error: Object = result['error'];
+      if (typeof error === 'string' && error.length > 0) { return 'unreadable'; }
+      if (Array.isArray(result['entries']) && Array.isArray(result['groups'])) { return 'readable'; }
+    } catch (_error) { /* Older core builds may not implement offline inspection. */ }
+    return 'unavailable';
+  }
+
+  openYamlSession(profileId: string): YamlSession | null {
+    const target: ProfileSubscriptionModel | undefined = this.profiles.find(
+      (p: ProfileSubscriptionModel): boolean => p.id === profileId);
+    if (!target) { return null; }
+    const original: string = target.yamlContent;
+    const pins: string = JSON.stringify(target.localProxyNames ?? null);
+    const unchanged = (): boolean => this.profiles.includes(target) && original === target.yamlContent &&
+      JSON.stringify(target.localProxyNames ?? null) === pins;
+    return {
+      original: original,
+      inspect: async (draft: string): Promise<YamlReview> => {
+        const text: string = YamlProfileParser.normalizeInput(draft);
+        const scan: YamlScan = await ProfileAnalysis.inspect(text);
+        const parsed: ParsedYamlSummary = scan.summary;
+        const nativeStatus: NativeYamlStatus = parsed.valid ? await this.nativeYamlStatus(text) : 'unavailable';
+        const missing: string[] = SubscriptionDiff.removedTargets(original, text, parsed, this.subscriptionTargets(profileId));
+        if (missing.length) {
+          scan.issues.unshift({ kind: 'missingOverride', line: 0, relatedLine: 0, count: missing.length });
+          scan.issueCount += missing.length;
+        }
+        const valid: boolean = parsed.valid && nativeStatus !== 'unreadable' && !missing.length;
+        let consumed: boolean = false;
+        return {
+          valid: valid, nativeStatus: nativeStatus, nodes: parsed.proxiesCount, groups: parsed.groupsCount,
+          rules: scan.ruleCount, issues: scan.issues, issueCount: scan.issueCount,
+          save: async (): Promise<string> => {
+            const en: boolean = this.localeLang === 'en_US';
+            if (!valid) { return en ? 'Check the configuration before saving.' : '配置未通过检查，请修改后再保存。'; }
+            if (consumed || !unchanged()) {
+              return en ? 'The saved profile changed. Reopen the editor to avoid overwriting it.' :
+                '原配置已变化，请重新打开编辑器，避免覆盖其他修改。';
+            }
+            if (target.isUpdating) { return en ? 'Wait for the update to finish.' : '请等更新完成后再保存。'; }
+            if (target.yamlContent === text) { return ''; }
+            consumed = true;
+            target.isUpdating = true;
+            this.notify(false);
+            try {
+              const local: LocalProxyNames | undefined = target.sourceType === 'url' ?
+                this.localProxyNamesAfterEdit(target, parsed.parsedNodes) : undefined;
+              return await this.applyProfileCandidate(target, null, text, parsed, local, this.subscriptionGuard(target), 'yaml');
+            } catch (_error) {
+              return en ? 'Could not save the profile. Review your local nodes.' : '保存失败，请检查本地节点配置。';
+            } finally {
+              target.isUpdating = false;
+              this.notify();
+            }
+          }
+        };
+      }
+    };
+  }
+
+  private markProfileEdited(profile: ProfileSubscriptionModel): void {
+    profile.lastEditedTimestamp = Date.now();
+    if (profile.sourceType !== 'url') {
+      profile.lastUpdatedText = '刚刚';
+      profile.lastUpdatedTimestamp = profile.lastEditedTimestamp;
+    }
   }
 
   saveProfileYaml(profileId: string, newYaml: string, added?: LocalProxyNames): ParsedYamlSummary {
@@ -3340,6 +4485,9 @@ export class AppStateStore {
       (profile: ProfileSubscriptionModel): boolean => profile.id === profileId);
     if (!prof) {
       summary.valid = false; summary.errorMessage = '配置不存在'; return summary;
+    }
+    if (this.pendingProfileId && (profileId === this.pendingProfileId || profileId === this.currentProfileId)) {
+      summary.valid = false; summary.errorMessage = this.profileBusyMessage(); return summary;
     }
     let local: LocalProxyNames | undefined = undefined;
     if (prof.sourceType === 'url') {
@@ -3355,9 +4503,13 @@ export class AppStateStore {
       const error: string = this.prepareProfileChange(newYaml);
       if (error.length > 0) { summary.valid = false; summary.errorMessage = error; return summary; }
     }
+    if (prof.yamlContent !== newYaml) {
+      this.profileVersions.save(prof, newYaml, added ? 'nodes' : 'yaml');
+      this.delayTests.forget(profileId);
+    }
     prof.localProxyNames = local;
     prof.yamlContent = newYaml;
-    prof.lastUpdatedText = '刚刚';
+    this.markProfileEdited(prof);
     prof.proxiesCount = summary.proxiesCount;
     prof.groupsCount = summary.groupsCount;
     prof.rulesCount = summary.rulesCount;
@@ -3369,6 +4521,136 @@ export class AppStateStore {
     }
     this.notify();
     return summary;
+  }
+
+  currentNodeDestination(chain: boolean): NodeDestination | null {
+    const target: ProfileSubscriptionModel | null = this.getCurrentProfile();
+    if (!target) { return null; }
+    const yaml: string = target.yamlContent;
+    const mode: OutboundModeType = this.outboundMode;
+    const group: string = chain ? this.getProxyChainDraft().targetGroup : '';
+    const reserved: string[] = this.proxyNodes.map((item: ProxyNodeItem): string => item.name);
+    for (const item of this.proxyGroups) { reserved.push(item.name); }
+    return {
+      label: target.label + (chain ? ' · ' + (mode === 'global' ? 'GLOBAL' : group) : ''),
+      reserved: reserved, groups: chain ? [] : this.proxyGroups
+        .filter((g: ProxyGroupItem): boolean => g.groupType === 'Selector' && !g.hidden)
+        .map((g: ProxyGroupItem): string => g.name),
+      current: (): boolean => this.getCurrentProfile() === target && target.yamlContent === yaml &&
+        (!chain || (this.outboundMode === mode && this.getProxyChainDraft().targetGroup === group))
+    };
+  }
+
+  openNodeSession(profileId: string): NodeEditSession | null {
+    const target: ProfileSubscriptionModel | undefined = this.profiles.find(
+      (p: ProfileSubscriptionModel): boolean => p.id === profileId);
+    if (!target) { return null; }
+    const original: string = target.yamlContent;
+    const pins: string = JSON.stringify(target.localProxyNames ?? null);
+    const current = (): boolean => this.profiles.includes(target) && target.yamlContent === original &&
+      JSON.stringify(target.localProxyNames ?? null) === pins;
+    return {
+      current: current,
+      save: async (prepend: ClashProxyEntry[], append: ClashProxyEntry[], deleted: string[],
+        destinations?: string[]): Promise<NodeEditReceipt> => {
+        if (!current()) {
+          return NodeEdits.failure(NodeEdits.describe('missing', this.localeLang === 'en_US'));
+        }
+        return this.editNodesAsync(profileId, prepend, append, deleted, undefined, destinations);
+      }
+    };
+  }
+
+  async importUriTextToProfileAsync(profileId: string, position: NodeInsertPosition, text: string): Promise<string> {
+    const batch: ClashUriBatchResult = ClashUriParser.parseBatchUris(text);
+    const result: NodeEditReceipt = await this.importNodesToProfileAsync(profileId, position, batch.entries);
+    return result.error;
+  }
+
+  async importNodesToProfileAsync(profileId: string, position: NodeInsertPosition,
+    entries: ClashProxyEntry[], intoChain: boolean = false, destination: string = ''): Promise<NodeEditReceipt> {
+    if (!entries.length) {
+      return NodeEdits.failure(this.localeLang === 'en_US' ? 'No valid nodes to import.' : '没有可导入的有效节点。');
+    }
+    if (intoChain && destination) { return NodeEdits.failure(NodeEdits.describe('group', this.localeLang === 'en_US')); }
+    const groups: string[] = destination ? entries.map((_entry: ClashProxyEntry): string => destination) : [];
+    return this.editNodesAsync(profileId, position === 'prepend' ? entries : [], position === 'append' ? entries : [],
+      [], intoChain ? position : undefined, groups);
+  }
+
+  // Keep the node list and the chain draft aligned even when the input label
+  // collides with an existing proxy, a group or a built-in outbound.
+  private async editNodesAsync(profileId: string, prepend: ClashProxyEntry[], append: ClashProxyEntry[],
+    deleted: string[], chainPosition?: NodeInsertPosition, destinations: string[] = []): Promise<NodeEditReceipt> {
+    const en: boolean = this.localeLang === 'en_US';
+    const stale: string = en ? 'Profile or chain changed. Please retry.' : '配置或代理链已变更，请重新尝试。';
+    const target: ProfileSubscriptionModel | undefined = this.profiles.find(
+      (p: ProfileSubscriptionModel): boolean => p.id === profileId);
+    if (!target || (chainPosition && profileId !== this.currentProfileId)) { return NodeEdits.failure(stale); }
+    if (!prepend.length && !append.length && !deleted.length) { return NodeEdits.failure(''); }
+    if (target.isUpdating || this.restoring) {
+      return NodeEdits.failure(en ? 'Wait for this profile to finish updating.' : '此配置正在更新，请稍后再试。');
+    }
+    const active: boolean = profileId === this.currentProfileId;
+    const draft: LexiProxyChainDraft | undefined = chainPosition ? this.getProxyChainDraft() :
+      this.chains.find((chain: LexiProxyChainDraft): boolean => chain.profileId === profileId);
+    const before: string = JSON.stringify(draft ?? null);
+    const mode: OutboundModeType = this.outboundMode;
+    const group: string = chainPosition && mode !== 'global' ? (draft?.targetGroup ?? '') : '';
+    if (chainPosition && (mode === 'direct' || (mode === 'rule' && !group))) {
+      return NodeEdits.failure(en ? 'Select a manual group or global mode first.' : '请先选择手动策略组或切换为全局模式。');
+    }
+    const unchanged = this.subscriptionGuard(target);
+    const current = (): boolean => unchanged() && !this.restoring && (this.currentProfileId === profileId) === active &&
+      (!chainPosition || (mode === this.outboundMode && !this.routeBusy)) &&
+      JSON.stringify(this.chains.find((chain: LexiProxyChainDraft): boolean => chain.profileId === profileId) ?? null) === before;
+    target.isUpdating = true;
+    this.notify(false);
+    try {
+      const plan: NodeProposal = await ProfileAnalysis.editNodes({
+        original: target.yamlContent, prepend: prepend.slice(), append: append.slice(), deleted: deleted.slice(),
+        targetGroup: group, destinations: destinations.slice()
+      });
+      if (!plan.summary || plan.problem !== 'none') { return NodeEdits.failure(NodeEdits.describe(plan.problem, en)); }
+      if (!current()) { return NodeEdits.failure(stale); }
+      const names: string[] = plan.local.prepend.concat(plan.local.append);
+      const removed: Set<string> = new Set<string>(deleted);
+      for (const name of names) { removed.delete(name); }
+      if (draft?.nodeNames.some((name: string): boolean => removed.has(name))) {
+        return NodeEdits.failure(en ? 'Remove this node from the chain draft first.' : '待删除的节点仍在代理链中，请先从代理链移除。');
+      }
+      if (chainPosition && draft) {
+        const selected: ProxyGroupItem | undefined = plan.summary.parsedGroups.find(
+          (g: ProxyGroupItem): boolean => g.name === group && g.groupType === 'Selector');
+        const candidates: Set<string> = new Set<string>(selected?.nodeNames ?? []);
+        const existing: Set<string> = new Set<string>(draft.nodeNames);
+        const independent: Set<string> = new Set<string>();
+        for (const node of plan.summary.parsedNodes) { if (node.port > 0) { independent.add(node.name); } }
+        if (names.some((name: string): boolean => existing.has(name) || !independent.has(name) ||
+          (mode !== 'global' && !candidates.has(name)))) {
+          return NodeEdits.failure(NodeEdits.describe('group', en));
+        }
+      }
+      if (plan.yaml === target.yamlContent) { return NodeEdits.failure(''); }
+      if (await this.nativeYamlStatus(plan.yaml) === 'unreadable') {
+        return NodeEdits.failure(NodeEdits.describe('format', en));
+      }
+      if (!current()) { return NodeEdits.failure(stale); }
+      const local: LocalProxyNames | undefined = target.sourceType === 'url' ?
+        this.localProxyNamesAfterEdit(target, plan.summary.parsedNodes, plan.local, group) : undefined;
+      const error: string = await this.applyProfileCandidate(target, null, plan.yaml, plan.summary, local, current, 'nodes');
+      if (error) { return NodeEdits.failure(error); }
+      if (chainPosition && draft) {
+        draft.nodeNames = chainPosition === 'prepend' ? names.concat(draft.nodeNames) : draft.nodeNames.concat(names);
+      }
+      this.appendLog('info', 'Profile', 'Nodes', 'Added ' + names.length + ', removed ' + plan.removed);
+      return { error: '', added: names, renamed: plan.renamed, removed: plan.removed };
+    } catch (_error) {
+      return NodeEdits.failure(NodeEdits.describe('sequence', en));
+    } finally {
+      target.isUpdating = false;
+      this.notify();
+    }
   }
 
   applyProfileProxiesEdit(
@@ -3429,42 +4711,80 @@ export class AppStateStore {
     return this.importNodesToProfile(profileId, position, batch.entries);
   }
 
-  deleteProfile(profileId: string): void {
-    this.lastOperationError = '';
-    if (!this.profiles.some((p: ProfileSubscriptionModel): boolean => p.id === profileId)) { return; }
-    if (this.currentProfileId === profileId && this.isVpnTransitioning) {
-      this.lastOperationError = this.localeLang === 'en_US' ? 'Wait for VPN to finish switching' : '请等待 VPN 状态切换完成后再删除';
-      return;
+  updateProfileDetails(profileId: string, name: string, position: number): string {
+    const en: boolean = this.localeLang === 'en_US';
+    const index: number = this.profiles.findIndex((p: ProfileSubscriptionModel): boolean => p.id === profileId);
+    if (index < 0 || !Number.isInteger(position) || position < 0 || position >= this.profiles.length) {
+      return en ? 'Profile list changed. Please reopen details.' : '配置列表已变更，请重新打开详情。';
     }
-    const deletingCurrentRunning: boolean = this.currentProfileId === profileId && this.isRunning;
-    if (deletingCurrentRunning && !this.hasManagedRuntime() && !this.toggleRunning()) { return; }
-    const next: ProfileSubscriptionModel[] = [];
-    for (let i = 0; i < this.profiles.length; i++) {
-      if (this.profiles[i].id !== profileId) {
-        next.push(this.profiles[i]);
+    const label: string = name.trim();
+    if (label !== this.profiles[index].label && (!label || label.length > 80 || /[\x00-\x1f\x7f]/.test(label))) {
+      return en ? 'Enter a name of 1–80 characters on one line.' : '请输入 1 至 80 个字符的单行名称。';
+    }
+    if (position === index && label === this.profiles[index].label) { return ''; }
+    // Preserve the profile object. An in-flight subscription preview checks its identity.
+    const next: ProfileSubscriptionModel[] = this.profiles.slice();
+    const item: ProfileSubscriptionModel = next.splice(index, 1)[0];
+    item.label = label;
+    next.splice(position, 0, item);
+    this.profiles = next;
+    this.notify();
+    return '';
+  }
+
+  async deleteProfile(profileId: string): Promise<string> {
+    this.lastOperationError = '';
+    const target: ProfileSubscriptionModel | undefined = this.profiles.find(
+      (p: ProfileSubscriptionModel): boolean => p.id === profileId);
+    if (!target) { return ''; }
+    const active: boolean = this.currentProfileId === profileId;
+    if ((active && this.routeBusy) || this.pendingProfileId === profileId || this.restoring || this.updatingOverrides) {
+      return this.profileError(this.profileBusyMessage());
+    }
+    if (active) {
+      const next: ProfileSubscriptionModel | undefined = this.profiles.find(
+        (p: ProfileSubscriptionModel): boolean => p !== target);
+      if (next) { return this.activateProfile(next, undefined, target); }
+      if (this.isRunning) {
+        if (this.hasManagedRuntime()) {
+          await this.toggleRunningAsync();
+          if (this.lastOperationError) { return this.lastOperationError; }
+          if (this.isRunning || this.getCurrentProfile() !== target || this.profiles.length !== 1) {
+            return this.profileError(this.profileBusyMessage());
+          }
+        } else if (!this.toggleRunning()) {
+          return this.profileError(this.lastOperationError);
+        }
       }
     }
-    this.profiles = next;
-    this.chains = this.chains.filter((draft: LexiProxyChainDraft): boolean => draft.profileId !== profileId);
-    this.selections = this.selections.filter((saved: LexiSavedProxySelection): boolean => saved.profileId !== profileId);
+    this.removeProfileData(profileId);
     if (this.profiles.length === 0) {
       this.currentProfileId = '';
-      this.liveRules = [];
+      this.invalidateLiveConfig();
+      this.delayTests.reset();
+      this.nodeIndex.clear();
+      this.indexedNodes = null;
       this.proxyNodes = [];
       this.proxyGroups = [];
       this.currentGroupId = '';
-      if (this.isRunning) {
-        if (this.hasManagedRuntime()) {
-          this.toggleRunningAsync();
-        } else {
-          this.toggleRunning();
-        }
-      }
-    } else if (this.currentProfileId === profileId) {
-      this.selectProfile(this.profiles[0].id);
+      this.chainConnected = false;
+      this.connectedChainGroup = '';
+      this.connectedChainNames = [];
     }
     this.persistState();
     this.notify(false);
+    return '';
+  }
+
+  private removeProfileData(profileId: string): void {
+    this.quickNodes.forget(profileId);
+    this.profiles = this.profiles.filter((p: ProfileSubscriptionModel): boolean => p.id !== profileId);
+    this.delayTests.forget(profileId);
+    this.subscriptionUpdates.forget(profileId);
+    this.profileVersions.clear(profileId);
+    this.overrideRules = this.overrideRules.filter((rule: OverrideRuleItem): boolean => rule.profileId !== profileId);
+    this.chains = this.chains.filter((draft: LexiProxyChainDraft): boolean => draft.profileId !== profileId);
+    this.selections = this.selections.filter((saved: LexiSavedProxySelection): boolean => saved.profileId !== profileId);
   }
 
   closeConnectionById(connId: string): void {
@@ -3483,6 +4803,7 @@ export class AppStateStore {
       }
     }
     this.liveConnections = next;
+    this.recentRequests = ConnectionMonitor.markClosed(this.recentRequests, connId);
     this.notify();
   }
 
@@ -3495,127 +4816,159 @@ export class AppStateStore {
       this.lastOperationError = this.core.execute(CoreMethodNames.CONNECTION_CLOSE_ALL);
       if (this.lastOperationError.length > 0) { return; }
     }
-    this.liveConnections = [];
+    this.resetLiveConnections();
     this.notify();
   }
 
-  clearDnsCache(): void {
-    if (this.isRunning && this.hasManagedRuntime()) {
-      this.vpnManager.flushDnsCache().catch((error: Error): void => {
-        this.lastOperationError = error.message;
-        this.notify(false);
-      });
-    } else if (this.isRunning) {
-      this.lastOperationError = this.core.execute(CoreMethodNames.DNS_CLEAR_CACHE);
-      if (this.lastOperationError.length > 0) { return; }
-    }
+  private dnsHistoryEpoch: number = 0;
+  private dnsRouteKey: string = '';
+  private dnsRouteVersion: number = 0;
+  private flushingDns: boolean = false;
+
+  clearDnsHistory(): void {
+    this.dnsHistoryEpoch++;
+    this.dnsRouteKey = '';
     this.dnsQueries = [];
     this.dnsQueriesCount = 0;
-    this.notify();
+    this.notify(false);
   }
 
-  private static describeDnsRcode(rcode: number): string {
-    if (rcode === 0) { return 'NOERROR'; }
-    if (rcode === 1) { return 'FORMERR'; }
-    if (rcode === 2) { return 'SERVFAIL'; }
-    if (rcode === 3) { return 'NXDOMAIN'; }
-    if (rcode === 5) { return 'REFUSED'; }
-    return `RCODE=${rcode}`;
+  removeDnsRecord(id: string): void {
+    this.dnsQueries = this.dnsQueries.filter((record: DnsQueryRecordItem): boolean => record.id !== id);
+    this.dnsQueriesCount = this.dnsQueries.length;
+    this.notify(false);
   }
 
-  private static isFakeIpAddress(ip: string): boolean {
-    const trimmed: string = ip.trim().toLowerCase();
-    if (/^198\.1[89]\.\d{1,3}\.\d{1,3}$/.test(trimmed)) {
-      return true;
+  async flushDnsCacheAsync(): Promise<string> {
+    const en: boolean = this.localeLang === 'en_US';
+    if (!this.isRunning || this.isVpnTransitioning) {
+      return en ? 'The core is not ready.' : '内核尚未就绪。';
     }
-    if (trimmed.startsWith('fc00:') || trimmed.startsWith('fdfe:')) {
-      return true;
+    if (this.flushingDns) { return en ? 'Already clearing cache.' : '正在清理缓存。'; }
+    this.flushingDns = true;
+    try {
+      if (this.hasManagedRuntime()) {
+        await this.vpnManager.flushDnsCache();
+      } else if (this.core.execute(CoreMethodNames.DNS_CLEAR_CACHE)) {
+        return en ? 'Could not clear DNS cache.' : '未能清理 DNS 缓存。';
+      }
+      return '';
+    } catch (_err) {
+      return en ? 'Could not clear DNS cache.' : '未能清理 DNS 缓存。';
+    } finally {
+      this.flushingDns = false;
     }
-    return false;
+  }
+
+  // Keep the existing combined action available. The diagnostics page also
+  // provides individual controls for its in-memory history and the core cache.
+  clearDnsCache(): void {
+    if (!this.isRunning) { this.clearDnsHistory(); return; }
+    this.flushDnsCacheAsync().then((error: string): void => {
+      this.lastOperationError = error;
+      if (!error) { this.clearDnsHistory(); } else { this.notify(false); }
+    });
   }
 
   canQuerySystemDns(): boolean {
     return !this.isRunning && !this.hasManagedRuntime() && !this.isVpnTransitioning;
   }
 
-  async runDnsDiagnosticQueryAsync(
-    rawDomain: string,
-    qtype: 'A' | 'AAAA' | 'HTTPS' | 'CNAME' = 'A',
-    useSystem: boolean = false
-  ): Promise<DnsQueryRecordItem> {
-    const cleanDomain: string = rawDomain
-      .trim()
-      .replace(/^https?:\/\//i, '')
-      .split('/')[0]
-      .split(':')[0]
-      .trim()
-      .toLowerCase();
-    if (cleanDomain.length === 0 || cleanDomain.includes(' ') || !cleanDomain.includes('.')) {
-      throw new Error(this.localeLang === 'en_US' ? 'Please enter a valid domain name' : '请输入有效的域名（如 github.com）');
-    }
-    // System lookup is an explicit user action, never a fallback after a VPN resolver error.
-    if (useSystem && this.canQuerySystemDns() && (qtype === 'A' || qtype === 'AAAA')) {
-      const started: number = Date.now();
-      let addresses: connection.NetAddress[];
-      try {
-        addresses = await connection.getAddressesByNameWithOptions(cleanDomain, {
-          family: qtype === 'A' ? connection.FamilyType.FAMILY_TYPE_IPV4 : connection.FamilyType.FAMILY_TYPE_IPV6
+  private async queryDnsOnce(domain: string, type: DnsQueryType, system: boolean, scope: string,
+    en: boolean): Promise<DnsLookupResult> {
+    const start: number = Date.now();
+    const sample: DnsObservation = {
+      domain: domain, qtype: type, scope: scope, durationMs: 0, answers: [], status: 0,
+      initiator: system ? 'app' : (this.outboundMode === 'direct' ? 'direct' : 'proxy'),
+      fakeMode: this.dnsEnhancedMode === 'fake-ip'
+    };
+    try {
+      if (system) {
+        const addresses: connection.NetAddress[] = await connection.getAddressesByNameWithOptions(domain, {
+          family: type === 'A' ? connection.FamilyType.FAMILY_TYPE_IPV4 : connection.FamilyType.FAMILY_TYPE_IPV6
         });
-      } catch (_err) {
-        throw new Error(this.localeLang === 'en_US'
-          ? 'System DNS lookup failed. Check the network, domain and record type.'
-          : '系统 DNS 查询失败，请检查网络、域名与记录类型');
+        sample.durationMs = Date.now() - start;
+        for (const item of addresses) {
+          if (!item.address || sample.answers.some((entry: DnsAnswerItem): boolean => entry.data === item.address)) { continue; }
+          sample.answers.push({ name: domain, type: type === 'A' ? 1 : 28, data: item.address, ttl: -1 });
+        }
+      } else {
+        const resp: LexiDnsQueryResponse = await this.vpnManager.queryDns(domain, type);
+        sample.answers = resp.answers;
+        sample.durationMs = resp.durationMs;
+        sample.status = resp.status;
+        sample.truncated = resp.truncated;
       }
-      const answer: string = addresses.map((item: connection.NetAddress): string => item.address).join(', ');
-      return this.recordDnsResult(cleanDomain, qtype,
-        answer || (this.localeLang === 'en_US' ? 'No addresses returned' : '未返回匹配地址'),
-        this.localeLang === 'en_US' ? 'System DNS' : '系统 DNS', Date.now() - started, 'app');
+      return { record: DnsDiagnostics.record(sample, this.dnsQueries, en) };
+    } catch (error) {
+      sample.durationMs = Date.now() - start;
+      sample.status = -1;
+      const record: DnsQueryRecordItem = DnsDiagnostics.record(sample, this.dnsQueries, en);
+      // The legacy single-query API forwards controller errors to its caller.
+      // UI history and the batch API expose only the sanitized record.
+      return { record: record, error: system || !error ? new Error(record.answerText) : error as Error };
     }
-    if (!this.isRunning || !this.hasManagedRuntime()) {
-      throw new Error(this.localeLang === 'en_US'
-        ? 'Start VPN first to query the mihomo DNS resolver'
-        : '请先启动 VPN 后再执行内核 DNS 诊断查询');
-    }
-    const resp: LexiDnsQueryResponse = await this.vpnManager.queryDns(cleanDomain, qtype);
-    const rcodeText: string = AppStateStore.describeDnsRcode(resp.status);
-    const values: string[] = resp.answers.map((item): string =>
-      item.ttl > 0 ? `${item.data} (TTL ${item.ttl}s)` : item.data
-    );
-    const hasFakeIp: boolean = resp.answers.some((item): boolean => AppStateStore.isFakeIpAddress(item.data));
-    const answerText: string = values.length > 0
-      ? values.join(', ')
-      : (resp.status === 0
-        ? (this.localeLang === 'en_US' ? 'No records returned (NOERROR)' : '无匹配记录（NOERROR）')
-        : `${rcodeText}`);
-    const upstreamLabel: string = hasFakeIp
-      ? `mihomo DNS · Fake-IP (${rcodeText})`
-      : `mihomo DNS (${rcodeText})`;
-    return this.recordDnsResult(cleanDomain, qtype, answerText, upstreamLabel, resp.durationMs,
-      this.outboundMode === 'direct' ? 'direct' : 'proxy');
   }
 
-  private recordDnsResult(cleanDomain: string, qtype: 'A' | 'AAAA' | 'HTTPS' | 'CNAME',
-    answerText: string, upstreamLabel: string, durationMs: number, initiator: 'app' | 'direct' | 'proxy'): DnsQueryRecordItem {
-    const now: Date = new Date();
-    const hh: string = now.getHours() < 10 ? `0${now.getHours()}` : `${now.getHours()}`;
-    const mm: string = now.getMinutes() < 10 ? `0${now.getMinutes()}` : `${now.getMinutes()}`;
-    const ss: string = now.getSeconds() < 10 ? `0${now.getSeconds()}` : `${now.getSeconds()}`;
-    const record: DnsQueryRecordItem = {
-      id: `dns_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
-      domain: cleanDomain,
-      qtype: qtype,
-      answerText: answerText,
-      upstreamServer: upstreamLabel,
-      durationMs: durationMs,
-      cacheHit: false,
-      initiator: initiator,
-      timeText: `${hh}:${mm}:${ss}`
-    };
-    this.dnsQueries = [record].concat(this.dnsQueries).slice(0, 100);
+  private dnsScope(system: boolean, capture: boolean = false): string {
+    if (system) { return this.canQuerySystemDns() ? 'system' : ''; }
+    if (!this.isRunning || !this.hasManagedRuntime() || this.isVpnTransitioning) { return ''; }
+    // The query history only needs equality. Keep session and node identifiers out of its rows.
+    const key: string = JSON.stringify([this.currentProfileId, this.vpnManager.getRuntimeStatus().sessionId,
+      this.outboundMode, this.dnsEnhancedMode, this.getActiveExitNodeLabel()]);
+    if (this.dnsRouteKey !== key) {
+      if (!capture) { return ''; }
+      this.dnsRouteKey = key;
+      this.dnsRouteVersion++;
+    }
+    return 'core_' + this.dnsRouteVersion;
+  }
+
+  canRepeatDns(record: DnsQueryRecordItem): boolean {
+    return !!record.scope && record.scope === this.dnsScope(record.initiator === 'app');
+  }
+
+  private async runDnsChecks(raw: string, selection: DnsQuerySelection, system: boolean): Promise<DnsLookupResult[]> {
+    const en: boolean = this.localeLang === 'en_US';
+    const domain: string = DnsDiagnostics.domain(raw);
+    if (!domain) { throw new Error(en ? 'Enter a valid domain name.' : '请输入有效的域名。'); }
+    const types: DnsQueryType[] = selection === 'A+AAAA' ? ['A', 'AAAA'] : [selection];
+    const scope: string = this.dnsScope(system, true);
+    if (!scope || (system && selection !== 'A' && selection !== 'AAAA' && selection !== 'A+AAAA')) {
+      throw new Error(en ? 'Resolver unavailable. Start VPN for core DNS, then retry.' :
+        '当前解析服务不可用，使用内核 DNS 请先启动 VPN 后重试。');
+    }
+    const epoch: number = this.dnsHistoryEpoch;
+    // Pin both requests to the same resolver. A transport error in one family
+    // must not discard the other response or trigger a system DNS fallback.
+    const results: DnsLookupResult[] = await Promise.all(types.map((type: DnsQueryType): Promise<DnsLookupResult> =>
+      this.queryDnsOnce(domain, type, system, scope, en)));
+    if (scope !== this.dnsScope(system) || epoch !== this.dnsHistoryEpoch) {
+      throw new Error(en ? 'Resolver changed or history was cleared. Results discarded.' :
+        '解析服务已变更或记录已清空，本次结果已丢弃。');
+    }
+    const records: DnsQueryRecordItem[] = results.map((result: DnsLookupResult): DnsQueryRecordItem => result.record);
+    this.dnsQueries = records.concat(this.dnsQueries).slice(0, DnsDiagnostics.CAPACITY);
     this.dnsQueriesCount = this.dnsQueries.length;
-    this.appendLog('info', 'DNS', qtype, `${cleanDomain} -> ${answerText} (${durationMs} ms)`);
+    for (const record of records) {
+      // Avoid duplicating a user's query or answer in the diagnostic log.
+      this.appendLog(record.outcome === 'failed' ? 'warning' : 'info', 'DNS', record.qtype,
+        (record.responseCode || record.outcome) + ' · ' + record.answers.length + ' · ' + record.durationMs + ' ms');
+    }
     this.notify(false);
-    return record;
+    return results;
+  }
+
+  async runDnsBatchAsync(raw: string, selection: DnsQuerySelection, system: boolean): Promise<DnsQueryRecordItem[]> {
+    const results: DnsLookupResult[] = await this.runDnsChecks(raw, selection, system);
+    return results.map((item: DnsLookupResult): DnsQueryRecordItem => item.record);
+  }
+
+  async runDnsDiagnosticQueryAsync(rawDomain: string, qtype: DnsQueryType = 'A',
+    useSystem: boolean = false): Promise<DnsQueryRecordItem> {
+    const results: DnsLookupResult[] = await this.runDnsChecks(rawDomain, qtype, useSystem && this.canQuerySystemDns());
+    if (results[0].error) { throw results[0].error; }
+    return results[0].record;
   }
 
   static suggestRuleDomainSuffix(rawHost: string): string {
@@ -3636,81 +4989,95 @@ export class AppStateStore {
   }
 
   static isIpLiteral(rawHost: string): boolean {
-    const clean: string = rawHost.trim().replace(/^\[|\]$/g, '');
-    if (/^(\d{1,3}\.){3}\d{1,3}$/.test(clean)) {
-      return true;
-    }
-    return clean.includes(':') && /^[0-9a-fA-F:]+$/.test(clean);
+    return RuleAddress.bytes(rawHost.trim().replace(/^\[|\]$/g, '')).length > 0;
   }
 
-  addQuickOverrideRule(
-    rawHostOrIp: string,
-    targetGroup: string,
-    ruleMode: 'domain' | 'suffix' | 'ip' = 'suffix'
-  ): LexiQuickRuleResult {
-    let clean: string = rawHostOrIp.trim();
-    if (clean.startsWith('[') && clean.includes(']')) {
-      clean = clean.substring(1, clean.indexOf(']'));
-    } else if (!AppStateStore.isIpLiteral(clean) && clean.includes(':')) {
-      clean = clean.split(':')[0];
+  testConnectionRule(item: TrackerRecordItem): LexiRuleMatchResult {
+    const input: string = ConnectionMonitor.endpoint(item.targetHost || item.destinationIp, item.destinationPort);
+    const source: string = AppStateStore.isIpLiteral(item.sourceIp) ?
+      ConnectionMonitor.endpoint(item.sourceIp, item.sourcePort) : '';
+    const process: string = item.sourceProcess === item.sourceIp || item.sourceProcess === 'System' ? '' : item.sourceProcess;
+    return this.testRuleMatch(input, {
+      source: source, network: item.network, processName: process, inboundType: item.inboundType,
+      resolvedIp: AppStateStore.isIpLiteral(item.destinationIp) ? item.destinationIp : ''
+    });
+  }
+
+  private quickRule(raw: string, target: string, mode: 'domain' | 'suffix' | 'ip', localOnly: boolean): OverrideRuleItem | null {
+    const endpoint: RuleEndpoint | null = RuleAddress.endpoint(raw);
+    if (!endpoint || endpoint.host === 'unknown' || !OverrideRules.validTarget(target.trim()) ||
+      (mode === 'ip' && !endpoint.address.length)) { return null; }
+    const isIp: boolean = endpoint.address.length > 0;
+    const type: string = isIp ? (endpoint.address.length === 16 ? 'IP-CIDR6' : 'IP-CIDR') :
+      (mode === 'domain' ? 'DOMAIN' : 'DOMAIN-SUFFIX');
+    let payload: string = isIp ? endpoint.host + '/' + endpoint.address.length * 8 :
+      (mode === 'domain' ? endpoint.host : AppStateStore.suggestRuleDomainSuffix(endpoint.host));
+    if (isIp && mode === 'ip' && raw.includes('/') && !/^https?:\/\//i.test(raw.trim())) {
+      // Explicit CIDR input should keep its prefix. A malformed prefix must never silently become a host rule.
+      payload = raw.trim().toLowerCase();
+      if (!RuleAddress.inRange(endpoint.address, payload)) { return null; }
     }
-    clean = clean.trim().toLowerCase();
-    const cleanTarget: string = targetGroup.trim();
-    if (clean.length === 0 || clean === 'unknown' || cleanTarget.length === 0) {
-      return {
-        ok: false,
-        ruleText: '',
-        message: this.localeLang === 'en_US' ? 'Invalid host or target group' : '无效的目标地址或出站策略',
-        appliedImmediately: false
-      };
+    const scope: string = localOnly ? this.currentProfileId : '';
+    const existing: OverrideRuleItem | undefined = this.overrideRules.find((item: OverrideRuleItem): boolean =>
+      (item.profileId ?? '') === scope && item.ruleType === type && item.payload.toLowerCase() === payload.toLowerCase());
+    const rule: OverrideRuleItem = {
+      id: existing?.id ?? '', profileId: scope, ruleType: type, payload: payload,
+      targetGroup: target.trim(), enabled: true, noResolve: isIp
+    };
+    try {
+      return OverrideRules.normalized(rule, [target.trim()], this.localeLang === 'en_US');
+    } catch (_error) { return null; }
+  }
+
+  private quickResult(rule: OverrideRuleItem | null, error: string, accepted: boolean): LexiQuickRuleResult {
+    const en: boolean = this.localeLang === 'en_US';
+    if (!rule || error) {
+      return { ok: false, ruleText: '', appliedImmediately: false,
+        message: error || (en ? 'Invalid host or target group' : '无效的目标地址或出站策略') };
     }
-    let ruleType: string = 'DOMAIN-SUFFIX';
-    let payload: string = clean;
-    let noResolve: boolean = false;
-    if (AppStateStore.isIpLiteral(clean) || ruleMode === 'ip') {
-      const isV6: boolean = clean.includes(':');
-      ruleType = isV6 ? 'IP-CIDR6' : 'IP-CIDR';
-      payload = clean.includes('/') ? clean : `${clean}/${isV6 ? '128' : '32'}`;
-      noResolve = true;
-    } else if (ruleMode === 'domain') {
-      ruleType = 'DOMAIN';
-      payload = clean;
-    } else {
-      ruleType = 'DOMAIN-SUFFIX';
-      payload = AppStateStore.suggestRuleDomainSuffix(clean);
-    }
-    const existing: OverrideRuleItem | undefined = this.overrideRules.find(
-      (item: OverrideRuleItem): boolean => item.ruleType === ruleType && item.payload.toLowerCase() === payload.toLowerCase()
-    );
-    if (existing !== undefined) {
-      existing.targetGroup = cleanTarget;
-      existing.noResolve = noResolve;
-      existing.enabled = true;
-    } else {
-      this.overrideRules.unshift({
-        id: `or_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
-        ruleType: ruleType,
-        payload: payload,
-        targetGroup: cleanTarget,
-        noResolve: noResolve,
-        enabled: true
-      });
-    }
-    const ruleText: string = `${ruleType},${payload},${cleanTarget}${noResolve ? ',no-resolve' : ''}`;
-    const willHotReload: boolean = this.isRunning && this.hasManagedRuntime();
-    this.appendLog('info', 'Rule', 'Override', `Added quick override: ${ruleText}`);
-    this.applyNetworkSettings();
+    const text: string = OverrideRules.lines([rule], rule.profileId ?? '')[0];
     return {
-      ok: true,
-      ruleText: ruleText,
-      message: this.localeLang === 'en_US'
-        ? (willHotReload ? `Applied rule: ${ruleText}` : `Saved rule: ${ruleText}`)
-        : (willHotReload ? `已添加并热重载规则：${ruleText}` : `已保存覆写规则：${ruleText}`),
-      appliedImmediately: willHotReload
+      ok: true, ruleText: text, appliedImmediately: accepted,
+      message: (en ? (accepted ? 'Applied ' : 'Saved ') : (accepted ? '已应用规则 ' : '已保存规则 ')) + text
     };
   }
 
+  async applyQuickRuleAsync(raw: string, target: string, mode: 'domain' | 'suffix' | 'ip',
+    localOnly: boolean): Promise<LexiQuickRuleResult> {
+    const rule: OverrideRuleItem | null = this.quickRule(raw, target, mode, localOnly);
+    if (!rule) { return this.quickResult(null, '', false); }
+    const message: string = await this.changeOverrideAsync(this.currentProfileId,
+      { kind: 'save', profileOnly: localOnly, id: rule.id, rule: rule });
+    return this.quickResult(rule, message, this.isRunning && this.outboundMode === 'rule');
+  }
+
+  // Existing synchronous API for callers that only need to enqueue an update.
+  addQuickOverrideRule(rawHostOrIp: string, targetGroup: string,
+    ruleMode: 'domain' | 'suffix' | 'ip' = 'suffix'): LexiQuickRuleResult {
+    const rule: OverrideRuleItem | null = this.quickRule(rawHostOrIp, targetGroup, ruleMode, false);
+    if (!rule || this.updatingOverrides) { return this.quickResult(null, '', false); }
+    if (rule.id) {
+      this.overrideRules = this.overrideRules.map((item: OverrideRuleItem): OverrideRuleItem =>
+        item.id === rule.id ? rule : item);
+    } else {
+      rule.id = 'or_' + Date.now() + '_' + Math.floor(Math.random() * 1000000);
+      this.overrideRules.unshift(rule);
+    }
+    const result: LexiQuickRuleResult = this.quickResult(rule, '', this.isRunning && this.hasManagedRuntime());
+    this.appendLog('info', 'Rule', 'Override', 'Added quick override: ' + result.ruleText);
+    this.applyNetworkSettings();
+    return result;
+  }
+
   buildDiagnosticReportText(): string {
+    return RuntimeDiagnostics.buildDiagnosticBundle(this.diagnosticSummary(), this.vpnManager.getFilesDir());
+  }
+
+  async buildDiagnosticReportAsync(): Promise<string> {
+    return RuntimeDiagnostics.buildDiagnosticBundleAsync(this.diagnosticSummary(), this.vpnManager.getFilesDir());
+  }
+
+  private diagnosticSummary(): LexiDiagnosticSummary {
     const vpnStatus: LexiVpnRuntimeStatus = this.vpnManager.getRuntimeStatus();
     const prof: ProfileSubscriptionModel | null = this.getCurrentProfile();
     const activeNode: ProxyNodeItem | null = this.getActiveSelectedProxyNode();
@@ -3744,84 +5111,39 @@ export class AppStateStore {
       vpnRuntimeStage: vpnStatus.stage ?? '',
       vpnRuntimeError: vpnStatus.error,
       vpnHeartbeatAgeMs: heartbeatAge,
-      overrideRulesCount: this.overrideRules.filter((r: OverrideRuleItem): boolean => r.enabled).length,
+      overrideRulesCount: OverrideRules.effective(this.overrideRules, this.currentProfileId).length,
       recentLogs: recentLogs
     };
-    return RuntimeDiagnostics.buildDiagnosticBundle(summary, this.vpnManager.getFilesDir());
+    return summary;
+  }
+
+  get externalResources(): ExternalResourceItem[] {
+    return this.resources.items;
   }
 
   async refreshExternalResourcesAsync(): Promise<ExternalResourceItem[]> {
-    const items: ExternalResourceItem[] = [];
-    const filesDir: string = this.vpnManager.getFilesDir();
-    const geoAssets: LexiGeoAssetInfo[] = GeoDataAssets.inspectLocalAssets(filesDir);
-    for (let i: number = 0; i < geoAssets.length; i++) {
-      const geo: LexiGeoAssetInfo = geoAssets[i];
-      items.push({
-        id: geo.id,
-        name: geo.name,
-        category: 'GeoData',
-        vehicleType: geo.exists ? 'File' : 'Inline',
-        behaviorText: geo.valid ? '已校验' : (geo.exists ? '校验异常' : '离线内置'),
-        entriesCount: 0,
-        sizeText: geo.sizeText,
-        updatedAtText: geo.updatedAtText,
-        url: geo.downloadUrl,
-        isUpdating: false
-      });
-    }
-    if (this.isRunning && this.hasManagedRuntime()) {
-      const liveProviders: ExternalResourceItem[] = await this.vpnManager.getExternalProviders();
-      for (let i: number = 0; i < liveProviders.length; i++) {
-        items.push(liveProviders[i]);
-      }
-    }
-    this.externalResources = items;
-    this.notify(false);
-    return items;
+    return this.resources.refresh();
+  }
+
+  async checkProxyProviderAsync(resId: string): Promise<string> {
+    return this.resourceOperation(resId, true);
   }
 
   async updateExternalResourceAsync(resId: string): Promise<string> {
+    return this.resourceOperation(resId, false);
+  }
+
+  private async resourceOperation(id: string, check: boolean): Promise<string> {
     const target: ExternalResourceItem | undefined = this.externalResources.find(
-      (item: ExternalResourceItem): boolean => item.id === resId
+      (entry: ExternalResourceItem): boolean => entry.id === id
     );
-    if (target === undefined) {
-      return '未找到目标外部资源';
-    }
-    target.isUpdating = true;
-    this.notify(false);
-    try {
-      if (target.category === 'GeoData') {
-        const kind: 'geoip' | 'geosite' = target.id === 'geo_geoip' ? 'geoip' : 'geosite';
-        const proxyPort: number = this.isRunning ? this.mixedPort : 0;
-        await GeoDataAssets.downloadAndReplaceAsset(this.vpnManager.getFilesDir(), kind, target.url, proxyPort);
-        await this.refreshExternalResourcesAsync();
-        this.appendLog('info', 'GeoData', target.name, `Updated ${target.name} successfully`);
-        return '';
-      }
-      if (this.isRunning && this.hasManagedRuntime()) {
-        if (target.category === 'ProxyProvider') {
-          await this.vpnManager.updateProxyProvider(target.name);
-        } else {
-          await this.vpnManager.updateRuleProvider(target.name);
-        }
-        await this.refreshExternalResourcesAsync();
-        this.appendLog('info', 'Provider', target.name, `Updated ${target.name} successfully`);
-        return '';
-      }
-      this.lastOperationError = this.core.execute(CoreMethodNames.PROVIDER_UPDATE, JSON.stringify({ name: target.name }));
-      if (this.lastOperationError.length === 0) {
-        target.updatedAtText = '刚刚';
-      }
-      return this.lastOperationError;
-    } catch (err) {
-      const msg: string = err instanceof Error ? err.message : String(err);
-      this.lastOperationError = msg;
-      this.appendLog('error', 'Resource', target.name, msg);
-      return msg;
-    } finally {
-      target.isUpdating = false;
-      this.notify(false);
-    }
+    const category: string = target?.category ?? 'Resource';
+    const action: string = check ? 'Health check' : 'Update';
+    const error: string = await this.resources.perform(id, check, this.isRunning ? this.mixedPort : 0,
+      this.localeLang === 'en_US');
+    if (error.length > 0) { this.lastOperationError = error; }
+    this.appendLog(error ? 'error' : 'info', category, action, error || (action + ' completed'));
+    return error;
   }
 
   updateExternalResource(resId: string): void {
@@ -3849,6 +5171,11 @@ export class AppStateStore {
     this.notify();
   }
 
+  clearAppLogs(): void {
+    this.coreLogs = [];
+    this.notify(false);
+  }
+
   appendLog(level: LogLevelKind, tag: string, sourceText: string, payloadText: string): void {
     if (!this.logcatEnabled) {
       return;
@@ -3858,12 +5185,13 @@ export class AppStateStore {
     const m: string = now.getMinutes() < 10 ? `0${now.getMinutes()}` : `${now.getMinutes()}`;
     const s: string = now.getSeconds() < 10 ? `0${now.getSeconds()}` : `${now.getSeconds()}`;
     const entry: CoreLogRecordItem = {
-      id: 'log_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+      id: 'log_' + now.getTime() + '_' + this.logSequence++,
+      timestamp: now.getTime(),
       timeText: `${h}:${m}:${s}`,
       level: level,
-      tag: tag,
-      sourceText: sourceText,
-      payloadText: payloadText
+      tag: RuntimeDiagnostics.sanitizeText(tag),
+      sourceText: RuntimeDiagnostics.sanitizeText(sourceText),
+      payloadText: RuntimeDiagnostics.sanitizeText(payloadText)
     };
     const next: CoreLogRecordItem[] = [entry];
     for (let i = 0; i < Math.min(this.coreLogs.length, 99); i++) {

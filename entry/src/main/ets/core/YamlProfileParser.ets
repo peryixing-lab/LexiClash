@@ -37,44 +37,12 @@ interface TempProxyGroupFields {
 }
 
 export class YamlProfileParser {
-  static getDirectSampleYaml(): string {
-    return `mixed-port: 7890
-allow-lan: false
-mode: rule
-log-level: info
-ipv6: false
-unified-delay: true
-tcp-concurrent: true
-
-proxies: []
-
-proxy-groups:
-  - name: 默认策略
-    type: select
-    proxies:
-      - DIRECT
-      - REJECT
-  - name: 广告拦截
-    type: select
-    proxies:
-      - REJECT
-      - DIRECT
-  - name: 漏网之鱼
-    type: select
-    proxies:
-      - 默认策略
-      - DIRECT
-      - REJECT
-
-rules:
-  - DOMAIN-SUFFIX,example.invalid,广告拦截
-  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
-  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
-  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
-  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
-  - GEOIP,CN,DIRECT
-  - MATCH,漏网之鱼
-`;
+  private static groupFilter(source: string): RegExp | null {
+    if (!source) { return null; }
+    // Preserve the display parser's treatment of unsupported expressions.
+    // The native parser still decides whether the configuration can be loaded.
+    try { return new RegExp(source, 'i'); }
+    catch (_error) { return null; }
   }
 
   static getBlankCustomYaml(): string {
@@ -181,7 +149,7 @@ rules:
     return local;
   }
 
-  static parseYaml(rawInput: string): ParsedYamlSummary {
+  static parseYaml(rawInput: string, indentChecked: boolean = false): ParsedYamlSummary {
     const result: ParsedYamlSummary = {
       valid: true,
       errorMessage: '',
@@ -210,7 +178,11 @@ rules:
       }
     }
 
-    content = ClashUriParser.repairBrokenProxiesIndent(content);
+    // Startup has already applied legacy indentation repair to the saved
+    // document. A decoded or otherwise transformed input still needs a pass.
+    if (!indentChecked || content !== rawInput) {
+      content = ClashUriParser.repairBrokenProxiesIndent(content);
+    }
     // Normalize flow sequences & multi-line flow objects so line-based YAML parsing handles all valid styles safely.
     const sourceLines: string[] = content.split(/\r?\n/);
     const expandedLines: string[] = [];
@@ -285,7 +257,6 @@ rules:
       if (result.parsedNodes.length > 0) {
         result.proxiesCount = result.parsedNodes.length;
         const allNames: string[] = result.parsedNodes.map((item: ProxyNodeItem): string => item.name);
-        allNames.push('DIRECT');
         result.parsedGroups.push({
           id: 'grp_proxy',
           name: 'Proxy',
@@ -307,7 +278,7 @@ rules:
           fixedName: '',
           testUrl: 'https://www.gstatic.com/generate_204',
           isTestingGroup: false,
-          nodeNames: allNames.slice(0, Math.max(1, allNames.length - 1)),
+          nodeNames: allNames.slice(),
           hidden: false
         });
         result.groupsCount = result.parsedGroups.length;
@@ -589,37 +560,15 @@ rules:
       const finalMembers: string[] = rg.nodeNames.slice();
 
       if ((rg.includeAll || finalMembers.length === 0) && allParsedNodeNames.length > 0) {
+        const seen: Set<string> = new Set<string>(finalMembers);
+        const include: RegExp | null = YamlProfileParser.groupFilter(rg.filterRegex);
+        const exclude: RegExp | null = YamlProfileParser.groupFilter(rg.excludeFilterRegex);
         for (let nIdx = 0; nIdx < allParsedNodeNames.length; nIdx++) {
           const candidate: string = allParsedNodeNames[nIdx];
-          if (finalMembers.includes(candidate)) {
-            continue;
-          }
-          if (rg.filterRegex.length > 0) {
-            try {
-              const re: RegExp = new RegExp(rg.filterRegex, 'i');
-              if (!re.test(candidate)) {
-                continue;
-              }
-            } catch (e) {
-              // ignore invalid regex
-            }
-          }
-          if (rg.excludeFilterRegex.length > 0) {
-            try {
-              const exRe: RegExp = new RegExp(rg.excludeFilterRegex, 'i');
-              if (exRe.test(candidate)) {
-                continue;
-              }
-            } catch (e) {
-              // ignore
-            }
-          }
+          if (seen.has(candidate) || (include && !include.test(candidate)) || exclude?.test(candidate)) { continue; }
+          seen.add(candidate);
           finalMembers.push(candidate);
         }
-      }
-
-      if (finalMembers.length === 0) {
-        finalMembers.push('DIRECT');
       }
 
       result.parsedGroups.push({
@@ -639,7 +588,6 @@ rules:
     // If proxies were parsed but no proxy-groups existed, build a default Selector group
     if (result.parsedNodes.length > 0 && result.parsedGroups.length === 0) {
       const names: string[] = allParsedNodeNames.slice();
-      names.push('DIRECT');
       result.parsedGroups.push({
         id: 'grp_proxy',
         name: 'Proxy',
@@ -673,7 +621,7 @@ rules:
 
   static pickDefaultSelected(members: string[]): string {
     if (members.length === 0) {
-      return 'DIRECT';
+      return '';
     }
     for (let i: number = 0; i < members.length; i++) {
       const cand: string = members[i];
@@ -721,14 +669,16 @@ rules:
 
   static inferRegionFromName(name: string): string {
     const upper: string = name.toUpperCase();
-    if (name.includes('🇺🇸') || upper.includes('UNITED STATES') || upper.includes('USA') || name.includes('美国')) return 'US';
-    if (name.includes('🇭🇰') || upper.includes('HONG KONG') || upper.includes('HK') || name.includes('香港')) return 'HK';
-    if (name.includes('🇯🇵') || upper.includes('JAPAN') || upper.includes('JP') || name.includes('日本') || name.includes('东京') || name.includes('大阪')) return 'JP';
-    if (name.includes('🇸🇬') || upper.includes('SINGAPORE') || upper.includes('SG') || name.includes('狮城') || name.includes('新加坡')) return 'SG';
-    if (name.includes('🇹🇼') || upper.includes('TAIWAN') || upper.includes('TW') || name.includes('台湾') || name.includes('台北')) return 'TW';
-    if (name.includes('🇩🇪') || upper.includes('GERMANY') || upper.includes('DE') || name.includes('德国') || name.includes('法兰克福')) return 'DE';
-    if (name.includes('🇬🇧') || upper.includes('UNITED KINGDOM') || upper.includes('UK') || name.includes('英国') || name.includes('伦敦')) return 'UK';
-    if (name.includes('🇰🇷') || upper.includes('KOREA') || upper.includes('KR') || name.includes('韩国') || name.includes('首尔')) return 'KR';
+    // Keep labels such as DE01 and HK-2. The "de" inside "node" or "description" is not a region tag.
+    const tags: string[] = upper.match(/[A-Z]+/g) ?? [];
+    if (name.includes('🇺🇸') || upper.includes('UNITED STATES') || tags.includes('USA') || tags.includes('US') || name.includes('美国')) return 'US';
+    if (name.includes('🇭🇰') || upper.includes('HONG KONG') || tags.includes('HK') || name.includes('香港')) return 'HK';
+    if (name.includes('🇯🇵') || upper.includes('JAPAN') || tags.includes('JP') || name.includes('日本') || name.includes('东京') || name.includes('大阪')) return 'JP';
+    if (name.includes('🇸🇬') || upper.includes('SINGAPORE') || tags.includes('SG') || name.includes('狮城') || name.includes('新加坡')) return 'SG';
+    if (name.includes('🇹🇼') || upper.includes('TAIWAN') || tags.includes('TW') || name.includes('台湾') || name.includes('台北')) return 'TW';
+    if (name.includes('🇩🇪') || upper.includes('GERMANY') || tags.includes('DE') || name.includes('德国') || name.includes('法兰克福')) return 'DE';
+    if (name.includes('🇬🇧') || upper.includes('UNITED KINGDOM') || tags.includes('UK') || name.includes('英国') || name.includes('伦敦')) return 'UK';
+    if (name.includes('🇰🇷') || upper.includes('KOREA') || tags.includes('KR') || name.includes('韩国') || name.includes('首尔')) return 'KR';
     return 'GL';
   }
 }

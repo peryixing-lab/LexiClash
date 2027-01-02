@@ -1,12 +1,13 @@
+import { LexiMotion } from '../common/LexiMotion';
 // LexiAppearancePicker.ets — Visual Theme Mode Picker Cards (modeled on LumiAppearancePicker)
 
 import { FlClashColorPalette, ThemeManager } from '../common/ThemeManager';
-import { Radius } from '../common/DesignTokens';
-import { TypeScale } from '../common/DesignTokens';
+import { Radius, TypeScale } from '../common/DesignTokens';
 import { ThemeModeKind } from '../core/CoreProtocol';
 
 @Component
 export struct LexiAppearancePicker {
+  @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
   @Prop themeMode: ThemeModeKind = 'auto';
   @Prop expanded: boolean = false;
   @Prop compact: boolean = false;
@@ -30,7 +31,7 @@ export struct LexiAppearancePicker {
       }
       .width('25%')
       .height('100%')
-      .padding({ top: this.compact ? 8 : 8, left: this.compact ? 4 : 4, right: this.compact ? 4 : 4 })
+      .padding({ top: 8, left: 4, right: 4 })
       .borderRadius(Radius.XS)
       .backgroundColor(mode === 'dark' ? '#24242B' : '#FFFFFF')
 
@@ -65,7 +66,7 @@ export struct LexiAppearancePicker {
     }
     .width('100%')
     .height(this.compact ? 66 : 82)
-    .padding(this.compact ? 8 : 8)
+    .padding(8)
     .borderRadius(this.compact ? 10 : 11)
     .linearGradient({
       angle: 90,
@@ -81,37 +82,46 @@ export struct LexiAppearancePicker {
     Button({ type: ButtonType.Normal }) {
       Column({ space: this.compact ? 7 : 9 }) {
         if (this.expanded) {
-          this.preview(mode)
+          Stack({ alignContent: Alignment.TopEnd }) {
+            this.preview(mode)
+            if (this.themeMode === mode) {
+              Stack() {
+                SymbolGlyph($r('sys.symbol.checkmark')).fontColor([this.palette.onPrimary])
+                  .fontSize(12).fontWeight(FontWeight.Bold)
+              }.width(20).height(20).backgroundColor(this.palette.primary).borderRadius(10)
+              .margin({ top: 3, right: 3 }).accessibilityLevel('no')
+            }
+          }.width('100%')
         }
         Text(this.localeLang === 'en_US' ? labelEn : labelZh)
           .fontSize(this.compact ? TypeScale.CAPTION : TypeScale.SUB)
           .fontWeight(this.themeMode === mode ? FontWeight.Bold : FontWeight.Medium)
           .fontColor(this.themeMode === mode ? this.palette.primaryText : this.palette.onSurfaceVariant)
-          .textAlign(TextAlign.Center)
-          .maxLines(1)
-          .width('100%')
+          .width('100%').textAlign(TextAlign.Center).maxFontScale(1.3).maxLines(2)
       }
       .width('100%')
     }
     .id(`lexi-theme-${mode}`)
     .layoutWeight(1)
-    .constraintSize({ minHeight: 42 })
+    .constraintSize({ minHeight: 44 })
     .padding({
       left: this.expanded ? (this.compact ? 6 : 8) : 4,
       right: this.expanded ? (this.compact ? 6 : 8) : 4,
-      top: this.compact ? 8 : 8,
-      bottom: this.compact ? 8 : 8
+      top: 8,
+      bottom: 8
     })
     .borderRadius(Radius.M)
     .backgroundColor(this.themeMode === mode ? this.palette.primarySoft : (this.expanded ? this.palette.block : Color.Transparent))
     .border({
-      radius: 14,
-      width: this.expanded && this.themeMode === mode ? 2 : 0,
-      color: this.palette.primary
+      radius: Radius.M,
+      width: this.expanded ? 2 : 0,
+      color: this.themeMode === mode ? this.palette.primary : Color.Transparent
     })
     .hoverEffect(HoverEffect.Highlight)
     .accessibilityText(this.localeLang === 'en_US' ? `Theme: ${labelEn}` : `外观：${labelZh}`)
     .accessibilitySelected(this.themeMode === mode)
+    .animation(LexiMotion.selection(this.reduceMotion))
+    .clickEffect(LexiMotion.press(this.reduceMotion))
     .onClick((): void => {
       this.onSelect(mode);
     })

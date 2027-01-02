@@ -1,12 +1,22 @@
-import { curves } from '@kit.ArkUI';
+import { LexiMotion } from '../common/LexiMotion';
+import { PageLayer } from '../common/PageMotion';
 import { ImmersiveTitleStyle } from '../common/ImmersiveTitleStyle';
 import { FlClashColorPalette, ThemeManager } from '../common/ThemeManager';
 
-export class BackNavigationCoordinator {
-  private static handlers: Map<string, () => boolean> = new Map<string, () => boolean>();
+interface BackHandler {
+  run: () => boolean;
+  pending?: () => boolean;
+}
 
-  static register(key: string, handler: () => boolean): void {
-    BackNavigationCoordinator.handlers.set(key, handler);
+export class BackNavigationCoordinator {
+  private static handlers: Map<string, BackHandler> = new Map<string, BackHandler>();
+
+  static register(key: string, handler: () => boolean, pending?: () => boolean): void {
+    BackNavigationCoordinator.handlers.set(key, { run: handler, pending: pending });
+  }
+
+  static hasPendingAction(key: string): boolean {
+    return BackNavigationCoordinator.handlers.get(key)?.pending?.() === true;
   }
 
   static unregister(key: string): void {
@@ -14,43 +24,28 @@ export class BackNavigationCoordinator {
   }
 
   static dispatch(key: string): boolean {
-    const handler: (() => boolean) | undefined = BackNavigationCoordinator.handlers.get(key);
-    if (handler) {
-      return handler();
-    }
-    return false;
+    return BackNavigationCoordinator.handlers.get(key)?.run() ?? false;
   }
 }
 
 export class ImmersivePageTransition {
-  private static isReduceMotionEnabled(): boolean {
-    try {
-      const flag: boolean | undefined = AppStorage.get<boolean>('lexiReduceMotion');
-      return flag === true;
-    } catch (_err) {
-      return false;
-    }
-  }
-
   static isAnimated(): boolean {
-    return !ImmersivePageTransition.isReduceMotionEnabled();
+    return !LexiMotion.reduced();
   }
 
-  static systemTransitionType(): NavigationSystemTransitionType {
-    return ImmersivePageTransition.isReduceMotionEnabled()
-      ? NavigationSystemTransitionType.NONE
-      : NavigationSystemTransitionType.DEFAULT;
-  }
-
-  static push(stack: NavPathStack, name: string): void {
+  static push(stack: NavPathStack, name: string, animate: boolean = true): void {
     const names: string[] = stack.getAllPathName();
     if (names.length > 0 && names[names.length - 1] === name) {
       return;
     }
-    stack.pushPath(new NavPathInfo(name, undefined), {
+    stack.pushPath(new NavPathInfo(name, new PageLayer()), {
       launchMode: LaunchMode.MOVE_TO_TOP_SINGLETON,
-      animated: ImmersivePageTransition.isAnimated()
+      animated: animate && ImmersivePageTransition.isAnimated()
     });
+  }
+
+  static replace(stack: NavPathStack, name: string): void {
+    stack.replacePath(new NavPathInfo(name, new PageLayer()), ImmersivePageTransition.isAnimated());
   }
 
   static pop(stack: NavPathStack): boolean {
@@ -66,69 +61,32 @@ export class ImmersivePageTransition {
       stack.clear(ImmersivePageTransition.isAnimated());
     }
   }
-
-  /** Secondary page enter/exit transitions matching LumiKit's cubic-bezier fade + horizontal slide. */
-  static secondaryPage(): TransitionEffect {
-    if (ImmersivePageTransition.isReduceMotionEnabled()) {
-      return TransitionEffect.IDENTITY;
-    }
-    const curve = curves.cubicBezierCurve(0.23, 1, 0.32, 1);
-    return TransitionEffect.asymmetric(
-      TransitionEffect.OPACITY
-        .combine(TransitionEffect.translate({ x: 28 }))
-        .animation({ duration: 220, curve: curve }),
-      TransitionEffect.OPACITY
-        .combine(TransitionEffect.translate({ x: 40 }))
-        .animation({ duration: 200, curve: curve })
-    );
-  }
-
-  /** Sub-mode transition matching LumiKit's FormsPage / InventoryPage modeTransition(). */
-  static subMode(): TransitionEffect {
-    if (ImmersivePageTransition.isReduceMotionEnabled()) {
-      return TransitionEffect.IDENTITY;
-    }
-    return TransitionEffect.asymmetric(
-      TransitionEffect.OPACITY
-        .combine(TransitionEffect.translate({ y: 12 }))
-        .animation({ duration: 220, curve: curves.cubicBezierCurve(0.23, 1, 0.32, 1) }),
-      TransitionEffect.IDENTITY
-    );
-  }
-
-  /** Smooth fade-and-lift dismissal from Launch Screen onto Dashboard. */
-  static launchOverlay(): TransitionEffect {
-    if (ImmersivePageTransition.isReduceMotionEnabled()) {
-      return TransitionEffect.IDENTITY;
-    }
-    return TransitionEffect.asymmetric(
-      TransitionEffect.IDENTITY,
-      TransitionEffect.OPACITY
-        .combine(TransitionEffect.scale({ x: 1.04, y: 1.04 }))
-        .animation({ duration: 240, curve: curves.cubicBezierCurve(0.23, 1, 0.32, 1) })
-    );
-  }
 }
 
 @Component
 export struct ImmersiveBackButton {
+  @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop immersiveEnabled: boolean = true;
+  @Prop english: boolean = false;
   onBack: () => void = (): void => {};
 
   build() {
     Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       SymbolGlyph($r('sys.symbol.chevron_left'))
         .fontSize(20)
-        .fontColor([this.palette.onSurface])
+        .fontColor([ImmersiveTitleStyle.iconForeground(this.palette, this.immersiveEnabled, false)])
     }
     .id('secondary-back')
-    .width(38)
-    .height(38)
+    .width(44)
+    .height(44)
     .padding(0)
     .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.immersiveEnabled, false))
-    .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.immersiveEnabled, false))
-    .accessibilityText('返回')
+    .systemMaterial(ImmersiveTitleStyle.material(
+      this.palette, this.immersiveEnabled, false, this.reduceMotion
+    ))
+    .clickEffect(ImmersiveTitleStyle.pressEffect(this.immersiveEnabled, this.reduceMotion, 'icon'))
+    .accessibilityText(this.english ? 'Back' : '返回')
     .onClick((): void => {
       this.onBack();
     })

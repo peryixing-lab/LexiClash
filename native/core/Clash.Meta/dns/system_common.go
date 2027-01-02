@@ -70,4 +70,10 @@ func (c *systemClient) getDnsClients() ([]dnsClient, error) {
 	return nil, err
 }
 
-func (c *systemClient) ResetConnection() {}
+func (c *systemClient) ResetConnection() {
+	// A removed VPN's DNS server must not survive the five-minute refresh interval.
+	c.mu.Lock()
+	c.lastFlush = time.Time{}
+	c.dnsClients = make(map[string]*systemDnsClient)
+	c.mu.Unlock()
+}

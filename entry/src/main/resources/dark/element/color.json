@@ -2,15 +2,15 @@
   "color": [
     {
       "name": "start_window_background",
-      "value": "#0F0F12"
+      "value": "#0D0D0F"
     },
     {
       "name": "widget_bg",
-      "value": "#1C1C21"
+      "value": "#1C1C1E"
     },
     {
       "name": "widget_block",
-      "value": "#2F2F36"
+      "value": "#2C2C2E"
     },
     {
       "name": "widget_on_surface",
@@ -18,23 +18,27 @@
     },
     {
       "name": "widget_on_surface_variant",
-      "value": "#9898A0"
+      "value": "#BCBCC2"
     },
     {
       "name": "widget_primary",
-      "value": "#DF8E3D"
+      "value": "#FFAA55"
+    },
+    {
+      "name": "widget_on_primary",
+      "value": "#151211"
     },
     {
       "name": "widget_primary_soft",
-      "value": "#28DF8E3D"
+      "value": "#3C3026"
     },
     {
       "name": "widget_ok",
-      "value": "#4ADE80"
+      "value": "#5EE09A"
     },
     {
       "name": "widget_muted",
-      "value": "#71717A"
+      "value": "#989CA9"
     }
   ]
 }

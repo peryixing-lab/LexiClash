@@ -76,17 +76,19 @@ export default class EntryAbility extends UIAbility {
     RuntimeDiagnostics.record(`UI created: lastExitReason=${launchParam.lastExitReason} lastExitMessage=${launchParam.lastExitMessage} detail=${JSON.stringify(launchParam.lastExitDetailInfo)}`);
     const store: AppStateStore = AppStateStore.getInstance();
     BackgroundKeepAlive.setAbilityContext(this.context, (): string => store.localeLang);
-    store.initialize(this.context.filesDir);
+    store.initialize(this.context.filesDir, true);
     this.dispatchWantAction(want);
-    GeoDataAssets.ensureSeeded(this.context.filesDir, this.context.resourceManager)
-      .then((seeded: string[]): void => {
-        if (seeded.length > 0) {
-          RuntimeDiagnostics.record(`UI pre-seeded offline geodata: ${seeded.join(', ')}`);
-        }
-      })
-      .catch((err: Error): void => {
-        RuntimeDiagnostics.record(`UI geodata pre-seed warning: ${String(err)}`);
-      });
+    setTimeout((): void => {
+      GeoDataAssets.ensureSeeded(this.context.filesDir, this.context.resourceManager)
+        .then((seeded: string[]): void => {
+          if (seeded.length > 0) {
+            RuntimeDiagnostics.record(`UI pre-seeded offline geodata: ${seeded.join(', ')}`);
+          }
+        })
+        .catch((err: Error): void => {
+          RuntimeDiagnostics.record(`UI geodata pre-seed warning: ${String(err)}`);
+        });
+    }, 0);
     AppStorage.setOrCreate<boolean>('lexiSystemDark',
       this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
     hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onCreate');
@@ -114,6 +116,8 @@ export default class EntryAbility extends UIAbility {
     // Main window is created, set main page for this ability
     hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onWindowStageCreate');
 
+    ImmersiveWindowController.applyColorMode(this.context, AppStateStore.getInstance().themeMode);
+
     windowStage.loadContent('pages/Index', (err) => {
       if (err.code) {
         hilog.error(DOMAIN, TAG, 'Failed to load the content. Cause: %{public}s', JSON.stringify(err));
@@ -123,18 +127,6 @@ export default class EntryAbility extends UIAbility {
       windowStage.getMainWindowSync().getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
       hilog.info(DOMAIN, TAG, 'Succeeded in loading the content.');
     });
-
-    try {
-      const savedMode = AppStateStore.getInstance().themeMode;
-      const appColorMode: ConfigurationConstant.ColorMode = savedMode === 'dark'
-        ? ConfigurationConstant.ColorMode.COLOR_MODE_DARK
-        : (savedMode === 'light'
-          ? ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT
-          : ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
-      this.context.getApplicationContext().setColorMode(appColorMode);
-    } catch (err) {
-      hilog.error(DOMAIN, TAG, 'Failed to set colorMode. Cause: %{public}s', JSON.stringify(err));
-    }
   }
 
   onWindowStageDestroy(): void {

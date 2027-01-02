@@ -1,6 +1,7 @@
 // CoreController.ets — HarmonyOS CoreHandlerInterface & NAPI Bridge Controller
 import { http } from '@kit.NetworkKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { writeStagedSync } from './FileWrites';
 import {
   beginDelayJob,
   cancelDelayJob,
@@ -13,14 +14,11 @@ import {
   testProfileDelay
 } from 'libclash_bridge.so';
 import { CoreMemorySnapshot, CoreMethodNames, OutboundIpModel, SubscriptionUpdateChannel } from './CoreProtocol';
+import { SubscriptionHeaders, SubscriptionMetadata } from './SubscriptionHeaders';
 
-export interface SubscriptionFetchResult {
+export interface SubscriptionFetchResult extends SubscriptionMetadata {
   ok: boolean;
   yamlContent: string;
-  uploadBytes: number;
-  downloadBytes: number;
-  totalBytes: number;
-  expireTimestamp: number;
   usedChannel?: 'direct' | 'proxy';
   errorMessage: string;
 }
@@ -261,7 +259,7 @@ export class CoreController {
           if (this.coreHomeDir.length === 0) { return '内核目录尚未初始化'; }
           stagedPath = this.coreHomeDir + '/runtime-' + (++this.stagedCounter) + '.yaml';
           const file: fs.File = fs.openSync(stagedPath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
-          try { fs.writeSync(file.fd, command.yaml); } finally { fs.closeSync(file); }
+          try { writeStagedSync(file.fd, command.yaml); } finally { fs.closeSync(file); }
           if (method === CoreMethodNames.CONFIG_VALIDATE) {
             argsJson = JSON.stringify({ path: stagedPath });
           } else {
@@ -903,29 +901,18 @@ export class CoreController {
 
       if (resp.responseCode >= 200 && resp.responseCode < 300 && typeof resp.result === 'string') {
         const body: string = resp.result as string;
-        let upBytes: number = 0;
-        let downBytes: number = 0;
-        let totBytes: number = 0;
-        let expSec: number = 0;
-
-        const headerStr: string = JSON.stringify(resp.header ?? {});
-        const upMatch: RegExpMatchArray | null = headerStr.match(/upload=(\d+)/i);
-        const downMatch: RegExpMatchArray | null = headerStr.match(/download=(\d+)/i);
-        const totMatch: RegExpMatchArray | null = headerStr.match(/total=(\d+)/i);
-        const expMatch: RegExpMatchArray | null = headerStr.match(/expire=(\d+)/i);
-
-        if (upMatch && upMatch.length > 1) upBytes = parseInt(upMatch[1], 10);
-        if (downMatch && downMatch.length > 1) downBytes = parseInt(downMatch[1], 10);
-        if (totMatch && totMatch.length > 1) totBytes = parseInt(totMatch[1], 10);
-        if (expMatch && expMatch.length > 1) expSec = parseInt(expMatch[1], 10);
+        const meta: SubscriptionMetadata = SubscriptionHeaders.parse(resp.header);
 
         return {
           ok: true,
           yamlContent: body,
-          uploadBytes: upBytes,
-          downloadBytes: downBytes,
-          totalBytes: totBytes,
-          expireTimestamp: expSec,
+          uploadBytes: meta.uploadBytes,
+          downloadBytes: meta.downloadBytes,
+          totalBytes: meta.totalBytes,
+          expireTimestamp: meta.expireTimestamp,
+          usageReported: meta.usageReported,
+          suggestedLabel: meta.suggestedLabel,
+          suggestedIntervalMinutes: meta.suggestedIntervalMinutes,
           usedChannel: useProxy && proxyPort > 0 ? 'proxy' : 'direct',
           errorMessage: ''
         };

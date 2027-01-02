@@ -1,8 +1,11 @@
 // Clash / Mihomo multi-protocol URI parser & lossless profile proxy sequence editor
 // Aligned with clash-verge-rev URI parsers (socks5/http/ss/ssr/vmess/vless/trojan/hy/hy2/tuic/wg/anytls)
 
+import { ProxyNames } from './ProxyNames';
 import { buffer } from '@kit.ArkTS';
-import { LocalProxyNames } from './CoreProtocol';
+import type { LocalGroupPin, LocalProxyNames } from './CoreProtocol';
+import { GroupMemberEdits, SequenceError, SequenceIssue } from './GroupMemberEdits';
+import { SelectorPlacement } from './LocalProxyGroups';
 import { LexiYamlField, ProxyChainConfig } from './ProxyChainConfig';
 
 export interface ClashWsOpts {
@@ -127,6 +130,8 @@ export interface ClashProxyEntry {
 export interface ClashUriBatchResult {
   entries: ClashProxyEntry[];
   errors: string[];
+  sourceLines: number[];
+  invalidLines: number[];
 }
 
 export interface ManualProxyNodeForm {
@@ -162,11 +167,13 @@ export interface ClashProfileProxyItem {
   rawBlockLines: string[];
   isFlow: boolean;
   indent: number;
+  sourceLine?: number;
 }
 
 export interface ClashSeqEditResult {
   yamlContent: string;
   errorMessage: string;
+  issue?: SequenceIssue;
   addedCount: number;
   removedCount: number;
   addedNames?: LocalProxyNames;
@@ -1341,12 +1348,14 @@ export class ClashUriParser {
     return decoded.includes('://') ? decoded : trimmed;
   }
 
-  static parseBatchUris(rawInput: string): ClashUriBatchResult {
-    const text: string = ClashUriParser.decodeBatchText(rawInput);
+  static parseBatchUris(rawInput: string, unique: boolean = true): ClashUriBatchResult {
+    const text: string = rawInput.includes('://') ? rawInput.replace(/^\uFEFF/, '') : ClashUriParser.decodeBatchText(rawInput);
     const lines: string[] = text.split(/\r?\n/);
     const entries: ClashProxyEntry[] = [];
     const errors: string[] = [];
-    const seenNames: Set<string> = new Set<string>();
+    const sourceLines: number[] = [];
+    const invalidLines: number[] = [];
+    const names: ProxyNames = new ProxyNames();
     for (let i: number = 0; i < lines.length; i++) {
       const line: string = lines[i].trim();
       if (line.length === 0 || line.startsWith('#')) {
@@ -1354,22 +1363,15 @@ export class ClashUriParser {
       }
       try {
         const entry: ClashProxyEntry = ClashUriParser.parseUri(line);
-        let uniqueName: string = entry.name;
-        if (seenNames.has(uniqueName)) {
-          let suffix: number = 2;
-          while (seenNames.has(`${entry.name} (${suffix})`)) {
-            suffix++;
-          }
-          uniqueName = `${entry.name} (${suffix})`;
-          entry.name = uniqueName;
-        }
-        seenNames.add(uniqueName);
+        if (unique) { entry.name = names.claim(entry.name); }
         entries.push(entry);
+        sourceLines.push(i + 1);
       } catch (err) {
+        invalidLines.push(i + 1);
         errors.push(`第 ${i + 1} 行: ${(err as Error).message}`);
       }
     }
-    return { entries: entries, errors: errors };
+    return { entries: entries, errors: errors, sourceLines: sourceLines, invalidLines: invalidLines };
   }
 
   static buildEntryFromManualForm(form: ManualProxyNodeForm): ClashProxyEntry {
@@ -1711,6 +1713,7 @@ export class ClashUriParser {
   }
 
   static buildCompleteYamlFromEntries(entries: ClashProxyEntry[]): string {
+    const items: ClashProxyEntry[] = ClashUriParser.nameEntries(entries, ProxyNames.forProfile(['Proxy', 'Auto']));
     const out: string[] = [
       'mixed-port: 7890',
       'allow-lan: false',
@@ -1729,25 +1732,24 @@ export class ClashUriParser {
       '',
       'proxies:'
     ];
-    for (let i: number = 0; i < entries.length; i++) {
-      out.push(ClashUriParser.serializeProxyEntryYaml(entries[i], '  '));
+    for (let i: number = 0; i < items.length; i++) {
+      out.push(ClashUriParser.serializeProxyEntryYaml(items[i], '  '));
     }
     out.push('');
     out.push('proxy-groups:');
     out.push('  - name: "Proxy"');
     out.push('    type: select');
     out.push('    proxies:');
-    for (let i: number = 0; i < entries.length; i++) {
-      out.push(`      - ${JSON.stringify(entries[i].name)}`);
+    for (let i: number = 0; i < items.length; i++) {
+      out.push(`      - ${JSON.stringify(items[i].name)}`);
     }
-    out.push('      - DIRECT');
     out.push('  - name: "Auto"');
     out.push('    type: url-test');
     out.push('    url: "https://www.gstatic.com/generate_204"');
     out.push('    interval: 300');
     out.push('    proxies:');
-    for (let i: number = 0; i < entries.length; i++) {
-      out.push(`      - ${JSON.stringify(entries[i].name)}`);
+    for (let i: number = 0; i < items.length; i++) {
+      out.push(`      - ${JSON.stringify(items[i].name)}`);
     }
     out.push('');
     out.push('rules:');
@@ -1760,6 +1762,7 @@ export class ClashUriParser {
   private static extractSectionLines(lines: string[], keyName: string): number[] {
     let start: number = -1;
     let end: number = lines.length;
+    const section: RegExp = new RegExp(`^${keyName}\\s*:`);
     for (let i: number = 0; i < lines.length; i++) {
       const scanned: string = ProxyChainConfig.stripComment(lines[i]);
       if (scanned.trim().length === 0 || scanned.trim() === '---') {
@@ -1771,7 +1774,7 @@ export class ClashUriParser {
         }
         continue;
       }
-      if (new RegExp(`^${keyName}\\s*:`).test(scanned)) {
+      if (section.test(scanned)) {
         start = i;
       } else if (start !== -1 && end === lines.length && /^\S[^\n]*:/.test(scanned) && !scanned.startsWith('-')) {
         end = i;
@@ -1850,8 +1853,18 @@ export class ClashUriParser {
   }
 
   static listProfileProxyBlocks(profileYaml: string, requireComplete: boolean = false): ClashProfileProxyItem[] {
-    const lines: string[] = ClashUriParser.repairBrokenProxiesIndent(profileYaml).replace(/^\uFEFF/, '').split(/\r?\n/);
-    const bounds: number[] = ClashUriParser.extractSectionLines(lines, 'proxies');
+    return ClashUriParser.listNamedBlocks(ClashUriParser.repairBrokenProxiesIndent(profileYaml), 'proxies', requireComplete);
+  }
+
+  static listProfileGroupBlocks(profileYaml: string): ClashProfileProxyItem[] {
+    return ClashUriParser.listNamedBlocks(profileYaml, 'proxy-groups', false);
+  }
+
+  private static listNamedBlocks(
+    profileYaml: string, section: 'proxies' | 'proxy-groups', requireComplete: boolean
+  ): ClashProfileProxyItem[] {
+    const lines: string[] = profileYaml.replace(/^\uFEFF/, '').split(/\r?\n/);
+    const bounds: number[] = ClashUriParser.extractSectionLines(lines, section);
     const sectionStart: number = bounds[0];
     const sectionEnd: number = bounds[1];
     if (sectionStart < 0) {
@@ -1859,6 +1872,7 @@ export class ClashUriParser {
     }
 
     const blocks: string[][] = [];
+    const sourceLines: number[] = [];
     const blockIndents: number[] = [];
     const isFlowFlags: boolean[] = [];
     let inline: string = ProxyChainConfig.stripComment(
@@ -1871,6 +1885,7 @@ export class ClashUriParser {
       const items: string[] = ProxyChainConfig.splitFlow(inline.substring(1, inline.length - 1));
       for (let i: number = 0; i < items.length; i++) {
         blocks.push(['  - ' + items[i]]);
+        sourceLines.push(sectionStart + 1);
         blockIndents.push(2);
         isFlowFlags.push(items[i].trim().startsWith('{'));
       }
@@ -1887,6 +1902,7 @@ export class ClashUriParser {
             isFlowFlags.push(pending[0].trim().substring(1).trim().startsWith('{'));
           }
           listIndent = indent;
+          sourceLines.push(i + 1);
           pending = [line];
         } else if (pending.length > 0) {
           pending.push(line);
@@ -1933,6 +1949,7 @@ export class ClashUriParser {
           name: name,
           protocol: proto.length > 0 ? proto : 'Proxy',
           rawBlockLines: blk,
+          sourceLine: sourceLines[i],
           isFlow: isFlow,
           indent: indent
         });
@@ -1943,19 +1960,14 @@ export class ClashUriParser {
     return result;
   }
 
-  private static deduplicateAddedEntries(entries: ClashProxyEntry[], usedNames: Set<string>): ClashProxyEntry[] {
+  static nameEntries(entries: ClashProxyEntry[], names: ProxyNames): ClashProxyEntry[] {
     const out: ClashProxyEntry[] = [];
-    for (let i: number = 0; i < entries.length; i++) {
-      const orig: ClashProxyEntry = entries[i];
-      let candidateName: string = orig.name;
-      if (usedNames.has(candidateName)) {
-        let suffix: number = 2;
-        while (usedNames.has(`${orig.name} (${suffix})`)) {
-          suffix++;
-        }
-        candidateName = `${orig.name} (${suffix})`;
+    for (const orig of entries) {
+      const candidateName: string = names.claim(orig.name);
+      if (candidateName === orig.name) {
+        out.push(orig);
+        continue;
       }
-      usedNames.add(candidateName);
       out.push({
         name: candidateName,
         type: orig.type,
@@ -2036,14 +2048,19 @@ export class ClashUriParser {
     yamlText: string,
     addedNames: string[],
     deleteSet: Set<string>,
-    allRemainingNames: string[]
+    allRemainingNames: string[],
+    targetGroup: string,
+    pins: LocalGroupPin[]
   ): string {
+    const placement: SelectorPlacement = new SelectorPlacement(addedNames, targetGroup, pins);
     const lines: string[] = yamlText.split(/\r?\n/);
     const bounds: number[] = ClashUriParser.extractSectionLines(lines, 'proxy-groups');
     const gStart: number = bounds[0];
     const gEnd: number = bounds[1];
 
     if (gStart < 0) {
+      placement.take('Proxy', true);
+      if (placement.incomplete) { throw new SequenceError('group', '目标策略组不存在，已保留原配置'); }
       if (allRemainingNames.length === 0) {
         return yamlText;
       }
@@ -2056,7 +2073,6 @@ export class ClashUriParser {
       for (let i: number = 0; i < allRemainingNames.length; i++) {
         groupLines.push(`      - ${JSON.stringify(allRemainingNames[i])}`);
       }
-      groupLines.push('      - DIRECT');
       const ruleBounds: number[] = ClashUriParser.extractSectionLines(lines, 'rules');
       const insertAt: number = ruleBounds[0] >= 0 ? ruleBounds[0] : ruleBounds[1];
       const merged: string[] = lines.slice(0, insertAt).concat(groupLines).concat(lines.slice(insertAt));
@@ -2066,6 +2082,8 @@ export class ClashUriParser {
     const sectionText: string = lines.slice(gStart, gEnd).join('\n');
     const inlineVal: string = ProxyChainConfig.stripComment(lines[gStart].substring(lines[gStart].indexOf(':') + 1)).trim();
     if (inlineVal === '[]') {
+      placement.take('Proxy', true);
+      if (placement.incomplete) { throw new SequenceError('group', '目标策略组不存在，已保留原配置'); }
       if (allRemainingNames.length === 0) {
         return yamlText;
       }
@@ -2078,12 +2096,11 @@ export class ClashUriParser {
       for (let i: number = 0; i < allRemainingNames.length; i++) {
         newGroupLines.push(`      - ${JSON.stringify(allRemainingNames[i])}`);
       }
-      newGroupLines.push('      - DIRECT');
       return lines.slice(0, gStart).concat(newGroupLines).concat(lines.slice(gEnd)).join('\n');
     }
 
     // Parse and rebuild proxy-groups blocks cleanly to align with clash-verge-rev seq.rs:
-    // remove deleted nodes from all groups and prepend addedNames into the first select/selector group.
+    // Resolve exact destinations in a single pass and keep unassigned imports on the first selector.
     const rawLines: string[] = sectionText.split(/\r?\n/);
     const expanded: string[] = [];
     for (let i: number = 0; i < rawLines.length; i++) {
@@ -2108,9 +2125,8 @@ export class ClashUriParser {
       }
     }
 
-    const outSection: string[] = ['proxy-groups:'];
+    const outSection: string[] = [expanded[0]];
     let i: number = 1;
-    let injectedFirstSelector: boolean = false;
     while (i < expanded.length) {
       const line: string = expanded[i];
       const trimmed: string = line.trim();
@@ -2127,194 +2143,46 @@ export class ClashUriParser {
           blk.push(expanded[i]);
           i++;
         }
-        const rebuilt: string[] = ClashUriParser.updateSingleGroupBlock(
-          blk, blkIndent, addedNames, deleteSet, !injectedFirstSelector
-        );
-        if (rebuilt.length > 0 && rebuilt[0] === '__INJECTED__') {
-          injectedFirstSelector = true;
-          for (let r: number = 1; r < rebuilt.length; r++) {
-            outSection.push(rebuilt[r]);
-          }
-        } else {
-          for (let r: number = 0; r < rebuilt.length; r++) {
-            outSection.push(rebuilt[r]);
-          }
-        }
+        const rebuilt: string[] = GroupMemberEdits.apply(blk, blkIndent, deleteSet, placement);
+        for (const updated of rebuilt) { outSection.push(updated); }
       } else {
         outSection.push(line);
         i++;
       }
     }
+    if (placement.incomplete) {
+      throw new SequenceError('group', '目标策略组无法添加节点，已保留原配置');
+    }
     return lines.slice(0, gStart).concat(outSection).concat(lines.slice(gEnd)).join('\n');
   }
 
-  private static updateSingleGroupBlock(
-    blk: string[],
-    blkIndent: number,
-    addedNames: string[],
-    deleteSet: Set<string>,
-    tryInjectSelector: boolean
-  ): string[] {
-    const firstTrimmed: string = blk[0].trim().substring(1).trim();
-    if (firstTrimmed.startsWith('{')) {
-      const joined: string = blk.map((l: string): string => ProxyChainConfig.stripComment(l)).join(' ').trim();
-      const mapStr: string = joined.substring(1).trim();
-      if (mapStr.startsWith('{') && mapStr.endsWith('}')) {
-        const fields: string[] = ProxyChainConfig.splitFlow(mapStr.substring(1, mapStr.length - 1));
-        let gType: string = '';
-        let hasProxies: boolean = false;
-        for (let i: number = 0; i < fields.length; i++) {
-          const f: LexiYamlField = ProxyChainConfig.field(fields[i]);
-          if (f.key === 'type') {
-            gType = ProxyChainConfig.scalar(f.rawValue).toLowerCase();
-          } else if (f.key === 'proxies') {
-            hasProxies = true;
-          }
-        }
-        const isSel: boolean = gType === 'select' || gType === 'selector';
-        const doInject: boolean = tryInjectSelector && isSel && addedNames.length > 0;
-        if (!doInject && deleteSet.size === 0) { return blk; }
-        const rebuiltFields: string[] = [];
-        for (let i: number = 0; i < fields.length; i++) {
-          const f: LexiYamlField = ProxyChainConfig.field(fields[i]);
-          if (f.key === 'proxies' && f.rawValue.trim().startsWith('[') && f.rawValue.trim().endsWith(']')) {
-            const rawArr: string = f.rawValue.trim();
-            const members: string[] = ProxyChainConfig.splitFlow(rawArr.substring(1, rawArr.length - 1))
-              .map((m: string): string => ProxyChainConfig.scalar(m))
-              .filter((m: string): boolean => m.length > 0 && !deleteSet.has(m));
-            const merged: string[] = [];
-            const seen: Set<string> = new Set<string>();
-            if (doInject) {
-              for (let a: number = 0; a < addedNames.length; a++) {
-                if (!seen.has(addedNames[a])) { seen.add(addedNames[a]); merged.push(addedNames[a]); }
-              }
-            }
-            for (let m: number = 0; m < members.length; m++) {
-              if (!seen.has(members[m])) { seen.add(members[m]); merged.push(members[m]); }
-            }
-            rebuiltFields.push(`proxies: [${merged.map((s: string): string => JSON.stringify(s)).join(', ')}]`);
-          } else {
-            rebuiltFields.push(fields[i]);
-          }
-        }
-        if (doInject && !hasProxies) {
-          rebuiltFields.push('proxies: ' + JSON.stringify(addedNames));
-        }
-        const padStr: string = ' '.repeat(Math.max(0, blkIndent));
-        const resLine: string = `${padStr}- {${rebuiltFields.join(', ')}}`;
-        return doInject ? ['__INJECTED__', resLine] : [resLine];
-      }
-    }
-
-    let groupType: string = '';
-    for (let i: number = 0; i < blk.length; i++) {
-      const entry: string = i === 0 ? blk[0].trim().substring(1).trim() : blk[i].trim();
-      const f: LexiYamlField = ProxyChainConfig.field(entry);
-      if (f.key === 'type') {
-        groupType = ProxyChainConfig.scalar(f.rawValue).toLowerCase();
-      }
-    }
-    const isSelector: boolean = groupType === 'select' || groupType === 'selector';
-    const shouldInject: boolean = tryInjectSelector && isSelector && addedNames.length > 0;
-    if (!shouldInject && deleteSet.size === 0) { return blk; }
-
-    const out: string[] = [];
-    if (shouldInject) {
-      out.push('__INJECTED__');
-    }
-
-    let foundProxies: boolean = false;
-    let k: number = 0;
-    while (k < blk.length) {
-      const cur: string = blk[k];
-      const curTrimmed: string = cur.trim();
-      const curIndent: number = cur.search(/\S/);
-      const fieldText: string = k === 0 ? curTrimmed.substring(1).trim() : curTrimmed;
-      const f: LexiYamlField = ProxyChainConfig.field(fieldText);
-      if ((k === 0 || curIndent === blkIndent + 2) && f.key === 'proxies') {
-        foundProxies = true;
-        const inline: string = ProxyChainConfig.stripComment(f.rawValue).trim();
-        const existingMembers: string[] = [];
-        let memberIndent: string = ' '.repeat(blkIndent + 4);
-        if (inline.startsWith('[') && inline.endsWith(']')) {
-          const items: string[] = ProxyChainConfig.splitFlow(inline.substring(1, inline.length - 1));
-          for (let m: number = 0; m < items.length; m++) {
-            const val: string = ProxyChainConfig.scalar(items[m]);
-            if (val.length > 0 && !deleteSet.has(val)) {
-              existingMembers.push(val);
-            }
-          }
-          out.push(cur.substring(0, cur.indexOf(':') + 1));
-          k++;
-        } else if (inline.length === 0) {
-          out.push(cur);
-          k++;
-          while (k < blk.length) {
-            const mLine: string = blk[k];
-            const mTrim: string = ProxyChainConfig.stripComment(mLine).trim();
-            if (mTrim.length === 0) {
-              k++;
-              continue;
-            }
-            const mIndent: number = mLine.search(/\S/);
-            if (mTrim.startsWith('-') && mIndent >= blkIndent + 2) {
-              memberIndent = mLine.substring(0, mIndent);
-              const val: string = ProxyChainConfig.scalar(mTrim.substring(1).trim());
-              if (val.length > 0 && !deleteSet.has(val)) {
-                existingMembers.push(val);
-              }
-              k++;
-            } else {
-              break;
-            }
-          }
-        } else {
-          throw new Error('不支持的策略组节点列表，已保留原配置');
-        }
-
-        const mergedMembers: string[] = [];
-        const seen: Set<string> = new Set<string>();
-        if (shouldInject) {
-          for (let a: number = 0; a < addedNames.length; a++) {
-            if (!seen.has(addedNames[a])) {
-              seen.add(addedNames[a]);
-              mergedMembers.push(addedNames[a]);
-            }
-          }
-        }
-        for (let m: number = 0; m < existingMembers.length; m++) {
-          if (!seen.has(existingMembers[m])) {
-            seen.add(existingMembers[m]);
-            mergedMembers.push(existingMembers[m]);
-          }
-        }
-        for (let m: number = 0; m < mergedMembers.length; m++) {
-          out.push(`${memberIndent}- ${JSON.stringify(mergedMembers[m])}`);
-        }
-        continue;
-      }
-      out.push(cur);
-      k++;
-    }
-    if (shouldInject && !foundProxies) {
-      out.push(' '.repeat(blkIndent + 2) + 'proxies: ' + JSON.stringify(addedNames));
-    }
-    return out;
-  }
-
   private static writeProxySequence(
-    yaml: string, blocks: string[], names: string[], addedNames: string[], deleteSet: Set<string>
+    yaml: string, blocks: string[], names: string[], addedNames: string[], deleteSet: Set<string>,
+    targetGroup: string = '', pins: LocalGroupPin[] = []
   ): string {
-    const section: string[] = blocks.length > 0 ? ['proxies:'].concat(blocks) : ['proxies: []'];
     const lines: string[] = yaml.split(/\r?\n/);
     const bounds: number[] = ClashUriParser.extractSectionLines(lines, 'proxies');
+    let header: string = 'proxies:';
+    const preamble: string[] = [];
     if (bounds[0] < 0) {
       const groups: number[] = ClashUriParser.extractSectionLines(lines, 'proxy-groups');
       bounds[0] = groups[0] >= 0 ? groups[0] : bounds[1];
       bounds[1] = bounds[0];
+    } else {
+      const original: string = lines[bounds[0]];
+      header = original.substring(0, original.indexOf(':') + 1);
+      const clean: string = ProxyChainConfig.stripComment(original);
+      const suffix: string = original.substring(clean.length);
+      header += (blocks.length ? '' : ' []') + suffix;
+      for (let i: number = bounds[0] + 1; i < bounds[1]; i++) {
+        if (ProxyChainConfig.stripComment(lines[i]).trim()) { break; }
+        preamble.push(lines[i]);
+      }
     }
+    const section: string[] = [header].concat(preamble).concat(blocks);
     const updated: string = lines.slice(0, bounds[0]).concat(section).concat(lines.slice(bounds[1])).join('\n');
-    return ClashUriParser.updateProxyGroupsSection(updated, addedNames, deleteSet, names);
+    const result: string = ClashUriParser.updateProxyGroupsSection(updated, addedNames, deleteSet, names, targetGroup, pins);
+    return yaml.includes('\r\n') ? result.replace(/\n/g, '\r\n') : result;
   }
 
   static mergeLocalProxies(
@@ -2349,16 +2217,24 @@ export class ClashUriParser {
     const blocks: string[] = local.prepend.map((name: string): string => saved.get(name) as string)
       .concat(upstream.map((item: ClashProfileProxyItem): string => item.rawBlockLines.join('\n')))
       .concat(local.append.map((name: string): string => saved.get(name) as string));
-    return ClashUriParser.writeProxySequence(remoteYaml, blocks, names, localNames, new Set<string>());
+    return ClashUriParser.writeProxySequence(remoteYaml, blocks, names, localNames, new Set<string>(), '',
+      local.groupPins ?? []);
   }
 
   static applyProxiesSequenceEdit(
     profileYaml: string,
     prepend: ClashProxyEntry[],
     append: ClashProxyEntry[],
-    deleteNames: string[]
+    deleteNames: string[],
+    targetGroup: string = '',
+    destinations: string[] = []
   ): ClashSeqEditResult {
     try {
+      if (!Array.isArray(destinations) || (destinations.length && (targetGroup ||
+        destinations.length !== prepend.length + append.length || destinations.some(
+          (group: string): boolean => typeof group !== 'string' || (group.length > 0 && !group.trim()))))) {
+        throw new SequenceError('group', '节点与策略组数量或来源不一致');
+      }
       const normalizedYaml: string = ClashUriParser.repairBrokenProxiesIndent(profileYaml).replace(/^\uFEFF/, '');
       const existingItems: ClashProfileProxyItem[] = ClashUriParser.listProfileProxyBlocks(normalizedYaml, true);
       const targetIndentNum: number = existingItems.length > 0 ? Math.max(0, existingItems[0].indent) : 2;
@@ -2366,7 +2242,10 @@ export class ClashUriParser {
       const deleteSet: Set<string> = new Set<string>(deleteNames);
 
       const keptBlocks: string[] = [];
-      const usedNames: Set<string> = new Set<string>();
+      const usedNames: ProxyNames = ProxyNames.forProfile();
+      const groups: ClashProfileProxyItem[] = ClashUriParser.listProfileGroupBlocks(normalizedYaml);
+      if (groups.length === 0) { usedNames.reserve('Proxy'); }
+      for (const group of groups) { usedNames.reserve(group.name); }
       const allRemainingNames: string[] = [];
       let removedCount: number = 0;
 
@@ -2376,13 +2255,13 @@ export class ClashUriParser {
           removedCount++;
           continue;
         }
-        usedNames.add(item.name);
+        usedNames.reserve(item.name);
         allRemainingNames.push(item.name);
         keptBlocks.push(item.rawBlockLines.join('\n'));
       }
 
-      const finalPrepend: ClashProxyEntry[] = ClashUriParser.deduplicateAddedEntries(prepend, usedNames);
-      const finalAppend: ClashProxyEntry[] = ClashUriParser.deduplicateAddedEntries(append, usedNames);
+      const finalPrepend: ClashProxyEntry[] = ClashUriParser.nameEntries(prepend, usedNames);
+      const finalAppend: ClashProxyEntry[] = ClashUriParser.nameEntries(append, usedNames);
       const addedNames: string[] = [];
       const finalNamesOrder: string[] = [];
 
@@ -2402,17 +2281,29 @@ export class ClashUriParser {
         outProxyBlocks.push(ClashUriParser.serializeProxyEntryYaml(finalAppend[i], targetIndentStr));
       }
 
+      // Bind the selected group to the allocated name, even if several batches
+      // reused a label or the user changed their order in the editor.
+      const pins: LocalGroupPin[] = [];
+      for (let i: number = 0; i < destinations.length; i++) {
+        if (destinations[i]) { pins.push({ nodeName: addedNames[i], groupName: destinations[i] }); }
+      }
+      const local: LocalProxyNames = {
+        prepend: addedNames.slice(0, finalPrepend.length), append: addedNames.slice(finalPrepend.length)
+      };
+      if (pins.length) { local.groupPins = pins; }
       return {
-        yamlContent: ClashUriParser.writeProxySequence(normalizedYaml, outProxyBlocks, finalNamesOrder, addedNames, deleteSet),
+        yamlContent: ClashUriParser.writeProxySequence(normalizedYaml, outProxyBlocks, finalNamesOrder, addedNames,
+          deleteSet, targetGroup, pins),
         errorMessage: '',
         addedCount: addedNames.length,
-        addedNames: { prepend: addedNames.slice(0, finalPrepend.length), append: addedNames.slice(finalPrepend.length) },
+        addedNames: local,
         removedCount: removedCount
       };
     } catch (err) {
       return {
         yamlContent: '',
         errorMessage: (err as Error).message,
+        issue: err instanceof SequenceError ? err.issue : 'sequence',
         addedCount: 0,
         removedCount: 0
       };

@@ -19,6 +19,7 @@ interface LexiChainProxyBlock {
 
 export class ProxyChainConfig {
   static stripComment(raw: string): string {
+    if (!raw.includes('#')) { return raw.trimEnd(); }
     let quote: string = '';
     for (let i: number = 0; i < raw.length; i++) {
       const ch: string = raw[i];
@@ -185,6 +186,12 @@ export class ProxyChainConfig {
     return blocks;
   }
 
+  static referencesDialer(profileYaml: string, removed: Set<string>): boolean {
+    if (!removed.size) { return false; }
+    return ProxyChainConfig.parseBlocksFromYaml(profileYaml).some((block: LexiChainProxyBlock): boolean =>
+      removed.has(ProxyChainConfig.extractDialerFromBlock(block)));
+  }
+
   /**
    * Reconstructs the ordered chain [entry, ..., exitNode] from `dialer-proxy` links in YAML,
    * matching clash-verge-rev's `get_runtime_proxy_chain_config`.
@@ -223,6 +230,14 @@ export class ProxyChainConfig {
   }
 
   static build(profileYaml: string, chainNames: string[]): LexiChainBuildResult {
+    return ProxyChainConfig.processProfile(profileYaml, chainNames, false);
+  }
+
+  static validate(profileYaml: string, chainNames: string[]): string {
+    return ProxyChainConfig.processProfile(profileYaml, chainNames, true).errorMessage;
+  }
+
+  private static processProfile(profileYaml: string, chainNames: string[], checkOnly: boolean): LexiChainBuildResult {
     try {
       const lines: string[] = profileYaml.replace(/^\uFEFF/, '').split(/\r?\n/);
       let sectionStart: number = -1;
@@ -271,18 +286,24 @@ export class ProxyChainConfig {
         }
         if (pending.length > 0) { blocks.push(ProxyChainConfig.readBlock(pending, listIndent)); }
       }
-      const available: string[] = blocks.map((block: LexiChainProxyBlock): string => block.name);
-      if (new Set<string>(available).size !== available.length) { throw new Error('配置包含同名节点，无法确定链式代理的节点'); }
-      if (new Set<string>(chainNames).size !== chainNames.length) { throw new Error('不能重复添加同一个节点'); }
+      const available: Set<string> = new Set<string>();
+      for (const block of blocks) {
+        if (available.has(block.name)) { throw new Error('配置包含同名节点，无法确定链式代理的节点'); }
+        available.add(block.name);
+      }
+      const order: Map<string, number> = new Map<string, number>();
       for (let i: number = 0; i < chainNames.length; i++) {
-        if (chainNames[i] === 'DIRECT' || chainNames[i] === 'REJECT' || !available.includes(chainNames[i])) {
+        if (order.has(chainNames[i])) { throw new Error('不能重复添加同一个节点'); }
+        if (chainNames[i] === 'DIRECT' || chainNames[i] === 'REJECT' || !available.has(chainNames[i])) {
           throw new Error('节点已失效或不是独立代理节点：' + chainNames[i]);
         }
+        order.set(chainNames[i], i);
       }
+      if (checkOnly) { return { yamlContent: '', errorMessage: '' }; }
       const output: string[] = ['proxies:'];
       for (let i: number = 0; i < blocks.length; i++) {
         const block: LexiChainProxyBlock = blocks[i];
-        const chainIndex: number = chainNames.indexOf(block.name);
+        const chainIndex: number = order.get(block.name) ?? -1;
         const dialer: string = chainIndex > 0 ? chainNames[chainIndex - 1] : '';
         if (block.flow) {
           const fields: string[] = block.fields.filter((entry: string): boolean => ProxyChainConfig.field(entry).key !== 'dialer-proxy');

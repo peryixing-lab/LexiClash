@@ -140,12 +140,12 @@ export class VideoExportBackground {
       requestCode: 7301,
       actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
     };
-    const agent: WantAgent = await wantAgent.getWantAgent(launchInfo);
-    request.wantAgent = agent;
-    this.cancelExport = cancelExport;
-    backgroundTaskManager.on('continuousTaskCancel', this.onCancelled);
-    this.listening = true;
     try {
+      const agent: WantAgent = await wantAgent.getWantAgent(launchInfo);
+      request.wantAgent = agent;
+      this.cancelExport = cancelExport;
+      backgroundTaskManager.on('continuousTaskCancel', this.onCancelled);
+      this.listening = true;
       const task: backgroundTaskManager.ContinuousTaskNotification = await backgroundTaskManager.startBackgroundRunning(context, request);
       this.taskId = task.continuousTaskId ?? -1;
       if (this.taskId < 0) { throw new Error('系统未返回有效的后台导出任务'); }
@@ -159,14 +159,19 @@ export class VideoExportBackground {
   async stop(context: common.UIAbilityContext): Promise<void> {
     const taskId: number = this.taskId;
     this.taskId = -1;
+    this.cancelExport = (): void => {};
     if (this.listening) {
       try { backgroundTaskManager.off('continuousTaskCancel', this.onCancelled); } catch (_offError) {}
       this.listening = false;
     }
     if (taskId >= 0) {
-      const stopTask: Promise<void> = backgroundTaskManager.stopBackgroundRunning(context, taskId);
-      await stopTask;
-      RuntimeDiagnostics.record(`Video export background task stopped id=${taskId}`);
+      try {
+        const stopTask: Promise<void> = backgroundTaskManager.stopBackgroundRunning(context, taskId);
+        await stopTask;
+        RuntimeDiagnostics.record(`Video export background task stopped id=${taskId}`);
+      } catch (error) {
+        throw new Error('停止后台导出任务失败：' + ((error as BusinessError).message || String(error)));
+      }
     }
   }
 }

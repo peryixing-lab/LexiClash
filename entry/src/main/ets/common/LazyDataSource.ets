@@ -4,13 +4,15 @@ export class LexiLazyDataSource<T> implements IDataSource {
   private items: T[] = [];
   private listeners: DataChangeListener[] = [];
   private lastSignature: string = '';
+  private virtual: ((index: number) => T) | null = null;
+  private length: number = 0;
 
   totalCount(): number {
-    return this.items.length;
+    return this.virtual ? this.length : this.items.length;
   }
 
   getData(index: number): T {
-    return this.items[index];
+    return this.virtual ? this.virtual(index) : this.items[index];
   }
 
   registerDataChangeListener(listener: DataChangeListener): void {
@@ -31,7 +33,20 @@ export class LexiLazyDataSource<T> implements IDataSource {
       return;
     }
     this.lastSignature = signature;
+    this.virtual = null;
     this.items = nextItems;
+    this.reload();
+  }
+
+  replaceVirtual(count: number, itemAt: (index: number) => T): void {
+    this.lastSignature = '';
+    this.items = [];
+    this.length = count;
+    this.virtual = itemAt;
+    this.reload();
+  }
+
+  private reload(): void {
     for (let i: number = 0; i < this.listeners.length; i++) {
       this.listeners[i].onDataReloaded();
     }

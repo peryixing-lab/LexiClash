@@ -53,10 +53,12 @@ func (h *Http) StreamConnContext(ctx context.Context, c net.Conn, metadata *C.Me
 		}
 	}
 
-	if err := h.shakeHandContext(ctx, c, metadata); err != nil {
+	reader := bufio.NewReader(c)
+	if err := h.shakeHandContext(ctx, c, reader, metadata); err != nil {
 		return nil, err
 	}
-	return c, nil
+	// A server-first protocol can send its greeting in the same read as CONNECT 200.
+	return N.WarpConnWithBioReader(c, reader), nil
 }
 
 // DialContext implements C.ProxyAdapter
@@ -85,7 +87,7 @@ func (h *Http) ProxyInfo() C.ProxyInfo {
 	return info
 }
 
-func (h *Http) shakeHandContext(ctx context.Context, c net.Conn, metadata *C.Metadata) (err error) {
+func (h *Http) shakeHandContext(ctx context.Context, c net.Conn, reader *bufio.Reader, metadata *C.Metadata) (err error) {
 	if ctx.Done() != nil {
 		done := N.SetupContextForConn(ctx, c)
 		defer done(&err)
@@ -120,7 +122,7 @@ func (h *Http) shakeHandContext(ctx context.Context, c net.Conn, metadata *C.Met
 		return err
 	}
 
-	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	resp, err := http.ReadResponse(reader, nil)
 
 	if err != nil {
 		return err

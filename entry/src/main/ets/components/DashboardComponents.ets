@@ -1,5 +1,10 @@
+import { ImmersiveTitleStyle } from '../common/ImmersiveTitleStyle';
+import { LexiMotion } from '../common/LexiMotion';
+import { ServicePresentation } from '../common/ServicePresentation';
+import { PresentationStyle } from '../common/PresentationStyle';
 // DashboardComponents.ets — Pure Mobile FlClash Dashboard Cards & Editor (No Desktop View, No Pre-installed Examples)
 
+import { LengthMetrics } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { ResponsiveLayout } from '../common/ResponsiveLayout';
 import { FlClashColorPalette, I18n, ThemeManager } from '../common/ThemeManager';
@@ -12,7 +17,12 @@ import {
   ProxyGroupItem,
   ServiceProbeItem
 } from '../core/CoreProtocol';
+import { ProfileSummary } from '../core/ProfileSummary';
 import { AppStateStore } from '../store/AppStateStore';
+import { DashboardUsage } from './DashboardUsage';
+import { DashboardQuickPick } from './DashboardQuickPick';
+import { TrafficTrendSheet } from './TrafficTrendSheet';
+import { ProfileMetricsView } from './ProfileMetricsView';
 
 @Component
 export struct WaveLineChartView {
@@ -174,9 +184,11 @@ export struct WavyProgressView {
 
 @Component
 export struct CurrentOutboundCardView {
+  @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop revisionTick: number = 0;
   @Prop liveStatsTick: number = 0;
+  @Prop framed: boolean = true;
   @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
   onOpenIpSheet: () => void = (): void => {};
   onOpenIpPurity: () => void = (): void => {};
@@ -192,16 +204,17 @@ export struct CurrentOutboundCardView {
     return this.revisionTick >= 0 && this.store.isVpnTransitioning;
   }
 
-  private getStatusBadgeText(): string {
+  private getConnectionState(): string {
     if (this.isTransitioningReactive()) {
       if (this.store.coreStatus !== 'connecting') {
         return this.store.localeLang === 'en_US' ? 'Stopping…' : '断开中…';
       }
       return this.store.localeLang === 'en_US' ? 'Connecting…' : '连接中…';
     }
-    return this.isRunningReactive()
-      ? I18n.t('running', this.store.localeLang)
-      : I18n.t('stopped', this.store.localeLang);
+    if (this.isRunningReactive()) {
+      return this.store.localeLang === 'en_US' ? 'Connected' : '已连接';
+    }
+    return this.store.localeLang === 'en_US' ? 'Not connected' : '未连接';
   }
 
   private hasProfilesReactive(): boolean {
@@ -227,14 +240,14 @@ export struct CurrentOutboundCardView {
         ? 'Failed to start mihomo core or system VPN. Check your profile and VPN permission.'
         : '代理核心或系统 VPN 启动失败，请检查配置有效性及系统 VPN 授权状态后重试。');
     try {
-      this.getUIContext().showAlertDialog({
+      this.getUIContext().showAlertDialog(PresentationStyle.notice(this.palette, {
         title: this.store.localeLang === 'en_US' ? 'Cannot Connect' : '无法启动代理连接',
         message: msg,
         confirm: {
           value: this.store.localeLang === 'en_US' ? 'OK' : '知道了',
           action: (): void => {}
         }
-      });
+      }));
     } catch (_dialogErr) {
       try {
         this.getUIContext().getPromptAction().showToast({ message: msg, duration: 3000 });
@@ -245,16 +258,26 @@ export struct CurrentOutboundCardView {
   }
 
   private async handleToggleConnect(): Promise<void> {
-    const toggled: boolean = await this.store.toggleRunningAsync();
-    if (toggled) {
-      try {
-        this.getUIContext().animateTo({ duration: 350, curve: Curve.EaseOut }, (): void => {});
-      } catch (_animErr) {
-        // ignore
-      }
-    } else {
+    if (this.isTransitioningReactive()) { return; }
+    if (!this.hasProfilesReactive()) {
+      this.onRequireProfile();
+      return;
+    }
+    if (!await this.store.toggleRunningAsync()) {
       this.showConnectUnavailableFeedback();
     }
+  }
+
+  private actionLabel(): string {
+    const en: boolean = this.store.localeLang === 'en_US';
+    if (this.isTransitioningReactive()) { return this.getConnectionState(); }
+    if (!this.hasProfilesReactive()) { return en ? 'Add Profile' : '添加配置'; }
+    if (this.isRunningReactive()) { return en ? 'Disconnect' : '断开'; }
+    return en ? 'Connect' : '连接';
+  }
+
+  private hasAddress(): boolean {
+    return this.revisionTick >= 0 && this.store.outboundIpInfo.ip.length > 0;
   }
 
   private getDisplayedIp(): string {
@@ -266,7 +289,7 @@ export struct CurrentOutboundCardView {
       if (this.store.outboundProbeFailed) {
         return this.store.localeLang === 'en_US' ? 'Check failed' : '检测失败';
       }
-      return '—';
+      return this.store.localeLang === 'en_US' ? 'Check IP' : '检测出口 IP';
     }
     if (this.store.hideIp) {
       return '*****';
@@ -280,14 +303,6 @@ export struct CurrentOutboundCardView {
       return '—';
     }
     return ThemeManager.formatDurationHMS(this.store.runTimeSeconds);
-  }
-
-  private getOrgText(): string {
-    const _t: number = this.revisionTick;
-    if (_t >= 0 && this.store.outboundIpInfo.organization.length === 0) {
-      return '—';
-    }
-    return this.store.outboundIpInfo.organization;
   }
 
   private getDisplayedFlag(): string {
@@ -313,257 +328,212 @@ export struct CurrentOutboundCardView {
     );
   }
 
+  private locationLabel(): string {
+    const country: string = this.getDisplayedCountryName();
+    const org: string = this.store.outboundIpInfo.organization.trim();
+    if (!country) { return org; }
+    if (org.toLowerCase() === country.toLowerCase()) { return country; }
+    return org ? country + ' · ' + org : country;
+  }
+
+  private qualityLabel(): string {
+    if (!this.hasAddress()) { return this.store.localeLang === 'en_US' ? 'IP Purity' : 'IP 纯净度'; }
+    const label: string = ThemeManager.formatIpQualityLabel(this.store.outboundIpInfo.qualityLevel, this.store.localeLang);
+    const score: number = this.store.outboundIpInfo.qualityScore;
+    return score > 0 ? label + ' · ' + score : label;
+  }
+
+  @Builder
+  connectionSummary() {
+    Column({ space: 5 }) {
+      Row({ space: 6 }) {
+        SymbolGlyph(this.isRunningReactive() ? $r('sys.symbol.checkmark_shield') : $r('sys.symbol.shield_checkered'))
+          .fontSize(16).fontColor([this.isRunningReactive() ? this.palette.ok : this.palette.onSurfaceVariant])
+        Text(this.store.localeLang === 'en_US' ? 'System VPN' : '系统 VPN')
+          .fontSize(TypeScale.SUB).fontWeight(FontWeight.Medium).fontColor(this.palette.onSurfaceVariant)
+      }
+      Row({ space: 8 }) {
+        Circle({ width: 8, height: 8 })
+          .fill(this.isRunningReactive() ? this.palette.ok :
+            (this.isTransitioningReactive() ? this.palette.warn : this.palette.tertiaryInk))
+          .accessibilityLevel('no')
+        Text(this.getConnectionState())
+          .fontSize(TypeScale.NUMBER).fontWeight(FontWeight.Bold)
+          .letterSpacing(TypeScale.TRACKING_DISPLAY)
+          .fontColor(this.palette.onSurface)
+      }
+      .alignItems(VerticalAlign.Center)
+      if (this.isRunningReactive()) {
+        Text(this.getRunTimeText())
+          .fontSize(TypeScale.BODY).fontFeature('"tnum" on').fontColor(this.palette.ok)
+          .accessibilityText(I18n.t('runTime', this.store.localeLang) + ' ' + this.getRunTimeText())
+      } else if (this.hasProfilesReactive()) {
+        Text(this.store.getCurrentProfile()?.label ?? '')
+          .fontSize(TypeScale.SUB).fontColor(this.palette.onSurfaceVariant)
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+    }
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  connectionAction() {
+    Button() {
+      Row({ space: 7 }) {
+        if (this.isTransitioningReactive()) {
+          LoadingProgress().width(18).height(18).color(this.palette.onSurfaceVariant)
+        } else {
+          SymbolGlyph(!this.hasProfilesReactive() ? $r('sys.symbol.plus') :
+            (this.isRunningReactive() ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill')))
+            .fontSize(16).fontColor([this.isRunningReactive() ? this.palette.onSurface : this.palette.onPrimary])
+        }
+        if (!this.isTransitioningReactive()) {
+          Text(this.actionLabel()).fontSize(TypeScale.BODY).fontWeight(FontWeight.Bold)
+            .fontColor(this.isRunningReactive() ? this.palette.onSurface : this.palette.onPrimary)
+        }
+      }
+    }
+    .id('dashboard-connect-button')
+    .accessibilityText(this.actionLabel())
+    .constraintSize({ minHeight: 48, minWidth: 96 })
+    .padding({ left: 18, right: 18, top: 10, bottom: 10 })
+    .backgroundColor(this.isRunningReactive() || this.isTransitioningReactive() ? this.palette.block : this.palette.primary)
+    .enabled(!this.isTransitioningReactive())
+    .animation(LexiMotion.selection(this.reduceMotion))
+    .clickEffect(LexiMotion.press(this.reduceMotion || this.isTransitioningReactive()))
+    .onClick((): void => { this.handleToggleConnect(); })
+  }
+
+  @Builder
+  addressRow() {
+    Row({ space: 8 }) {
+      Row({ space: 8 }) {
+        if (!this.hasAddress()) {
+          SymbolGlyph($r('sys.symbol.globe_badge_heart')).fontSize(17).fontColor([this.palette.onSurfaceVariant])
+        }
+        Column({ space: 3 }) {
+          Text(this.getDisplayedIp())
+            .fontSize(this.hasAddress() ? TypeScale.BODY : TypeScale.SUB)
+            .fontWeight(FontWeight.Medium).fontFeature('"tnum" on')
+            .fontColor(this.hasAddress() ? this.palette.onSurface : this.palette.primaryText)
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.hasAddress() && this.locationLabel().length > 0) {
+            Row({ space: 6 }) {
+              if (this.getDisplayedFlag().length > 0) {
+                Text(this.getDisplayedFlag()).fontSize(17).lineHeight('20fp').maxFontScale(1.35)
+                  .maxLines(1).accessibilityLevel('no')
+              }
+              Text(this.locationLabel())
+                .fontSize(TypeScale.SUB).lineHeight('20fp').fontColor(this.palette.onSurfaceVariant)
+                .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+            }.width('100%').alignItems(VerticalAlign.Top)
+          }
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      }
+      .layoutWeight(1).constraintSize({ minHeight: 44 })
+      .accessibilityGroup(true).focusable(true)
+      .clickEffect(LexiMotion.press(this.reduceMotion || !this.hasAddress(), 'row'))
+      .onClick((): void => {
+        if (this.hasAddress()) { this.onOpenIpSheet(); }
+        else { this.store.refreshOutboundIp(); }
+      })
+      if (this.hasAddress()) {
+        Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          SymbolGlyph($r('sys.symbol.arrow_clockwise')).fontSize(18).fontColor([this.palette.primaryText])
+        }
+        .id('dashboard-refresh-ip').width(44).height(44).padding(0).backgroundColor(Color.Transparent)
+        .borderRadius(Radius.S).enabled(this.revisionTick >= 0 && !this.store.isProbingIp)
+        .accessibilityText(this.store.localeLang === 'en_US' ? 'Refresh IP' : '刷新出口 IP')
+        .clickEffect(LexiMotion.press(this.reduceMotion, 'icon'))
+        .onClick((): void => { this.store.refreshOutboundIp(); })
+      } else {
+        this.qualityAction()
+      }
+    }
+    .width('100%').padding({ top: this.hasAddress() ? 10 : 4 })
+  }
+
+  @Builder
+  qualityAction() {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 4 }) {
+        Text(this.qualityLabel())
+          .fontSize(TypeScale.SUB).fontWeight(FontWeight.Medium)
+          .fontColor(this.hasAddress()
+            ? ThemeManager.ipQualityTextColor(this.store.outboundIpInfo.qualityLevel, this.palette)
+            : this.palette.primaryText)
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(12).fontColor([this.palette.tertiaryInk])
+      }
+    }
+    .constraintSize({ minHeight: 44 })
+    .padding(0).backgroundColor(Color.Transparent)
+    .accessibilityText(this.hasAddress() ? (this.store.localeLang === 'en_US' ? 'IP Purity, ' : 'IP 纯净度，') +
+      this.qualityLabel() : this.qualityLabel())
+    .clickEffect(LexiMotion.press(this.reduceMotion))
+    .onClick((): void => { this.onOpenIpPurity(); })
+  }
+
   build() {
-    Stack({ alignContent: Alignment.TopEnd }) {
-      // Decorative background shape (tighter on desktop/tablet Bento cards)
-      Stack()
-        .width(this.windowWidthVp >= ResponsiveLayout.COMPACT_MAX_VP ? 176 : 210)
-        .height(this.windowWidthVp >= ResponsiveLayout.COMPACT_MAX_VP ? 176 : 210)
-        .borderRadius(95)
-        .backgroundColor(this.isRunningReactive() ? this.palette.primarySoft : this.palette.block)
-        .rotate({ angle: this.isRunningReactive() ? 30 : 0 })
-        .offset({ x: 48, y: -54 })
-        .animation({ duration: 400, curve: Curve.EaseOut })
-
-      Row({ space: 10 }) {
-        Column() {
-          // Header row: Status icon + title + Running/Not running pill chip
-          Row({ space: 8 }) {
-            SymbolGlyph($r('sys.symbol.shield_checkered'))
-              .fontSize(16)
-              .fontColor([this.palette.onSurfaceVariant])
-            Text(this.store.localeLang === 'en_US' ? 'System VPN' : '系统 VPN')
-              .fontSize(TypeScale.HEADLINE)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette.onSurface)
-
-            Row({ space: 4 }) {
-              if (this.isRunningReactive()) {
-                Circle({ width: 6, height: 6 })
-                  .fill(this.palette.ok)
-              }
-              Text(this.getStatusBadgeText())
-                .fontSize(TypeScale.CAPTION)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.isRunningReactive() ? this.palette.onOkContainer : this.palette.onSurfaceVariant)
-            }
-            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-            .backgroundColor(this.isRunningReactive() ? this.palette.okContainer : this.palette.block)
-            .borderRadius(Radius.M)
-          }
-          .alignItems(VerticalAlign.Center)
-
-          // Exit Row: Flag + Country + IP + Chips
-          Row({ space: 12 }) {
-            Column({ space: 4 }) {
-              Stack({ alignContent: Alignment.Center }) {
-                Column()
-                  .width(48)
-                  .height(48)
-                  .borderRadius(Radius.L)
-                  .backgroundColor(this.palette.inset)
-                  .rotate({ angle: (this.revisionTick >= 0 && this.store.isProbingIp) ? 180 : 0 })
-                  .animation({ duration: 450, curve: Curve.EaseInOut })
-
-                if (this.getDisplayedFlag().length > 0) {
-                  Text(this.getDisplayedFlag())
-                    .fontSize(TypeScale.NUMBER)
-                } else {
-                  SymbolGlyph($r('sys.symbol.globe_badge_heart'))
-                    .fontSize(20)
-                    .fontColor([this.isRunningReactive() ? this.palette.onSurface : this.palette.onSurfaceVariant])
-                }
-              }
-
-              if (this.getDisplayedCountryName().length > 0) {
-                Text(this.getDisplayedCountryName())
-                  .fontSize(TypeScale.CAPTION)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.onSurfaceVariant)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .constraintSize({ maxWidth: 68 })
-                  .textAlign(TextAlign.Center)
-              }
-            }
-            .alignItems(HorizontalAlign.Center)
-            .onClick((): void => {
-              this.store.refreshOutboundIp();
-            })
-
-            Column({ space: 4 }) {
-              Text(this.getDisplayedIp())
-                .fontSize(TypeScale.TITLE_L)
-                .fontWeight(FontWeight.Bold)
-                .fontFeature('"tnum" on')
-                .fontColor(this.isRunningReactive() ? this.palette.onSurface : this.palette.onSurfaceVariant)
-                .maxLines(1)
-                .onClick((): void => {
-                  if (this.store.outboundIpInfo.ip.length > 0) {
-                    this.onOpenIpSheet();
-                  } else {
-                    this.store.refreshOutboundIp();
-                  }
-                })
-
-              if (this.revisionTick >= 0 && this.store.outboundIpInfo.ip.length > 0) {
-                Row({ space: 6 }) {
-                  Text(ThemeManager.formatIpTypeLabel(this.store.outboundIpInfo.ipType, this.store.localeLang))
-                    .fontSize(TypeScale.CAPTION)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.onSurfaceVariant)
-                    .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                    .backgroundColor(this.palette.block)
-                    .borderRadius(Radius.S)
-
-                  Text(
-                    this.store.outboundIpInfo.qualityScore > 0
-                      ? `${ThemeManager.formatIpQualityLabel(this.store.outboundIpInfo.qualityLevel, this.store.localeLang)} · ${this.store.outboundIpInfo.qualityScore}`
-                      : ThemeManager.formatIpQualityLabel(this.store.outboundIpInfo.qualityLevel, this.store.localeLang)
-                  )
-                    .fontSize(TypeScale.CAPTION)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(ThemeManager.ipQualityTextColor(this.store.outboundIpInfo.qualityLevel, this.palette))
-                    .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                    .backgroundColor(ThemeManager.ipQualityBgColor(this.store.outboundIpInfo.qualityLevel, this.palette))
-                    .borderRadius(Radius.S)
-                    .onClick((): void => {
-                      this.onOpenIpPurity();
-                    })
-                }
-              } else {
-                Row({ space: 6 }) {
-                  Text(this.store.localeLang === 'en_US' ? 'IP Purity ›' : '纯净度体检 ›')
-                    .fontSize(TypeScale.CAPTION)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.primaryText)
-                    .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                    .backgroundColor(this.palette.primarySoft)
-                    .borderRadius(Radius.S)
-                    .onClick((): void => {
-                      this.onOpenIpPurity();
-                    })
-                }
-              }
-            }
-            .alignItems(HorizontalAlign.Start)
-            .layoutWeight(1)
-          }
-          .margin({ top: 14, bottom: 16 })
-          .alignItems(VerticalAlign.Center)
-
-          // Bottom cells: Run time & Organization
-          Row({ space: 24 }) {
-            Column({ space: 2 }) {
-              Text(I18n.t('runTime', this.store.localeLang))
-                .fontSize(TypeScale.CAPTION)
-                .fontColor(this.palette.onSurfaceVariant)
-              Text(this.getRunTimeText())
-                .fontSize(TypeScale.HEADLINE)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(this.palette.onSurface)
-                .fontFeature('"tnum" on')
-            }
-            .alignItems(HorizontalAlign.Start)
-
-            Column({ space: 2 }) {
-              Text(I18n.t('organization', this.store.localeLang))
-                .fontSize(TypeScale.CAPTION)
-                .fontColor(this.palette.onSurfaceVariant)
-              Text(this.getOrgText())
-                .fontSize(TypeScale.HEADLINE)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(this.palette.onSurface)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-            }
-            .alignItems(HorizontalAlign.Start)
-            .layoutWeight(1)
-          }
-
-          if (!this.isRunningReactive() && this.hasProfilesReactive() && this.getCoreUnavailableNotice().length > 0) {
-            Text(this.getCoreUnavailableNotice())
-              .fontSize(TypeScale.CAPTION)
-              .fontColor(this.palette.error)
-              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-              .margin({ top: 12 })
-              .width('100%')
-              .backgroundColor(this.palette.errorContainer)
-              .borderRadius(Radius.M)
-          }
-        }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
-
-        // Start / Pause Button (disabled tone2 when no profile exists, matching FlClash current_outbound.dart)
-        Stack({ alignContent: Alignment.Center }) {
-          Column()
-            .width(82)
-            .height(82)
-            .borderRadius(this.isRunningReactive() ? 26 : 41)
-            .backgroundColor(this.hasProfilesReactive() ? this.palette.primary : this.palette.inset)
-            .rotate({ angle: this.isRunningReactive() ? 22.5 : 0 })
-            .animation({ duration: 380, curve: Curve.EaseOut })
-
-          Column()
-            .width(82)
-            .height(82)
-            .borderRadius(this.isRunningReactive() ? 26 : 41)
-            .backgroundColor(this.hasProfilesReactive() ? this.palette.primary : this.palette.inset)
-            .rotate({ angle: this.isRunningReactive() ? 67.5 : 0 })
-            .animation({ duration: 380, curve: Curve.EaseOut })
-
-          SymbolGlyph(this.isRunningReactive() ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
-            .fontSize(26)
-            .fontColor([this.hasProfilesReactive() ? this.palette.onPrimary : this.palette.onSurfaceVariant])
-        }
-        .id('dashboard-connect-button')
-        .accessibilityText(this.store.localeLang === 'en_US'
-          ? (this.store.isRunning ? 'Disconnect proxy' : 'Connect proxy')
-          : (this.store.isRunning ? '断开代理连接' : '连接代理'))
-        .width(88)
-        .height(88)
-        .opacity(this.isTransitioningReactive() ? 0.72 : 1)
-        .onClick((): void => {
-          if (!this.store.hasProfiles()) {
-            try {
-              this.getUIContext().getPromptAction().showToast({
-                message: this.store.localeLang === 'en_US'
-                  ? 'Add a profile to get started'
-                  : '添加一个配置文件后即可开始使用',
-                duration: 1600
-              });
-            } catch (_err) {
-              // ignore
-            }
-            this.onRequireProfile();
-            return;
-          }
-          if (this.store.isVpnTransitioning) {
-            return;
-          }
-          this.handleToggleConnect();
-        })
+    Column() {
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, justifyContent: FlexAlign.SpaceBetween,
+        space: { main: LengthMetrics.vp(10), cross: LengthMetrics.vp(12) } }) {
+        this.connectionSummary()
+        this.connectionAction()
       }
       .width('100%')
-      .padding({ left: 20, right: 16, top: 18, bottom: 18 })
-      .alignItems(VerticalAlign.Center)
+      .margin({ bottom: 15 })
+
+      Divider().color(this.palette.divider).strokeWidth(0.5)
+      this.addressRow()
+      if (this.hasAddress()) {
+        Row() {
+          Text(ThemeManager.formatIpTypeLabel(this.store.outboundIpInfo.ipType, this.store.localeLang))
+            .fontSize(TypeScale.SUB).fontColor(this.palette.onSurfaceVariant).layoutWeight(1)
+          this.qualityAction()
+        }.width('100%')
+      }
+      DashboardQuickPick({
+        palette: this.palette, english: this.store.localeLang === 'en_US', revisionTick: this.revisionTick
+      })
+      if (!this.isRunningReactive() && this.hasProfilesReactive() && this.getCoreUnavailableNotice().length > 0) {
+        Text(this.getCoreUnavailableNotice())
+          .fontSize(TypeScale.SUB).fontColor(this.palette.onErrorContainer)
+          .padding(10).width('100%').backgroundColor(this.palette.errorContainer).borderRadius(Radius.S)
+      }
     }
     .width('100%')
+    .padding({ left: 18, right: 18, top: 18, bottom: 10 })
     .backgroundColor(this.palette.card)
+    .border({ width: this.framed ? 0.5 : 0, color: this.framed ? this.palette.cardBorder : Color.Transparent })
     .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
-    .clip(true)
   }
 }
 
 @Component
 export struct MobileNetworkSpeedCardView {
+  @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop revisionTick: number = 0;
   @Prop liveStatsTick: number = 0;
+  @Prop framed: boolean = true;
+  @State private trendsOpen: boolean = false;
   @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
 
   private store: AppStateStore = AppStateStore.getInstance();
+
+  @Builder
+  trends() {
+    TrafficTrendSheet({
+      palette: this.palette,
+      english: this.store.localeLang === 'en_US',
+      onClose: (): void => { this.trendsOpen = false; }
+    })
+  }
+
+  private wave(isUp: boolean, tick: number): number[] {
+    if (tick < 0) { return []; }
+    return isUp ? this.store.uploadWaveHistory : this.store.downloadWaveHistory;
+  }
 
   private getSpeedNum(isUp: boolean): string {
     const _t: number = this.revisionTick + this.liveStatsTick;
@@ -589,210 +559,192 @@ export struct MobileNetworkSpeedCardView {
     return `${I18n.t('total', this.store.localeLang)} ${ThemeManager.formatBytes(val)}`;
   }
 
+  private showHistory(): boolean {
+    const tick: number = this.revisionTick + this.liveStatsTick;
+    return this.wave(true, tick).some((v: number): boolean => v > 0) ||
+      this.wave(false, tick).some((v: number): boolean => v > 0);
+  }
+
+  @Builder
+  speedReading(upload: boolean) {
+    Column({ space: 5 }) {
+      Row({ space: 5 }) {
+        SymbolGlyph(upload ? $r('sys.symbol.arrow_up') : $r('sys.symbol.arrow_down'))
+          .fontSize(15).fontWeight(FontWeight.Bold)
+          .fontColor([upload ? this.palette.onSurfaceVariant : this.palette.primaryText])
+        Text(I18n.t(upload ? 'upload' : 'download', this.store.localeLang))
+          .fontSize(TypeScale.SUB).fontWeight(FontWeight.Medium).fontColor(this.palette.onSurfaceVariant)
+      }
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Baseline, space: { main: LengthMetrics.vp(5) } }) {
+        Text(this.getSpeedNum(upload))
+          .fontSize(TypeScale.NUMBER).fontWeight(FontWeight.Bold)
+          .letterSpacing(TypeScale.TRACKING_DISPLAY)
+          .fontFeature('"tnum" on').fontColor(this.palette.onSurface)
+        Text(this.getSpeedUnit(upload))
+          .fontSize(TypeScale.SUB).fontWeight(FontWeight.Medium).fontColor(this.palette.onSurfaceVariant)
+      }.width('100%')
+      Text(this.getTotalStr(upload))
+        .fontSize(TypeScale.SUB).fontFeature('"tnum" on').fontColor(this.palette.onSurfaceVariant)
+      if (this.showHistory()) {
+        WaveLineChartView({
+          waveValues: this.wave(upload, this.revisionTick + this.liveStatsTick),
+          lineColor: upload ? this.palette.onSurfaceVariant : this.palette.primaryText,
+          fillAlphaHex: '#20' + (upload ? this.palette.onSurfaceVariant : this.palette.primary).substring(1),
+          chartHeight: 36,
+          revisionTick: this.revisionTick + this.liveStatsTick
+        })
+      }
+    }
+    .layoutWeight(1)
+    .alignItems(HorizontalAlign.Start)
+    .accessibilityGroup(true)
+  }
+
   build() {
-    Column({ space: 12 }) {
-      Row({ space: 8 }) {
-        SymbolGlyph($r('sys.symbol.bolt_fill'))
-          .fontSize(17)
-          .fontColor([this.palette.onSurfaceVariant])
-        Text(I18n.t('networkSpeed', this.store.localeLang))
-          .fontSize(TypeScale.HEADLINE)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette.onSurface)
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Center)
-
+    Column({ space: 6 }) {
       Row({ space: 10 }) {
-        // Upload Tile (block level)
-        Stack({ alignContent: Alignment.Bottom }) {
-          WaveLineChartView({
-            waveValues: this.store.uploadWaveHistory,
-            lineColor: this.palette.series2,
-            fillAlphaHex: this.palette.primarySoft,
-            chartHeight: 50,
-            revisionTick: this.revisionTick + this.liveStatsTick
-          })
-
-          Column({ space: 4 }) {
-            Row({ space: 4 }) {
-              SymbolGlyph($r('sys.symbol.arrow_up'))
-                .fontSize(13)
-                .fontColor([this.palette.onSurfaceVariant])
-              Text(I18n.t('upload', this.store.localeLang))
-                .fontSize(TypeScale.CAPTION)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.onSurfaceVariant)
-            }
-            Row({ space: 4 }) {
-              Text(this.getSpeedNum(true))
-                .fontSize(TypeScale.TITLE_L)
-                .fontWeight(FontWeight.Bold)
-                .fontFeature('"tnum" on')
-                .fontColor(this.palette.onSurface)
-              Text(this.getSpeedUnit(true))
-                .fontSize(TypeScale.CAPTION)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.onSurfaceVariant)
-                .margin({ bottom: 2 })
-            }
-            .alignItems(VerticalAlign.Bottom)
-            Text(this.getTotalStr(true))
-              .fontSize(TypeScale.CAPTION)
-              .fontFeature('"tnum" on')
-              .fontColor(this.palette.onSurfaceVariant)
-            Blank()
+        Text(I18n.t('networkSpeed', this.store.localeLang))
+          .fontSize(TypeScale.HEADLINE).fontWeight(FontWeight.Bold)
+          .letterSpacing(TypeScale.TRACKING_HEADING)
+          .fontColor(this.palette.onSurface).layoutWeight(1)
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 4 }) {
+            Text(this.store.localeLang === 'en_US' ? 'Trends' : '流量趋势')
+              .fontSize(TypeScale.SUB).fontWeight(FontWeight.Medium).fontColor(this.palette.primaryText)
+            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(12).fontColor([this.palette.tertiaryInk])
           }
-          .width('100%')
-          .height('100%')
-          .padding({ left: 16, right: 16, top: 14, bottom: 12 })
-          .alignItems(HorizontalAlign.Start)
         }
-        .layoutWeight(1)
-        .height(114)
-        .backgroundColor(this.palette.block)
-        .borderRadius(ResponsiveLayout.innerBlockRadius(this.windowWidthVp))
-        .clip(true)
-
-        // Download Tile (block level)
-        Stack({ alignContent: Alignment.Bottom }) {
-          WaveLineChartView({
-            waveValues: this.store.downloadWaveHistory,
-            lineColor: this.palette.primary,
-            fillAlphaHex: this.palette.primarySoft,
-            chartHeight: 50,
-            revisionTick: this.revisionTick + this.liveStatsTick
-          })
-
-          Column({ space: 4 }) {
-            Row({ space: 4 }) {
-              SymbolGlyph($r('sys.symbol.arrow_down'))
-                .fontSize(13)
-                .fontColor([this.palette.primary])
-              Text(I18n.t('download', this.store.localeLang))
-                .fontSize(TypeScale.CAPTION)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.onSurfaceVariant)
-            }
-            Row({ space: 4 }) {
-              Text(this.getSpeedNum(false))
-                .fontSize(TypeScale.TITLE_L)
-                .fontWeight(FontWeight.Bold)
-                .fontFeature('"tnum" on')
-                .fontColor(this.palette.onSurface)
-              Text(this.getSpeedUnit(false))
-                .fontSize(TypeScale.CAPTION)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.onSurfaceVariant)
-                .margin({ bottom: 2 })
-            }
-            .alignItems(VerticalAlign.Bottom)
-            Text(this.getTotalStr(false))
-              .fontSize(TypeScale.CAPTION)
-              .fontFeature('"tnum" on')
-              .fontColor(this.palette.onSurfaceVariant)
-            Blank()
-          }
-          .width('100%')
-          .height('100%')
-          .padding({ left: 16, right: 16, top: 14, bottom: 12 })
-          .alignItems(HorizontalAlign.Start)
-        }
-        .layoutWeight(1)
-        .height(114)
-        .backgroundColor(this.palette.block)
-        .borderRadius(ResponsiveLayout.innerBlockRadius(this.windowWidthVp))
-        .clip(true)
+        .constraintSize({ minHeight: 44 }).padding(0).backgroundColor(Color.Transparent)
+        .clickEffect(LexiMotion.press(this.reduceMotion))
+        .onClick((): void => { this.trendsOpen = true; })
       }
       .width('100%')
+      Row({ space: 18 }) {
+        this.speedReading(true)
+        Divider().vertical(true).height(50).strokeWidth(0.5).color(this.palette.divider)
+        this.speedReading(false)
+      }.width('100%').alignItems(VerticalAlign.Center)
+      Divider().color(this.palette.divider).strokeWidth(0.5).margin({ top: 6 })
+      DashboardUsage({ palette: this.palette, english: this.store.localeLang === 'en_US' })
     }
     .width('100%')
-    .padding(18)
+    .padding({ left: 18, right: 18, top: 10, bottom: 10 })
     .backgroundColor(this.palette.card)
+    .border({ width: this.framed ? 0.5 : 0, color: this.framed ? this.palette.cardBorder : Color.Transparent })
     .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
+    .bindSheet($$this.trendsOpen, this.trends, PresentationStyle.windowSheet(this.getUIContext(), this.palette, this.windowWidthVp))
   }
 }
 
 @Component
 export struct OutboundModeCardView {
+  @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
-  @Prop revisionTick: number = 0;
+  @Prop @Watch('syncMode') revisionTick: number = 0;
   @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
+  @State private visualMode: OutboundModeType = 'rule';
 
   private store: AppStateStore = AppStateStore.getInstance();
 
+  aboutToAppear(): void {
+    this.syncMode();
+  }
+
+  private syncMode(): void {
+    if (!this.store.routeBusy) {
+      this.visualMode = this.store.outboundMode;
+    }
+  }
+
+  private modeIndex(): number {
+    if (this.visualMode === 'global') { return 1; }
+    if (this.visualMode === 'direct') { return 2; }
+    return 0;
+  }
+
   private isModeSelected(mode: OutboundModeType): boolean {
-    return this.revisionTick >= 0 && this.store.outboundMode === mode;
+    return this.revisionTick >= 0 && this.visualMode === mode;
   }
 
   @Builder
-  modeSegmentButton(mode: OutboundModeType, labelKey: string, isFirst: boolean, isLast: boolean) {
-    Column({ space: 4 }) {
-      if (mode === 'rule') {
-        SymbolGlyph($r('sys.symbol.doc_text'))
-          .fontSize(17)
-          .fontColor([this.isModeSelected(mode) ? this.palette.onPrimary : this.palette.onSurfaceVariant])
-      } else if (mode === 'global') {
-        SymbolGlyph($r('sys.symbol.globe_badge_heart'))
-          .fontSize(17)
-          .fontColor([this.isModeSelected(mode) ? this.palette.onPrimary : this.palette.onSurfaceVariant])
-      } else {
-        SymbolGlyph($r('sys.symbol.paperplane'))
-          .fontSize(17)
-          .fontColor([this.isModeSelected(mode) ? this.palette.onPrimary : this.palette.onSurfaceVariant])
+  modeSegmentButton(mode: OutboundModeType) {
+    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+      Row({ space: 5 }) {
+        if (this.revisionTick >= 0 && this.store.pendingOutboundMode === mode) {
+          LoadingProgress().width(15).height(15).color(this.palette.primaryText)
+        }
+        Text(I18n.t(mode, this.store.localeLang))
+          .fontSize(TypeScale.BODY).maxFontScale(this.windowWidthVp < 360 ? 1.2 : 1.4)
+          .maxLines(1).minFontSize(TypeScale.CAPTION).maxFontSize(TypeScale.BODY)
+          .fontWeight(this.isModeSelected(mode) ? FontWeight.Bold : FontWeight.Medium)
+          .fontColor(this.isModeSelected(mode) ? this.palette.onSurface : this.palette.onSurfaceVariant)
+          .animation(LexiMotion.selection(this.reduceMotion))
       }
-      Text(I18n.t(labelKey, this.store.localeLang))
-        .fontSize(TypeScale.CAPTION)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.isModeSelected(mode) ? this.palette.onPrimary : this.palette.onSurface)
     }
-    .layoutWeight(1)
-    .height(52)
-    .justifyContent(FlexAlign.Center)
-    .alignItems(HorizontalAlign.Center)
-    .backgroundColor(this.isModeSelected(mode) ? this.palette.primary : this.palette.block)
-    .borderRadius({
-      topLeft: isFirst ? 26 : 12,
-      bottomLeft: isFirst ? 26 : 12,
-      topRight: isLast ? 26 : 12,
-      bottomRight: isLast ? 26 : 12
-    })
-    .animation({ duration: 220, curve: Curve.EaseOut })
-    .onClick((): void => {
-      this.store.setOutboundMode(mode);
+    .accessibilityText(I18n.t(mode, this.store.localeLang))
+    .accessibilitySelected(this.isModeSelected(mode))
+    .layoutWeight(1).height(44).padding({ top: 6, bottom: 6 })
+    .backgroundColor(Color.Transparent)
+    .borderRadius(Radius.S)
+    .enabled(this.revisionTick >= 0 && !this.store.routeBusy)
+    .clickEffect(LexiMotion.press(this.reduceMotion || this.store.routeBusy, 'icon'))
+    .onClick(async (): Promise<void> => {
+      if (this.store.routeBusy || this.store.outboundMode === mode) { return; }
+      this.visualMode = mode;
+      const error: string = await this.store.setOutboundMode(mode);
+      this.visualMode = this.store.outboundMode;
+      if (error) {
+        try { this.getUIContext().getPromptAction().showToast({ message: error }); } catch (_closed) {}
+      }
     })
   }
 
   build() {
     Column({ space: 12 }) {
-      Row({ space: 8 }) {
-        SymbolGlyph($r('sys.symbol.arrow_left_arrow_right'))
-          .fontSize(17)
-          .fontColor([this.palette.onSurfaceVariant])
-        Text(I18n.t('outboundMode', this.store.localeLang))
-          .fontSize(TypeScale.HEADLINE)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette.onSurface)
+      Text(I18n.t('outboundMode', this.store.localeLang))
+        .fontSize(TypeScale.HEADLINE).fontWeight(FontWeight.Bold)
+        .letterSpacing(TypeScale.TRACKING_HEADING)
+        .fontColor(this.palette.onSurface).width('100%')
+      Stack({ alignContent: Alignment.Start }) {
+        Row()
+          .width('33.333%')
+          .height(44)
+          .borderRadius(Radius.S)
+          .backgroundColor(this.palette.isDark ? this.palette.inset : this.palette.card)
+          .border({ width: 0.5, color: this.palette.cardBorder })
+          .shadow({
+            radius: 6,
+            color: this.palette.isDark ? '#38000000' : '#14000000',
+            offsetX: 0,
+            offsetY: 1.5
+          })
+          .translate({ x: LexiMotion.indicatorOffset(this.modeIndex()) })
+          .animation(LexiMotion.tabSelection(this.reduceMotion))
+          .hitTestBehavior(HitTestMode.None)
+          .accessibilityLevel('no')
+        Row({ space: 0 }) {
+          this.modeSegmentButton('rule')
+          this.modeSegmentButton('global')
+          this.modeSegmentButton('direct')
+        }
+        .width('100%')
+        .height(44)
       }
-      .width('100%')
-      .alignItems(VerticalAlign.Center)
-
-      Row({ space: 4 }) {
-        this.modeSegmentButton('rule', 'rule', true, false)
-        this.modeSegmentButton('global', 'global', false, false)
-        this.modeSegmentButton('direct', 'direct', false, true)
-      }
-      .width('100%')
+      .width('100%').padding(3)
+      .backgroundColor(this.palette.block).borderRadius(Radius.M)
     }
     .width('100%')
-    .padding(18)
+    .padding({ left: 18, right: 18, top: 16, bottom: 16 })
     .backgroundColor(this.palette.card)
+    .border({ width: 0.5, color: this.palette.cardBorder })
     .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
   }
 }
 
 @Component
 export struct VpnCardView {
+  @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
+  @StorageProp('lexiLiquidGlass') liquidGlassEnabled: boolean = AppStateStore.getInstance().liquidGlass;
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop revisionTick: number = 0;
   @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
@@ -837,14 +789,14 @@ export struct VpnCardView {
         ? 'Failed to start system VPN extension. Please confirm VPN authorization and profile settings.'
         : '系统 VPN 启动失败，请检查配置有效性及系统 VPN 授权状态后重试。');
     try {
-      this.getUIContext().showAlertDialog({
+      this.getUIContext().showAlertDialog(PresentationStyle.notice(this.palette, {
         title: this.store.localeLang === 'en_US' ? 'VPN Start Failed' : 'VPN 启动失败',
         message: message,
         confirm: {
           value: this.store.localeLang === 'en_US' ? 'OK' : '知道了',
           action: (): void => {}
         }
-      });
+      }));
     } catch (_dialogErr) {
       try {
         this.getUIContext().getPromptAction().showToast({ message: message, duration: 3000 });
@@ -886,8 +838,6 @@ export struct VpnCardView {
           .height(48)
           .borderRadius(this.isVpnEnabledReactive() ? 16 : 24)
           .backgroundColor(this.isVpnEnabledReactive() ? this.palette.primary : this.palette.block)
-          .rotate({ angle: this.isVpnEnabledReactive() ? 15 : 0 })
-          .animation({ duration: 280, curve: Curve.EaseOut })
         SymbolGlyph($r('sys.symbol.shield_checkered'))
           .fontSize(22)
           .fontColor([this.isVpnEnabledReactive() ? this.palette.onPrimary : this.palette.onSurfaceVariant])
@@ -907,16 +857,21 @@ export struct VpnCardView {
 
       Toggle({ type: ToggleType.Switch, isOn: this.isVpnEnabledReactive() })
         .selectedColor(this.palette.primary)
+        .systemMaterial(ImmersiveTitleStyle.controlMaterial(this.liquidGlassEnabled))
         .opacity(this.hasProfilesReactive() ? (this.isTransitioningReactive() ? 0.65 : 1) : 0.55)
         .hitTestBehavior(HitTestMode.None)
     }
     .id('dashboard-vpn-card')
+    .accessibilityGroup(true).focusable(true)
+    .accessibilityText('VPN, ' + this.getVpnSubtitle())
     .width('100%')
     .padding({ left: 18, right: 18, top: 16, bottom: 16 })
     .backgroundColor(this.palette.card)
+    .border({ width: 0.5, color: this.palette.cardBorder })
     .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
     .alignItems(VerticalAlign.Center)
     .hoverEffect(HoverEffect.Highlight)
+    .clickEffect(LexiMotion.press(this.reduceMotion, 'row'))
     .onClick((): void => {
       this.handleToggleVpn();
     })
@@ -925,6 +880,8 @@ export struct VpnCardView {
 
 @Component
 export struct IntranetIpCardView {
+  @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
+  @StorageProp('lexiLiquidGlass') liquidGlassEnabled: boolean = AppStateStore.getInstance().liquidGlass;
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop revisionTick: number = 0;
   @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
@@ -986,8 +943,11 @@ export struct IntranetIpCardView {
             .padding({ left: 8, right: 8, top: 4, bottom: 4 })
             .borderRadius(Radius.M)
             .backgroundColor(this.showLanQr ? this.palette.primary : this.palette.primarySoft)
+            .clickEffect(LexiMotion.press(this.reduceMotion, 'icon'))
             .onClick((): void => {
-              this.showLanQr = !this.showLanQr;
+              LexiMotion.disclose(this.getUIContext(), this.reduceMotion, (): void => {
+                this.showLanQr = !this.showLanQr;
+              });
             })
         }
         Stack({ alignContent: Alignment.Center }) {
@@ -999,6 +959,7 @@ export struct IntranetIpCardView {
         .height(28)
         .borderRadius(14)
         .backgroundColor(this.palette.block)
+        .clickEffect(LexiMotion.press(this.reduceMotion))
         .onClick((): void => {
           this.copyIpAddress();
         })
@@ -1030,6 +991,7 @@ export struct IntranetIpCardView {
 
         Toggle({ type: ToggleType.Switch, isOn: this.isAllowLanReactive() })
           .selectedColor(this.palette.primary)
+          .systemMaterial(ImmersiveTitleStyle.controlMaterial(this.liquidGlassEnabled))
           .onChange((isOn: boolean): void => {
             this.store.allowLan = isOn;
             this.store.notify();
@@ -1077,11 +1039,13 @@ export struct IntranetIpCardView {
         .backgroundColor(this.palette.block)
         .borderRadius(Radius.XL)
         .alignItems(HorizontalAlign.Center)
+        .transition(LexiMotion.panel(this.reduceMotion))
       }
     }
     .width('100%')
     .padding(18)
     .backgroundColor(this.palette.card)
+    .border({ width: 0.5, color: this.palette.cardBorder })
     .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
     .alignItems(HorizontalAlign.Start)
   }
@@ -1089,6 +1053,7 @@ export struct IntranetIpCardView {
 
 @Component
 export struct ProfileSummaryCardView {
+  @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop revisionTick: number = 0;
   @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
@@ -1112,14 +1077,7 @@ export struct ProfileSummaryCardView {
 
   private getDaysLeftStr(p: ProfileSubscriptionModel | null): string {
     if (p === null) { return ''; }
-    if (p.expireTimestamp <= 0) {
-      return p.sourceType === 'url' ? '远程' : p.sourceType === 'custom' ? '自定义' : '本地';
-    }
-    const diffDays: number = Math.round((p.expireTimestamp - Date.now() / 1000) / 86400);
-    if (diffDays <= 0) {
-      return this.store.localeLang === 'en_US' ? 'Expired' : '已过期';
-    }
-    return `${diffDays} ${I18n.t('daysLeft', this.store.localeLang)}`;
+    return ProfileSummary.expiry(p, this.store.localeLang === 'en_US');
   }
 
   private getSubscriptionReminderText(p: ProfileSubscriptionModel | null): string {
@@ -1168,34 +1126,42 @@ export struct ProfileSummaryCardView {
         Blank()
 
         if (this.currentProfile()?.sourceType === 'url') {
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.arrow_clockwise'))
-              .fontSize(14)
-              .fontColor([this.palette.onSurfaceVariant])
-              .rotate({ angle: this.currentProfile()?.isUpdating ? 360 : 0 })
-              .animation({ duration: 500, curve: Curve.EaseInOut })
+          Button({ type: ButtonType.Circle }) {
+            if (this.currentProfile()?.isUpdating) {
+              LoadingProgress().width(18).height(18).color(this.palette.primaryText)
+            } else {
+              SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+                .fontSize(16).maxFontScale(1.35).fontColor([this.palette.onSurfaceVariant])
+            }
           }
-          .width(26)
-          .height(26)
-          .borderRadius(13)
+          .width(36).height(36).padding(0)
+          .responseRegion({ x: -4, y: -4, width: 44, height: 44 })
+          .enabled(!this.currentProfile()?.isUpdating)
+          .accessibilityText(this.store.localeLang === 'en_US' ? 'Update current profile' : '更新当前配置')
           .backgroundColor(this.palette.block)
+          .clickEffect(LexiMotion.press(this.reduceMotion, 'icon'))
           .onClick((): void => {
             const p: ProfileSubscriptionModel | null = this.store.getCurrentProfile();
             if (p !== null) {
-              this.store.syncProfileById(p.id);
+              this.store.syncProfileById(p.id).then((message: string): void => {
+                if (message.length > 0) {
+                  try {
+                    this.getUIContext().getPromptAction().showToast({ message: message, duration: 3000 });
+                  } catch (_toastErr) {}
+                }
+              });
             }
           })
         }
 
         SymbolGlyph($r('sys.symbol.chevron_right'))
           .fontSize(14)
-          .fontColor([this.palette.onSurfaceVariant])
+          .fontColor([this.palette.tertiaryInk])
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
 
       if (this.currentProfile() === null) {
-        // Matches FlClash ProfilesCard when profile == null: shows "添加配置" (Add Profile)
         Text(this.store.localeLang === 'en_US' ? 'Add Profile' : '添加配置')
           .fontSize(TypeScale.TITLE)
           .fontWeight(FontWeight.Bold)
@@ -1231,80 +1197,25 @@ export struct ProfileSummaryCardView {
         .margin({ top: 12, bottom: 14 })
         .alignItems(VerticalAlign.Center)
 
-        if ((this.currentProfile()?.totalBytes ?? 0) > 0) {
-          Row({ space: 6 }) {
-            Text(`${Math.round(this.getUsageRatio(this.currentProfile()) * 100)}%`)
-              .fontSize(TypeScale.TITLE)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette.onSurface)
-            Text(I18n.t('used', this.store.localeLang))
-              .fontSize(TypeScale.CAPTION)
-              .fontColor(this.palette.onSurfaceVariant)
-            Blank()
-            Text(`${ThemeManager.formatBytes((this.currentProfile()?.usedUploadBytes ?? 0) + (this.currentProfile()?.usedDownloadBytes ?? 0))} / ${ThemeManager.formatBytes((this.currentProfile()?.totalBytes ?? 0))}`)
-              .fontSize(TypeScale.CAPTION)
-              .fontFeature('"tnum" on')
-              .fontColor(this.palette.onSurfaceVariant)
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Bottom)
-          .margin({ bottom: 8 })
-
-          WavyProgressView({
-            progressRatio: this.getUsageRatio(this.currentProfile()),
-            activeColor: this.palette.primary,
-            trackColor: this.palette.inset,
-            revisionTick: this.revisionTick
-          })
-        } else {
-          // Matches FlClash _ConfigStats (groups, proxies, rules) when profile has no quota header
-          Row() {
-            Column({ space: 2 }) {
-              Text(`${(this.currentProfile()?.groupsCount ?? 0)}`)
-                .fontSize(TypeScale.TITLE)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(this.palette.onSurface)
-              Text(I18n.t('proxyGroup', this.store.localeLang))
-                .fontSize(TypeScale.CAPTION)
-                .fontColor(this.palette.onSurfaceVariant)
-            }
-            .alignItems(HorizontalAlign.Start)
-            .layoutWeight(1)
-
-            Column({ space: 2 }) {
-              Text(`${(this.currentProfile()?.proxiesCount ?? 0)}`)
-                .fontSize(TypeScale.TITLE)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(this.palette.onSurface)
-              Text(I18n.t('proxies', this.store.localeLang))
-                .fontSize(TypeScale.CAPTION)
-                .fontColor(this.palette.onSurfaceVariant)
-            }
-            .alignItems(HorizontalAlign.Start)
-            .layoutWeight(1)
-
-            Column({ space: 2 }) {
-              Text(`${(this.currentProfile()?.rulesCount ?? 0)}`)
-                .fontSize(TypeScale.TITLE)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(this.palette.onSurface)
-              Text(I18n.t('rule', this.store.localeLang))
-                .fontSize(TypeScale.CAPTION)
-                .fontColor(this.palette.onSurfaceVariant)
-            }
-            .alignItems(HorizontalAlign.Start)
-            .layoutWeight(1)
-          }
-          .width('100%')
-        }
+        ProfileMetricsView({
+          palette: this.palette, english: this.store.localeLang === 'en_US',
+          totalBytes: this.currentProfile()?.totalBytes ?? 0,
+          usedBytes: (this.currentProfile()?.usedUploadBytes ?? 0) + (this.currentProfile()?.usedDownloadBytes ?? 0),
+          hasUsage: ProfileSummary.hasUsage(this.currentProfile()),
+          groups: this.currentProfile()?.groupsCount ?? 0,
+          proxies: this.currentProfile()?.proxiesCount ?? 0,
+          rules: this.currentProfile()?.rulesCount ?? 0
+        })
       }
     }
     .width('100%')
     .padding(18)
     .backgroundColor(this.palette.card)
+    .border({ width: 0.5, color: this.palette.cardBorder })
     .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
     .alignItems(HorizontalAlign.Start)
     .hoverEffect(HoverEffect.Highlight)
+    .clickEffect(LexiMotion.press(this.reduceMotion, 'row'))
     .onClick((): void => {
       this.onNavigateProfiles();
     })
@@ -1313,6 +1224,7 @@ export struct ProfileSummaryCardView {
 
 @Component
 export struct ServiceStatusCardView {
+  @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop revisionTick: number = 0;
   @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
@@ -1320,33 +1232,7 @@ export struct ServiceStatusCardView {
 
   private store: AppStateStore = AppStateStore.getInstance();
 
-  private getMediaIcon(iconName: string): Resource {
-    if (iconName === 'google') return $r('app.media.google');
-    if (iconName === 'github') return $r('app.media.github');
-    if (iconName === 'openai') return $r('app.media.openai');
-    if (iconName === 'claude') return $r('app.media.claude');
-    if (iconName === 'youtube') return $r('app.media.youtube');
-    if (iconName === 'netflix') return $r('app.media.netflix');
-    if (iconName === 'spotify') return $r('app.media.spotify');
-    if (iconName === 'disneyplus') return $r('app.media.disneyplus');
-    if (iconName === 'gemini') return $r('app.media.gemini');
-    if (iconName === 'discord') return $r('app.media.discord');
-    if (iconName === 'bilibili') return $r('app.media.bilibili');
-    return $r('app.media.tiktok');
-  }
-
-  private getServiceStateText(srv: ServiceProbeItem): string {
-    if (srv.status === 'checking') {
-      return this.store.localeLang === 'en_US' ? 'Loading…' : '加载中…';
-    }
-    if (srv.delayMs > 0) {
-      return `${srv.delayMs} ms`;
-    }
-    if (srv.delayMs < 0) {
-      return this.store.localeLang === 'en_US' ? 'Failed' : '检测失败';
-    }
-    return this.store.localeLang === 'en_US' ? 'Pending' : '待检测';
-  }
+  private probes(_revision: number): ServiceProbeItem[] { return this.store.serviceProbes.slice(0, 2); }
 
   build() {
     Column({ space: 12 }) {
@@ -1357,23 +1243,24 @@ export struct ServiceStatusCardView {
         Text(I18n.t('serviceStatus', this.store.localeLang))
           .fontSize(TypeScale.HEADLINE)
           .fontWeight(FontWeight.Bold)
+          .letterSpacing(TypeScale.TRACKING_HEADING)
           .fontColor(this.palette.onSurface)
         Blank()
         SymbolGlyph($r('sys.symbol.chevron_right'))
           .fontSize(14)
-          .fontColor([this.palette.onSurfaceVariant])
+          .fontColor([this.palette.tertiaryInk])
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
 
-      // Mobile ServiceStatusCard shows 2 services side-by-side (shownCount = 1 * 2 = 2)
+      // Pair each measurement with its service instead of relying on the icon alone.
       Row({ space: 8 }) {
         ForEach(
-          this.store.serviceProbes.slice(0, 2),
+          this.probes(this.revisionTick),
           (srv: ServiceProbeItem) => {
             Row({ space: 8 }) {
               Stack({ alignContent: Alignment.Center }) {
-                Image(this.getMediaIcon(srv.iconName))
+                Image(ServicePresentation.icon(srv.iconName))
                   .width(16)
                   .height(16)
                   .fillColor(this.palette.onSurface)
@@ -1383,23 +1270,22 @@ export struct ServiceStatusCardView {
               .borderRadius(Radius.S)
               .backgroundColor(this.palette.inset)
 
-              Text(this.getServiceStateText(srv))
-                .fontSize(TypeScale.CAPTION)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(srv.delayMs > 0 ? this.palette.onSurface : this.palette.onSurfaceVariant)
-                .fontFeature('"tnum" on')
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .layoutWeight(1)
+              Column({ space: 2 }) {
+                Text(srv.name).fontSize(TypeScale.SUB).fontColor(this.palette.onSurface)
+                  .fontWeight(FontWeight.Medium).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                Text(ServicePresentation.label(srv, this.store.localeLang === 'en_US'))
+                  .fontSize(TypeScale.CAPTION).fontFeature('"tnum" on')
+                  .fontColor(ServicePresentation.color(srv, this.palette))
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
             }
             .layoutWeight(1)
-            .height(44)
-            .padding({ left: 10, right: 12 })
-            .backgroundColor(this.palette.block)
-            .borderRadius(Radius.L)
+            .constraintSize({ minHeight: 44 })
+            .accessibilityGroup(true)
             .alignItems(VerticalAlign.Center)
           },
-          (srv: ServiceProbeItem): string => `${srv.id}_${srv.delayMs}_${srv.status}`
+          (srv: ServiceProbeItem): string => `${srv.id}_${srv.delayMs}_${srv.status}_${srv.enabled}_${this.store.localeLang}`
         )
       }
       .width('100%')
@@ -1407,8 +1293,10 @@ export struct ServiceStatusCardView {
     .width('100%')
     .padding(18)
     .backgroundColor(this.palette.card)
+    .border({ width: 0.5, color: this.palette.cardBorder })
     .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
     .hoverEffect(HoverEffect.Highlight)
+    .clickEffect(LexiMotion.press(this.reduceMotion, 'row'))
     .onClick((): void => {
       this.onOpenServicesSheet();
     })
@@ -1417,6 +1305,7 @@ export struct ServiceStatusCardView {
 
 @Component
 export struct ProxyGroupsCardView {
+  @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop revisionTick: number = 0;
   @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
@@ -1425,7 +1314,7 @@ export struct ProxyGroupsCardView {
   private store: AppStateStore = AppStateStore.getInstance();
 
   build() {
-    Column({ space: 12 }) {
+    Column({ space: 6 }) {
       Row({ space: 8 }) {
         SymbolGlyph($r('sys.symbol.square_grid_2x2'))
           .fontSize(16)
@@ -1433,12 +1322,14 @@ export struct ProxyGroupsCardView {
         Text(I18n.t('proxyGroup', this.store.localeLang))
           .fontSize(TypeScale.HEADLINE)
           .fontWeight(FontWeight.Bold)
+          .letterSpacing(TypeScale.TRACKING_HEADING)
           .fontColor(this.palette.onSurface)
 
         if (this.revisionTick >= 0 && this.store.proxyGroups.length > 0) {
           Text(`${this.store.proxyGroups.length}`)
             .fontSize(TypeScale.CAPTION)
             .fontWeight(FontWeight.Medium)
+            .fontFeature('"tnum" on')
             .fontColor(this.palette.onSurfaceVariant)
             .padding({ left: 8, right: 8, top: 2, bottom: 2 })
             .backgroundColor(this.palette.block)
@@ -1449,11 +1340,13 @@ export struct ProxyGroupsCardView {
         if (this.revisionTick >= 0 && this.store.proxyGroups.length > 0) {
           SymbolGlyph($r('sys.symbol.chevron_right'))
             .fontSize(14)
-            .fontColor([this.palette.onSurfaceVariant])
+            .fontColor([this.palette.tertiaryInk])
         }
       }
       .width('100%')
+      .padding({ left: 18, right: 18, top: 18, bottom: 4 })
       .alignItems(VerticalAlign.Center)
+      .clickEffect(LexiMotion.press(this.reduceMotion || this.store.proxyGroups.length === 0, 'row'))
       .onClick((): void => {
         if (this.store.proxyGroups.length > 0) {
           this.onSelectGroupToSwitch(this.store.proxyGroups[0].id);
@@ -1485,13 +1378,18 @@ export struct ProxyGroupsCardView {
             .fontColor(this.palette.onSurfaceVariant)
         }
         .width('100%')
-        .padding({ top: 10, bottom: 10 })
+        .padding({ left: 18, right: 18, top: 10, bottom: 20 })
         .alignItems(HorizontalAlign.Center)
       } else {
-        Column({ space: 8 }) {
+        Column() {
           ForEach(
             this.revisionTick >= 0 ? this.store.proxyGroups.slice(0, 4) : [],
-            (grp: ProxyGroupItem) => {
+            (grp: ProxyGroupItem, index: number) => {
+              if (index > 0) {
+                Row() {
+                  Divider().strokeWidth(0.5).color(this.palette.divider)
+                }.width('100%').padding({ left: 64, right: 0 })
+              }
               Row({ space: 12 }) {
                 Stack({ alignContent: Alignment.Center }) {
                   Text(grp.iconText)
@@ -1501,8 +1399,8 @@ export struct ProxyGroupsCardView {
                 }
                 .width(34)
                 .height(34)
-                .borderRadius(Radius.M)
-                .backgroundColor(this.palette.inset)
+                .borderRadius(Radius.S)
+                .backgroundColor(this.palette.block)
 
                 Column({ space: 2 }) {
                   Text(grp.name)
@@ -1520,38 +1418,46 @@ export struct ProxyGroupsCardView {
 
                 SymbolGlyph($r('sys.symbol.chevron_right'))
                   .fontSize(13)
-                  .fontColor([this.palette.onSurfaceVariant])
+                  .fontColor([this.palette.tertiaryInk])
               }
               .width('100%')
-              .height(52)
-              .padding({ left: 10, right: 14 })
-              .backgroundColor(this.palette.block)
-              .borderRadius(Radius.L)
+              .constraintSize({ minHeight: 54 })
+              .padding({ left: 18, right: 18, top: 9, bottom: 9 })
               .alignItems(VerticalAlign.Center)
+              .stateStyles({
+                normal: { .backgroundColor(Color.Transparent) },
+                pressed: { .backgroundColor(this.palette.block) }
+              })
               .hoverEffect(HoverEffect.Highlight)
+              .clickEffect(LexiMotion.press(this.reduceMotion, 'row'))
               .onClick((): void => {
                 this.onSelectGroupToSwitch(grp.id);
               })
             },
-            (grp: ProxyGroupItem): string => `${grp.id}_${grp.selectedName}`
+            (grp: ProxyGroupItem, index: number): string => `${index}_${grp.id}_${grp.selectedName}`
           )
         }
         .width('100%')
+        .padding({ bottom: 8 })
       }
     }
     .width('100%')
-    .padding(18)
     .backgroundColor(this.palette.card)
+    .border({ width: 0.5, color: this.palette.cardBorder })
     .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
+    .clip(true)
   }
 }
 
 @Component
 export struct ConnectionStatsCardView {
+  @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop revisionTick: number = 0;
   @Prop liveStatsTick: number = 0;
   @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
+  @StorageProp('lexiFontScale') fontScale: number = 1;
+  @State private cardWidth: number = 330;
   onOpenFeed: (feed: DashboardFeedKind) => void = (_feed: DashboardFeedKind): void => {};
 
   private store: AppStateStore = AppStateStore.getInstance();
@@ -1568,75 +1474,53 @@ export struct ConnectionStatsCardView {
     return `${(this.revisionTick + this.liveStatsTick) >= 0 ? this.store.dnsQueriesCount : 0}`;
   }
 
-  build() {
-    Row() {
-      Column({ space: 4 }) {
-        Text(this.getConnectionsCountText())
-          .fontSize(TypeScale.TITLE_L)
-          .fontWeight(FontWeight.Bold)
-          .fontFeature('"tnum" on')
-          .fontColor(this.palette.onSurface)
-        Text(I18n.t('liveConnections', this.store.localeLang))
-          .fontSize(TypeScale.CAPTION)
-          .fontColor(this.palette.onSurfaceVariant)
-      }
-      .layoutWeight(1)
-      .padding({ top: 10, bottom: 10 })
-      .borderRadius(Radius.L)
-      .alignItems(HorizontalAlign.Center)
-      .hoverEffect(HoverEffect.Highlight)
-      .onClick((): void => {
-        this.onOpenFeed('connections');
-      })
+  private stacked(): boolean {
+    return (this.cardWidth - 16) / Math.max(1, this.fontScale) < (this.store.localeLang === 'en_US' ? 270 : 182);
+  }
 
-      Column({ space: 4 }) {
-        Text(this.getRequestsCountText())
-          .fontSize(TypeScale.TITLE_L)
-          .fontWeight(FontWeight.Bold)
-          .fontFeature('"tnum" on')
-          .fontColor(this.palette.onSurface)
-        Text(I18n.t('recentRequests', this.store.localeLang))
-          .fontSize(TypeScale.CAPTION)
+  @Builder
+  feedButton(kind: DashboardFeedKind, labelKey: string) {
+    Button({ type: ButtonType.Normal }) {
+      Flex({ direction: this.stacked() ? FlexDirection.RowReverse : FlexDirection.Column,
+        alignItems: ItemAlign.Center, justifyContent: this.stacked() ? FlexAlign.SpaceBetween : FlexAlign.Center,
+        space: { main: LengthMetrics.vp(4) } }) {
+        Text(kind === 'connections' ? this.getConnectionsCountText() :
+          (kind === 'requests' ? this.getRequestsCountText() : this.getDnsCountText()))
+          .fontSize(this.stacked() ? TypeScale.HEADLINE : TypeScale.TITLE_L)
+          .fontWeight(FontWeight.Bold).fontFeature('"tnum" on').fontColor(this.palette.onSurface)
+        Text(I18n.t(labelKey, this.store.localeLang))
+          .fontSize(this.stacked() ? TypeScale.BODY : TypeScale.CAPTION)
+          .textAlign(this.stacked() ? TextAlign.Start : TextAlign.Center)
           .fontColor(this.palette.onSurfaceVariant)
-      }
-      .layoutWeight(1)
-      .padding({ top: 10, bottom: 10 })
-      .borderRadius(Radius.L)
-      .alignItems(HorizontalAlign.Center)
-      .hoverEffect(HoverEffect.Highlight)
-      .onClick((): void => {
-        this.onOpenFeed('requests');
-      })
-
-      Column({ space: 4 }) {
-        Text(this.getDnsCountText())
-          .fontSize(TypeScale.TITLE_L)
-          .fontWeight(FontWeight.Bold)
-          .fontFeature('"tnum" on')
-          .fontColor(this.palette.onSurface)
-        Text(I18n.t('dnsQueries', this.store.localeLang))
-          .fontSize(TypeScale.CAPTION)
-          .fontColor(this.palette.onSurfaceVariant)
-      }
-      .layoutWeight(1)
-      .padding({ top: 10, bottom: 10 })
-      .borderRadius(Radius.L)
-      .alignItems(HorizontalAlign.Center)
-      .hoverEffect(HoverEffect.Highlight)
-      .onClick((): void => {
-        this.onOpenFeed('dns');
-      })
+      }.width('100%')
     }
-    .width('100%')
-    .padding(8)
+    .width(this.stacked() ? '100%' : '33.33%')
+    .constraintSize({ minHeight: 44 }).padding(this.stacked() ? 10 : { top: 10, bottom: 10 })
+    .backgroundColor(Color.Transparent).borderRadius(Radius.M)
+    .clickEffect(LexiMotion.press(this.reduceMotion))
+    .onClick((): void => { this.onOpenFeed(kind); })
+  }
+
+  build() {
+    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Start }) {
+      this.feedButton('connections', 'liveConnections')
+      this.feedButton('requests', 'recentRequests')
+      this.feedButton('dns', 'dnsQueries')
+    }
+    .width('100%').padding(8)
     .backgroundColor(this.palette.card)
+    .border({ width: 0.5, color: this.palette.cardBorder })
     .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
-    .alignItems(VerticalAlign.Center)
+    .onAreaChange((_old: Area, current: Area): void => {
+      const width: number = Number(current.width);
+      if (width > 0 && this.cardWidth !== width) { this.cardWidth = width; }
+    })
   }
 }
 
 @Component
 export struct MemoryInfoCardView {
+  @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop revisionTick: number = 0;
   @Prop liveStatsTick: number = 0;
@@ -1644,33 +1528,24 @@ export struct MemoryInfoCardView {
 
   private store: AppStateStore = AppStateStore.getInstance();
 
-  private getTotalMB(): string {
-    const _t: number = this.revisionTick + this.liveStatsTick;
-    const total: number = _t >= 0 ? (this.store.memorySnapshot.appBytes + this.store.memorySnapshot.coreRssBytes) / 1048576 : 0;
-    return total.toFixed(1);
+  private coreBytes(): number {
+    return this.revisionTick + this.liveStatsTick >= 0 && this.store.isRunning
+      ? this.store.memorySnapshot.coreRssBytes : 0;
   }
 
-  private getAppMB(): string {
-    const _t: number = this.revisionTick + this.liveStatsTick;
-    return (_t >= 0 ? this.store.memorySnapshot.appBytes / 1048576 : 0).toFixed(1);
-  }
-
-  private getCoreMB(): string {
-    const _t: number = this.revisionTick + this.liveStatsTick;
-    if (_t < 0 || !this.store.isRunning || this.store.memorySnapshot.coreRssBytes <= 0) {
-      return this.store.localeLang === 'en_US' ? 'Not running' : '内核未运行';
+  private memoryStatus(): string {
+    const en: boolean = this.store.localeLang === 'en_US';
+    if (this.revisionTick >= 0 && !this.store.isRunning) {
+      return en ? 'Core not running' : '内核未运行';
     }
-    return `${(this.store.memorySnapshot.coreRssBytes / 1048576).toFixed(1)} MB`;
+    return en ? 'Waiting for memory data' : '等待内存数据';
   }
 
-  private getAppWeight(): number {
-    const _t: number = this.revisionTick + this.liveStatsTick;
-    return _t >= 0 ? Math.max(1, Math.round(this.store.memorySnapshot.appBytes / 1048576)) : 1;
-  }
-
-  private getCoreWeight(): number {
-    const _t: number = this.revisionTick + this.liveStatsTick;
-    return _t >= 0 ? Math.max(0, Math.round(this.store.memorySnapshot.coreRssBytes / 1048576)) : 0;
+  private memoryLabel(): string {
+    const en: boolean = this.store.localeLang === 'en_US';
+    const heap: number = this.revisionTick + this.liveStatsTick >= 0 ? this.store.memorySnapshot.heapInuseBytes : 0;
+    const label: string = en ? 'Core RSS' : '内核驻留内存';
+    return heap > 0 ? label + (en ? ' · Heap ' : ' · 堆内存 ') + ThemeManager.formatBytes(heap) : label;
   }
 
   build() {
@@ -1680,20 +1555,17 @@ export struct MemoryInfoCardView {
           .fontSize(16)
           .fontColor([this.palette.onSurfaceVariant])
         Text(I18n.t('memoryInfo', this.store.localeLang))
-          .fontSize(TypeScale.HEADLINE)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette.onSurface)
-        Blank()
+          .fontSize(TypeScale.HEADLINE).fontWeight(FontWeight.Bold)
+          .fontColor(this.palette.onSurface).layoutWeight(1)
 
-        Stack({ alignContent: Alignment.Center }) {
+        Button({ type: ButtonType.Circle }) {
           SymbolGlyph($r('sys.symbol.paintbrush'))
-            .fontSize(14)
-            .fontColor([this.palette.onSurfaceVariant])
+            .fontSize(16).maxFontScale(1.35).fontColor([this.palette.onSurfaceVariant])
         }
-        .width(26)
-        .height(26)
-        .borderRadius(13)
+        .width(36).height(36).padding(0).responseRegion({ x: -4, y: -4, width: 44, height: 44 })
+        .accessibilityText(this.store.localeLang === 'en_US' ? 'Release memory' : '释放内存')
         .backgroundColor(this.palette.block)
+        .clickEffect(LexiMotion.press(this.reduceMotion, 'icon'))
         .onClick((): void => {
           const freedBytes: number = this.store.releaseMemoryGC();
           try {
@@ -1710,76 +1582,25 @@ export struct MemoryInfoCardView {
       .width('100%')
       .alignItems(VerticalAlign.Center)
 
-      Row({ space: 4 }) {
-        Text(this.getTotalMB())
-          .fontSize(TypeScale.NUMBER)
-          .fontWeight(FontWeight.Bold)
-          .fontFeature('"tnum" on')
-          .fontColor(this.palette.onSurface)
-        Text('MB')
-          .fontSize(TypeScale.SUB)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.onSurfaceVariant)
-          .margin({ bottom: 4 })
-      }
-      .alignItems(VerticalAlign.Bottom)
-      .margin({ top: 12, bottom: 14 })
-
-      Row({ space: 4 }) {
-        Row()
-          .layoutWeight(this.getAppWeight())
-          .height(8)
-          .backgroundColor(this.palette.primary)
-          .borderRadius({ topLeft: 4, bottomLeft: 4, topRight: 2, bottomRight: 2 })
-        if (this.getCoreWeight() > 0) {
-          Row()
-            .layoutWeight(this.getCoreWeight())
-            .height(8)
-            .backgroundColor(this.palette.series2)
-            .borderRadius(2)
+      if (this.coreBytes() > 0) {
+        Column({ space: 6 }) {
+          Text(ThemeManager.formatBytes(this.coreBytes()))
+            .fontSize(TypeScale.NUMBER).fontWeight(FontWeight.Bold)
+            .letterSpacing(TypeScale.TRACKING_DISPLAY)
+            .fontFeature('"tnum" on').fontColor(this.palette.onSurface)
+          Text(this.memoryLabel())
+            .fontSize(TypeScale.SUB).fontColor(this.palette.onSurfaceVariant)
         }
-        Row()
-          .layoutWeight(60)
-          .height(8)
-          .backgroundColor(this.palette.inset)
-          .borderRadius({ topLeft: 2, bottomLeft: 2, topRight: 4, bottomRight: 4 })
-      }
-      .width('100%')
-      .margin({ bottom: 10 })
-
-      Row({ space: 16 }) {
-        Row({ space: 6 }) {
-          Circle({ width: 7, height: 7 })
-            .fill(this.palette.primary)
-          Text(I18n.t('app', this.store.localeLang))
-            .fontSize(TypeScale.CAPTION)
-            .fontColor(this.palette.onSurfaceVariant)
-          Text(`${this.getAppMB()} MB`)
-            .fontSize(TypeScale.CAPTION)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.onSurface)
-            .fontFeature('"tnum" on')
-        }
-        .alignItems(VerticalAlign.Center)
-
-        Row({ space: 6 }) {
-          Circle({ width: 7, height: 7 })
-            .fill(this.palette.series2)
-          Text(I18n.t('core', this.store.localeLang))
-            .fontSize(TypeScale.CAPTION)
-            .fontColor(this.palette.onSurfaceVariant)
-          Text(this.getCoreMB())
-            .fontSize(TypeScale.CAPTION)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.onSurface)
-            .fontFeature('"tnum" on')
-        }
-        .alignItems(VerticalAlign.Center)
+        .width('100%').margin({ top: 10 }).alignItems(HorizontalAlign.Start)
+      } else {
+        Text(this.memoryStatus()).fontSize(TypeScale.BODY)
+          .fontColor(this.palette.onSurfaceVariant).margin({ top: 10 })
       }
     }
     .width('100%')
     .padding(18)
     .backgroundColor(this.palette.card)
+    .border({ width: 0.5, color: this.palette.cardBorder })
     .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
     .alignItems(HorizontalAlign.Start)
   }
@@ -1787,74 +1608,84 @@ export struct MemoryInfoCardView {
 
 @Component
 export struct DashboardEditorView {
+  @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop revisionTick: number = 0;
-  onFinishEdit: () => void = (): void => {};
-
+  @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
   private store: AppStateStore = AppStateStore.getInstance();
 
-  build() {
-    Column({ space: 12 }) {
-      ForEach(
-        this.store.dashboardWidgets,
-        (wItem: DashboardWidgetConfigItem, index: number) => {
-          Row({ space: 12 }) {
-            Toggle({ type: ToggleType.Checkbox, isOn: wItem.enabled })
-              .selectedColor(this.palette.primary)
-              .enabled(wItem.removable)
-              .onChange((_val: boolean): void => {
-                this.store.toggleDashboardWidget(wItem.id);
-              })
+  private items(): DashboardWidgetConfigItem[] {
+    return this.revisionTick >= 0 ? this.store.dashboardWidgets : [];
+  }
 
-            Column({ space: 4 }) {
-              Text(I18n.t(wItem.titleKey, this.store.localeLang))
-                .fontSize(TypeScale.HEADLINE)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(this.palette.onSurface)
-              Text(wItem.descKey)
-                .fontSize(TypeScale.CAPTION)
-                .fontColor(this.palette.onSurfaceVariant)
-            }
-            .alignItems(HorizontalAlign.Start)
-            .layoutWeight(1)
-
-            Row({ space: 6 }) {
-              Stack({ alignContent: Alignment.Center }) {
-                SymbolGlyph($r('sys.symbol.arrow_up'))
-                  .fontSize(14)
-                  .fontColor([index > 0 ? this.palette.onSurface : this.palette.onSurfaceVariant])
-              }
-              .width(32)
-              .height(32)
-              .borderRadius(Radius.S)
-              .backgroundColor(this.palette.block)
-              .onClick((): void => {
-                this.store.moveDashboardWidget(index, -1);
-              })
-
-              Stack({ alignContent: Alignment.Center }) {
-                SymbolGlyph($r('sys.symbol.arrow_down'))
-                  .fontSize(14)
-                  .fontColor([index < this.store.dashboardWidgets.length - 1 ? this.palette.onSurface : this.palette.onSurfaceVariant])
-              }
-              .width(32)
-              .height(32)
-              .borderRadius(Radius.S)
-              .backgroundColor(this.palette.block)
-              .onClick((): void => {
-                this.store.moveDashboardWidget(index, 1);
-              })
-            }
-          }
-          .width('100%')
-          .padding({ left: 16, right: 16, top: 14, bottom: 14 })
-          .backgroundColor(this.palette.card)
-          .borderRadius(Radius.XL)
-          .alignItems(VerticalAlign.Center)
-        },
-        (wItem: DashboardWidgetConfigItem, index: number): string => `${wItem.id}_${wItem.enabled}_${index}`
-      )
+  private description(item: DashboardWidgetConfigItem): string {
+    const en: boolean = this.store.localeLang === 'en_US';
+    if (!this.store.hasProfiles() && (item.id === 'vpnButton' || item.id === 'profiles' || item.id === 'proxyGroups')) {
+      return en ? 'Available after adding a profile' : '添加配置后可显示';
     }
-    .width('100%')
+    if (item.id === 'vpnButton') { return en ? 'Extra shortcut to the VPN switch' : '额外显示 VPN 快捷开关'; }
+    if (item.id === 'memoryInfo') { return en ? 'Core memory and heap usage' : '内核驻留内存与堆内存用量'; }
+    if (!en) { return item.descKey; }
+    switch (item.id) {
+      case 'currentOutbound': return 'IP address, uptime and connection controls';
+      case 'networkSpeed': return 'Live upload and download rates';
+      case 'outboundMode': return 'Rule, global or direct routing';
+      case 'profiles': return 'Active profile and data usage';
+      case 'serviceStatus': return 'Service availability';
+      case 'proxyGroups': return 'Selected node in each group';
+      case 'connectionStats': return 'Connections, requests and DNS queries';
+      case 'intranetIp': return 'Local IP address and LAN sharing';
+      default: return item.descKey;
+    }
+  }
+
+  @Builder
+  moveButton(item: DashboardWidgetConfigItem, index: number, delta: number) {
+    Button({ type: ButtonType.Circle }) {
+      SymbolGlyph(delta < 0 ? $r('sys.symbol.arrow_up') : $r('sys.symbol.arrow_down'))
+        .fontSize(16).maxFontScale(1.35).fontColor([this.palette.onSurface])
+    }
+    .width(36).height(36).padding(0)
+    .responseRegion({ x: -4, y: -4, width: 44, height: 44 })
+    .backgroundColor(this.palette.block)
+    .enabled(index + delta >= 0 && index + delta < this.items().length)
+    .accessibilityText((this.store.localeLang === 'en_US' ? (delta < 0 ? 'Move up ' : 'Move down ') :
+      (delta < 0 ? '上移' : '下移')) + I18n.t(item.titleKey, this.store.localeLang))
+    .clickEffect(LexiMotion.press(this.reduceMotion, 'icon'))
+    .onClick((): void => { this.store.moveDashboardWidget(index, delta); })
+  }
+
+  build() {
+    Column() {
+      ForEach(this.items(), (item: DashboardWidgetConfigItem, index: number) => {
+        if (index > 0) {
+          Row() {
+            Divider().strokeWidth(0.5).color(this.palette.divider)
+          }.width('100%').padding({ left: 52, right: 0 })
+        }
+        Row({ space: 10 }) {
+          Checkbox({ name: item.id })
+            .select(item.enabled).selectedColor(this.palette.primary).mark({ strokeColor: this.palette.onPrimary })
+            .width(24).height(24).margin(0).responseRegion({ x: -10, y: -10, width: 44, height: 44 })
+            .enabled(item.removable).accessibilityText(I18n.t(item.titleKey, this.store.localeLang))
+            .onChange((checked: boolean): void => {
+              if (checked !== item.enabled) { this.store.toggleDashboardWidget(item.id); }
+            })
+          Column({ space: 4 }) {
+            Text(I18n.t(item.titleKey, this.store.localeLang))
+              .fontSize(TypeScale.BODY).fontWeight(FontWeight.Bold).fontColor(this.palette.onSurface)
+            Text(this.description(item)).fontSize(TypeScale.CAPTION).fontColor(this.palette.onSurfaceVariant)
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          this.moveButton(item, index, -1)
+          this.moveButton(item, index, 1)
+        }
+        .width('100%').padding({ left: 18, right: 12, top: 14, bottom: 14 }).alignItems(VerticalAlign.Center)
+      }, (item: DashboardWidgetConfigItem, index: number): string =>
+        [item.id, item.enabled, index, this.store.localeLang, this.store.hasProfiles()].join('_'))
+    }
+    .width('100%').backgroundColor(this.palette.card)
+    .border({ width: 0.5, color: this.palette.cardBorder })
+    .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
+    .clip(true)
   }
 }

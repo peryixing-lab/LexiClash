@@ -57,6 +57,7 @@ export class BackgroundKeepAlive {
   private static lastError: string = '';
   private static userCancelled: boolean = false;
   private static specialScenarioUnauthorized: boolean = false;
+  private static specialScenarioAclCache: boolean | null = null;
   private static lastPublishedBytes: number = 0;
   private static progressTick: number = 0;
   private static idleLock: runningLock.RunningLock | null = null;
@@ -155,6 +156,7 @@ export class BackgroundKeepAlive {
     BackgroundKeepAlive.lastPublishedBytes = 0;
     BackgroundKeepAlive.progressTick = 0;
     BackgroundKeepAlive.specialScenarioUnauthorized = false;
+    BackgroundKeepAlive.specialScenarioAclCache = null;
     BackgroundKeepAlive.releaseRunningLock();
     BackgroundKeepAlive.releaseRelaySuspendDelay();
   }
@@ -242,12 +244,10 @@ export class BackgroundKeepAlive {
 
   private static async acquireOrRenewRunningLock(): Promise<void> {
     if (typeof runningLock?.create !== 'function') { return; }
-    const lockType: runningLock.RunningLockType =
-      runningLock.RunningLockType?.BACKGROUND_USER_IDLE ?? (129 as runningLock.RunningLockType);
     try {
-      if (typeof runningLock.isSupported === 'function' && !runningLock.isSupported(lockType)) {
-        return;
-      }
+      if (!canIUse('SystemCapability.PowerManager.PowerManager.Core')) { return; }
+      const lockType: runningLock.RunningLockType = runningLock.RunningLockType.BACKGROUND_USER_IDLE;
+      if (!runningLock.isSupported(lockType)) { return; }
       if (BackgroundKeepAlive.idleLock === null) {
         BackgroundKeepAlive.idleLock = await runningLock.create('YueyingVpnKeepAlive', lockType);
       }
@@ -273,6 +273,9 @@ export class BackgroundKeepAlive {
   }
 
   static async hasSpecialScenarioPermission(): Promise<boolean> {
+    if (BackgroundKeepAlive.specialScenarioAclCache !== null) {
+      return BackgroundKeepAlive.specialScenarioAclCache;
+    }
     try {
       if (typeof bundleManager?.getBundleInfoForSelf !== 'function' ||
         typeof abilityAccessCtrl?.createAtManager !== 'function') {
@@ -291,13 +294,16 @@ export class BackgroundKeepAlive {
         'ohos.permission.KEEP_BACKGROUND_RUNNING_SPECIAL_SCENARIO'
       );
       if (status === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED) {
+        BackgroundKeepAlive.specialScenarioAclCache = true;
         return true;
       }
       const legacySystemStatus: abilityAccessCtrl.GrantStatus = await atMgr.checkAccessToken(
         tokenId,
         'ohos.permission.KEEP_BACKGROUND_RUNNING_SYSTEM'
       );
-      return legacySystemStatus === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+      const granted: boolean = legacySystemStatus === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+      BackgroundKeepAlive.specialScenarioAclCache = granted;
+      return granted;
     } catch (_error) {
       return false;
     }
@@ -407,26 +413,30 @@ export class BackgroundKeepAlive {
     const publishedNotification: boolean = BackgroundKeepAlive.activeMode === 'dataTransfer';
     if (publishedNotification) {
       const progress: LexiTransferProgress = BackgroundKeepAlive.buildTransferProgress(bytes);
-      await notificationManager.publish({
-        id: notificationId,
-        notificationSlotType: notificationManager.SlotType.LIVE_VIEW,
-        isAlertOnce: true,
-        content: {
-          notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_SYSTEM_LIVE_VIEW,
-          systemLiveView: {
-            typeCode: 8, title: progress.title, text: progress.fileName,
-            progress: { currentValue: Math.floor(bytes / 1024), isPercentage: false }
+      try {
+        await notificationManager.publish({
+          id: notificationId,
+          notificationSlotType: notificationManager.SlotType.LIVE_VIEW,
+          isAlertOnce: true,
+          content: {
+            notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_SYSTEM_LIVE_VIEW,
+            systemLiveView: {
+              typeCode: 8, title: progress.title, text: progress.fileName,
+              progress: { currentValue: Math.floor(bytes / 1024), isPercentage: false }
+            }
+          },
+          // Advance progressValue dynamically (1..99, never reaching 100) so HarmonyOS
+          // TASK_DETECTION observes active DATA_TRANSFER updates past the 10-minute mark.
+          template: {
+            name: 'downloadTemplate',
+            data: {
+              title: progress.title, fileName: progress.fileName, progressValue: progress.progressValue
+            }
           }
-        },
-        // Advance progressValue dynamically (1..99, never reaching 100) so HarmonyOS
-        // TASK_DETECTION observes active DATA_TRANSFER updates past the 10-minute mark.
-        template: {
-          name: 'downloadTemplate',
-          data: {
-            title: progress.title, fileName: progress.fileName, progressValue: progress.progressValue
-          }
-        }
-      });
+        });
+      } catch (error) {
+        throw new Error('发布后台通知失败：' + BackgroundKeepAlive.describeError(error as BusinessError));
+      }
     }
     if (!initial && (BackgroundKeepAlive.activeMode === 'dataTransfer' || BackgroundKeepAlive.activeMode === 'taskKeeping')) {
       await BackgroundKeepAlive.acquireOrRenewRunningLock();
@@ -466,7 +476,11 @@ export class BackgroundKeepAlive {
       requestCode: 0,
       actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
     };
-    return await wantAgent.getWantAgent(info);
+    try {
+      return await wantAgent.getWantAgent(info);
+    } catch (error) {
+      throw new Error('创建后台通知启动操作失败：' + BackgroundKeepAlive.describeError(error as BusinessError));
+    }
   }
 
   static start(bundleName: string, abilityName: string, readBytes: () => Promise<number>,
@@ -699,8 +713,12 @@ export class BackgroundKeepAlive {
 
   private static ensureListeners(): void {
     if (!BackgroundKeepAlive.cancelListening) {
-      backgroundTaskManager.on('continuousTaskCancel', BackgroundKeepAlive.cancelListener);
-      BackgroundKeepAlive.cancelListening = true;
+      try {
+        backgroundTaskManager.on('continuousTaskCancel', BackgroundKeepAlive.cancelListener);
+        BackgroundKeepAlive.cancelListening = true;
+      } catch (error) {
+        throw new Error('注册后台任务取消监听失败：' + BackgroundKeepAlive.describeError(error as BusinessError));
+      }
     }
     if (!BackgroundKeepAlive.suspendListening) {
       try {

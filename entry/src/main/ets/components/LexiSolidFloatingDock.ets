@@ -1,3 +1,4 @@
+import { LexiMotion } from '../common/LexiMotion';
 // LexiSolidFloatingDock.ets — Solid opaque floating tab capsule when Liquid Glass is disabled.
 
 import { FlClashColorPalette, I18n, ThemeManager } from '../common/ThemeManager';
@@ -5,7 +6,7 @@ import { TypeScale } from '../common/DesignTokens';
 
 @Component
 export struct LexiSolidFloatingDock {
-  @Prop selectedTab: string = 'dashboard';
+  @Prop selectedIndex: number = 0;
   @Prop localeLang: string = 'zh_CN';
   @Prop dockWidth: number = 320;
   @Prop bottomInset: number = 0;
@@ -14,21 +15,32 @@ export struct LexiSolidFloatingDock {
   onSelectTab: (tab: string) => void = (_tab: string): void => {};
 
   @Builder
-  dockButton(tab: string, iconRes: Resource, labelKey: string) {
+  dockButton(index: number, tab: string, iconRes: Resource, labelKey: string) {
     Column({ space: 4 }) {
       SymbolGlyph(iconRes)
-        .fontSize(20)
-        .fontColor([this.selectedTab === tab ? this.palette.primary : this.palette.onSurfaceVariant])
+        .fontSize(20).maxFontScale(1.2)
+        .scale(LexiMotion.tabIcon(this.selectedIndex === index, this.reduceMotion))
+        .animation(LexiMotion.tabSelection(this.reduceMotion))
+        .fontColor([this.selectedIndex === index ? this.palette.primaryText : this.palette.onSurfaceVariant])
       Text(I18n.t(labelKey, this.localeLang))
-        .fontSize(TypeScale.CAPTION)
-        .fontWeight(this.selectedTab === tab ? FontWeight.Bold : FontWeight.Medium)
-        .fontColor(this.selectedTab === tab ? this.palette.primaryText : this.palette.onSurfaceVariant)
+        .fontSize(TypeScale.CAPTION).maxLines(1)
+        .maxFontScale(tab === 'dashboard' && this.localeLang === 'en_US' ? 1 : 1.2)
+        .minFontSize(TypeScale.MICRO).maxFontSize(TypeScale.CAPTION)
+        .fontWeight(this.selectedIndex === index ? FontWeight.Bold : FontWeight.Medium)
+        .fontColor(this.selectedIndex === index ? this.palette.primaryText : this.palette.onSurfaceVariant)
     }
     .layoutWeight(1)
     .height(52)
+    .clickEffect(LexiMotion.press(this.reduceMotion))
+    .accessibilityGroup(true).accessibilityText(I18n.t(labelKey, this.localeLang))
+    .accessibilitySelected(this.selectedIndex === index).focusable(true)
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
     .borderRadius(26)
+    .stateStyles({
+      normal: { .backgroundColor(Color.Transparent) },
+      pressed: { .backgroundColor(this.palette.block) }
+    })
     .onClick((): void => {
       this.onSelectTab(tab);
     })
@@ -51,16 +63,17 @@ export struct LexiSolidFloatingDock {
         .accessibilityLevel('no')
 
       Row() {
-        this.dockButton('dashboard', $r('sys.symbol.square_grid_2x2'), 'dashboard')
-        this.dockButton('proxies', $r('sys.symbol.globe_badge_heart'), 'proxies')
-        this.dockButton('profiles', $r('sys.symbol.doc_text'), 'profiles')
-        this.dockButton('tools', $r('sys.symbol.gearshape'), 'tools')
+        this.dockButton(0, 'dashboard', $r('sys.symbol.square_grid_2x2'), 'dashboard')
+        this.dockButton(1, 'proxies', $r('sys.symbol.globe_badge_heart'), 'proxies')
+        this.dockButton(2, 'profiles', $r('sys.symbol.doc_text'), 'profiles')
+        this.dockButton(3, 'tools', $r('sys.symbol.gearshape'), 'tools')
       }
       .id('lexi-solid-floating-dock')
       .width(this.dockWidth)
       .height(64)
       .padding({ left: 8, right: 8 })
       .borderRadius(32)
+      .alignItems(VerticalAlign.Center)
       .backgroundColor(this.palette.floating)
       .border({ width: 0.75, color: this.palette.divider })
       .shadow({
@@ -70,7 +83,6 @@ export struct LexiSolidFloatingDock {
         offsetY: 6
       })
       .margin({ bottom: this.bottomInset })
-      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
     .hitTestBehavior(HitTestMode.Transparent)

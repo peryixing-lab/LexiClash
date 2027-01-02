@@ -1,12 +1,16 @@
+import { LexiMotion } from '../common/LexiMotion';
+import { PresentationStyle } from '../common/PresentationStyle';
+import { ProfileEmptyView } from './ProfileEmptyView';
 import { deviceInfo } from '@kit.BasicServicesKit';
+import { LengthMetrics } from '@kit.ArkUI';
 import { ImmersiveTitleStyle } from '../common/ImmersiveTitleStyle';
 // ProxiesComponents.ets — FlClash Proxies View with Phone & Tablet/2in1 Workspace Support
 
-import { ImmersiveNavDestination, ImmersiveTitlePage } from './ImmersiveTitlePage';
-import { BackNavigationCoordinator, ImmersiveBackButton, ImmersivePageTransition } from './ImmersiveBackButton';
+import { ImmersiveTitlePage } from './ImmersiveTitlePage';
+import { BackNavigationCoordinator } from './ImmersiveBackButton';
 import { LexiLazyDataSource } from '../common/LazyDataSource';
 import { ResponsiveLayout } from '../common/ResponsiveLayout';
-import { WORKSPACE_MAX_WIDTH, WORKSPACE_TOOL_MAX_WIDTH, WorkspaceLayout } from '../common/WorkspaceLayout';
+import { WORKSPACE_MAX_WIDTH, WorkspaceLayout } from '../common/WorkspaceLayout';
 import { FlClashColorPalette, I18n, ThemeManager } from '../common/ThemeManager';
 import { Radius, TypeScale } from '../common/DesignTokens';
 import {
@@ -15,15 +19,22 @@ import {
   ProxyGroupItem,
   ProxyNodeItem
 } from '../core/CoreProtocol';
-import { YamlProfileParser } from '../core/YamlProfileParser';
+import { ProxyCatalog, ProxyFilter, ProxyListLayout, ProxyListRow, ProxyRowCache, ProxyRows } from '../core/ProxyCatalog';
 import { ClashProxyEntry } from '../core/ClashUriParser';
 import { AppStateStore, LexiFastestNodeResult } from '../store/AppStateStore';
+import type { NodeDestination } from '../core/NodeImports';
+import type { NodeEditReceipt } from '../core/NodeEdits';
 import { NodeImportPanel } from './NodeImportPanel';
+import { ProxyGroupDirectory } from './ProxyGroupDirectory';
 import { ProxyChainPanel } from './ProxyChainPanel';
+import { DelayBatchPanel, ProxyNodeDetails } from './ProxyDelayComponents';
+import type { DelayProgress } from '../core/ProxyDelayTests';
 
 @Component
 export struct ProxyNodeCardItem {
+  @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
   @Prop nodeName: string = '';
+  @Prop english: boolean = false;
   @Prop nodeProtocol: string = 'Proxy';
   @Prop nodeRegion: string = 'GL';
   @Prop nodeDelayMs: number = 0;
@@ -31,6 +42,10 @@ export struct ProxyNodeCardItem {
   @Prop isSelected: boolean = false;
   @Prop isFavorite: boolean = false;
   @Prop isCompactCard: boolean = false;
+  @Prop chainEditing: boolean = false;
+  @Prop chainRole: string = '';
+  @Prop chainRoleTone: 'none' | 'entry' | 'hop' | 'exit' = 'none';
+  @Prop chainEligible: boolean = true;
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   onSelectNode: (nodeName: string) => void = (_nodeName: string): void => {};
   onTestNodeDelay: (nodeName: string) => void = (_nodeName: string): void => {};
@@ -51,122 +66,148 @@ export struct ProxyNodeCardItem {
   }
 
   private hasFlagEmoji(name: string): boolean {
-    return name.includes('🇺🇸') || name.includes('🇭🇰') || name.includes('🇸🇬') ||
-      name.includes('🇯🇵') || name.includes('🇹🇼') || name.includes('🇩🇪') ||
-      name.includes('🇬🇧') || name.includes('🇰🇷') || name.includes('🇨🇳');
+    return /(?:\uD83C[\uDDE6-\uDDFF]){2}/.test(name);
   }
 
   private getDelayText(): string {
-    if (this.nodeIsTesting) {
-      return '...';
-    }
-    if (this.nodeDelayMs < 0) {
-      return 'Timeout';
-    }
-    if (this.nodeDelayMs === 0) {
-      return '测速';
-    }
-    return `${this.nodeDelayMs} ms`;
+    if (this.nodeIsTesting) { return this.english ? 'Testing' : '测速中'; }
+    if (this.nodeDelayMs < 0) { return this.english ? 'Failed' : '失败'; }
+    if (this.nodeDelayMs === 0) { return this.english ? 'Test' : '测速'; }
+    return String(this.nodeDelayMs) + ' ms';
+  }
+
+  private favoriteLabel(): string {
+    if (this.english) { return this.isFavorite ? 'Remove favorite' : 'Add favorite'; }
+    return this.isFavorite ? '取消收藏' : '收藏节点';
+  }
+
+  private chainBadgeBg(): string {
+    if (this.chainRoleTone === 'entry') { return this.palette.okContainer; }
+    if (this.chainRoleTone === 'exit') { return this.palette.warnContainer; }
+    return this.palette.primary;
+  }
+
+  private chainBadgeInk(): string {
+    if (this.chainRoleTone === 'entry') { return this.palette.onOkContainer; }
+    if (this.chainRoleTone === 'exit') { return this.palette.onWarnContainer; }
+    return this.palette.onPrimary;
+  }
+
+  private isCardHighlighted(): boolean {
+    if (this.chainEditing) { return this.chainRole.length > 0; }
+    return this.isSelected;
   }
 
   build() {
-    Column({ space: this.isCompactCard ? 6 : 10 }) {
-      Row({ space: 8 }) {
+    Column({ space: this.isCompactCard ? 2 : 6 }) {
+      Row({ space: 6 }) {
         if (!this.hasFlagEmoji(this.nodeName)) {
-          Text(this.getRegionFlag(this.nodeRegion))
-            .fontSize(TypeScale.BODY)
+          Text(this.getRegionFlag(this.nodeRegion)).fontSize(TypeScale.BODY)
         }
-
         Text(this.nodeName)
           .fontSize(TypeScale.BODY)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.isSelected ? this.palette.primaryText : this.palette.onSurface)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .fontWeight(this.isCardHighlighted() ? FontWeight.Bold : FontWeight.Medium)
+          .fontColor(this.palette.onSurface)
+          .maxLines(this.isCompactCard ? 1 : 2).textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
-
-        if (this.isSelected) {
+        if (this.chainRole.length > 0) {
+          Text(this.chainRole)
+            .fontSize(TypeScale.MICRO).fontWeight(FontWeight.Bold)
+            .fontColor(this.chainBadgeInk())
+            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+            .backgroundColor(this.chainBadgeBg())
+            .borderRadius(7)
+        } else if (this.chainEditing && this.chainEligible) {
           Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.checkmark'))
-              .fontSize(12)
-              .fontColor([this.palette.onPrimary])
+            SymbolGlyph($r('sys.symbol.plus')).fontSize(11)
+              .fontWeight(FontWeight.Bold).fontColor([this.palette.primaryText])
           }
-          .width(22)
-          .height(22)
-          .borderRadius(11)
+          .width(20).height(20).borderRadius(10)
+          .backgroundColor(this.palette.primarySoft)
+          .accessibilityLevel('no')
+        } else if (!this.chainEditing && this.isSelected) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.checkmark')).fontSize(11)
+              .fontWeight(FontWeight.Bold).fontColor([this.palette.onPrimary])
+          }
+          .width(20).height(20).borderRadius(10)
           .backgroundColor(this.palette.primary)
-        } else {
-          Column()
-            .width(22)
-            .height(22)
-            .borderRadius(11)
-            .border({ width: 1.5, color: this.palette.inset })
+          .accessibilityLevel('no')
         }
       }
-      .width('100%')
-      .alignItems(VerticalAlign.Center)
+      .width('100%').alignItems(VerticalAlign.Center)
+      Text(this.nodeProtocol)
+        .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        .fontSize(TypeScale.CAPTION).fontColor(this.palette.onSurfaceVariant)
 
-      Row({ space: 4 }) {
-        Text(this.nodeProtocol)
-          .layoutWeight(1)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .fontSize(TypeScale.CAPTION)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.onSurfaceVariant)
-          .textAlign(TextAlign.Start)
+      Row({ space: 2 }) {
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph(this.isFavorite ? $r('sys.symbol.star_fill') : $r('sys.symbol.star'))
+            .fontSize(15).maxFontScale(1.35)
+            .fontColor([this.isFavorite ? this.palette.primaryText : this.palette.onSurfaceVariant])
+        }
+        .width(40).height(44).padding(0).backgroundColor(Color.Transparent)
+        .responseRegion({ x: -2, y: 0, width: 44, height: 44 })
+        .accessibilityText(this.favoriteLabel() + ' ' + this.nodeName)
+        .accessibilitySelected(this.isFavorite)
+        .clickEffect(LexiMotion.press(this.reduceMotion, 'icon'))
+        .onClick((): void => { this.onToggleFavorite(this.nodeName); })
 
-        Text(this.isFavorite ? '★' : '☆')
-          .fontSize(TypeScale.SUB)
-          .fontColor(this.isFavorite ? this.palette.warn : this.palette.onSurfaceVariant)
-          .padding({ left: 4, right: 4, top: 2, bottom: 2 })
-          .onClick((): void => {
-            this.onToggleFavorite(this.nodeName);
-          })
-
-        Text('ⓘ')
-          .fontSize(TypeScale.CAPTION)
-          .fontColor(this.palette.onSurfaceVariant)
-          .padding({ left: 4, right: 4, top: 2, bottom: 2 })
-          .onClick((): void => {
-            this.onInspectNode(this.nodeName);
-          })
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.info_circle'))
+            .fontSize(16).maxFontScale(1.35).fontColor([this.palette.onSurfaceVariant])
+        }
+        .width(40).height(44).padding(0).backgroundColor(Color.Transparent)
+        .responseRegion({ x: -2, y: 0, width: 44, height: 44 })
+        .accessibilityText((this.english ? 'Node details ' : '节点详情 ') + this.nodeName)
+        .clickEffect(LexiMotion.press(this.reduceMotion, 'icon'))
+        .onClick((): void => { this.onInspectNode(this.nodeName); })
 
         Row() {
-          Text(this.getDelayText())
-            .fontSize(TypeScale.CAPTION)
-            .fontFeature('"tnum" on')
-            .maxLines(1)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(ThemeManager.delayColor(this.nodeDelayMs, this.palette))
-        }
-        .padding({ left: 4, right: 4, top: 4, bottom: 4 })
-        .backgroundColor(this.palette.block)
-        .borderRadius(Radius.S)
-        .onClick((): void => {
-          this.onTestNodeDelay(this.nodeName);
-        })
+          Button({ type: ButtonType.Normal }) {
+            if (this.nodeIsTesting) {
+              LoadingProgress().width(15).height(15).color(this.palette.primaryText)
+            } else {
+              Text(this.getDelayText()).fontSize(TypeScale.CAPTION)
+                .fontWeight(this.nodeDelayMs !== 0 ? FontWeight.Medium : FontWeight.Normal)
+                .fontFeature('"tnum" on')
+                .fontColor(ThemeManager.delayColor(this.nodeDelayMs, this.palette))
+            }
+          }
+          .constraintSize({ minWidth: 44, minHeight: 32, maxWidth: '100%' })
+          .responseRegion({ x: 0, y: -6, width: '100%', height: 44 })
+          .padding({ left: 8, right: 8, top: 5, bottom: 5 })
+          .borderRadius(16)
+          .backgroundColor(this.nodeDelayMs === 0 && !this.nodeIsTesting ? Color.Transparent :
+            (this.isCardHighlighted() ? this.palette.card : this.palette.block))
+          .accessibilityText((this.english ? 'Test latency ' : '测试延迟 ') + this.nodeName + ' ' + this.getDelayText())
+          .enabled(!this.nodeIsTesting)
+          .clickEffect(LexiMotion.press(this.reduceMotion || this.nodeIsTesting))
+          .onClick((): void => { this.onTestNodeDelay(this.nodeName); })
+        }.layoutWeight(1).justifyContent(FlexAlign.End)
       }
       .width('100%')
-      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
-    .padding(14)
-    .backgroundColor(this.palette.card)
-    .borderRadius(Radius.XL)
+    .padding({ left: 12, right: 12, top: this.isCompactCard ? 10 : 12, bottom: 6 })
+    .backgroundColor(this.isCardHighlighted() ? this.palette.primarySoft : this.palette.card)
+    .borderRadius(Radius.L)
     .border({
-      width: this.isSelected ? 1.5 : 0,
-      color: this.isSelected ? this.palette.primary : Color.Transparent
+      width: this.isCardHighlighted() ? 1.5 : 0.5,
+      color: this.isCardHighlighted() ? this.palette.primary : this.palette.cardBorder
     })
+    .opacity(this.chainEditing && !this.chainEligible ? 0.55 : 1)
+    .accessibilitySelected(this.isCardHighlighted())
+    .accessibilityText(this.nodeName + ' ' + this.nodeProtocol + (this.chainRole ? ' ' + this.chainRole : ''))
+    .focusable(true)
     .hoverEffect(HoverEffect.Highlight)
-    .onClick((): void => {
-      this.onSelectNode(this.nodeName);
-    })
+    .onClick((): void => { this.onSelectNode(this.nodeName); })
   }
 }
 
 @Component
 export struct ProxyGroupChipItem {
+  @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
   @Prop groupId: string = '';
   @Prop groupName: string = '';
   @Prop groupType: string = '';
@@ -175,20 +216,26 @@ export struct ProxyGroupChipItem {
   onSelectGroup: (groupId: string) => void = (_groupId: string): void => {};
 
   build() {
-    Row({ space: 6 }) {
+    Row() {
       Text(this.groupName)
         .fontSize(TypeScale.SUB)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.isSelected ? this.palette.onPrimary : this.palette.onSurface)
-      Text(this.groupType)
-        .fontSize(TypeScale.MICRO)
-        .fontColor(this.isSelected ? this.palette.onPrimary : this.palette.onSurfaceVariant)
-        .opacity(0.85)
+        .fontWeight(this.isSelected ? FontWeight.Bold : FontWeight.Medium)
+        .fontColor(this.isSelected ? this.palette.card : this.palette.onSurface)
     }
-    .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-    .backgroundColor(this.isSelected ? this.palette.primary : this.palette.card)
-    .borderRadius(Radius.L)
+    .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+    .constraintSize({ minHeight: 38 })
+    .responseRegion({ x: 0, y: -3, width: '100%', height: 44 })
+    .accessibilityGroup(true).accessibilitySelected(this.isSelected).focusable(true)
+    .accessibilityText(this.groupName + ' · ' + this.groupType)
+    .stateStyles({
+      normal: { .backgroundColor(this.isSelected ? this.palette.onSurface : this.palette.card) },
+      pressed: { .backgroundColor(this.isSelected ? this.palette.onSurface : this.palette.block) }
+    })
+    .border({ width: 0.5, color: this.isSelected ? Color.Transparent : this.palette.cardBorder })
+    .borderRadius(19)
     .hoverEffect(HoverEffect.Highlight)
+    .animation(LexiMotion.selection(this.reduceMotion))
+    .clickEffect(LexiMotion.press(this.reduceMotion))
     .onClick((): void => {
       this.onSelectGroup(this.groupId);
     })
@@ -196,104 +243,18 @@ export struct ProxyGroupChipItem {
 }
 
 @Component
-export struct ProxyGroupListCard {
+struct ProxyGroupListHeader {
+  @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
   @Prop groupId: string = '';
   @Prop groupName: string = '';
   @Prop groupType: string = '';
   @Prop iconText: string = 'P';
   @Prop selectedNodeName: string = '';
   @Prop isExpanded: boolean = false;
-  @Prop searchKeyword: string = '';
-  @Prop proxiesSortKind: ProxiesSortKind = 'none';
-  @Prop hideTimeoutProxies: boolean = false;
-  @Prop isCompactCard: boolean = false;
-  @Prop revisionTick: number = 0;
+  @Prop count: number = 0;
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
   onToggleExpand: (groupId: string) => void = (_groupId: string): void => {};
-  onSelectNode: (groupId: string, nodeName: string) => void = (_groupId: string, _nodeName: string): void => {};
-  onTestNodeDelay: (nodeName: string) => void = (_nodeName: string): void => {};
-  onToggleFavorite: (nodeName: string) => void = (_nodeName: string): void => {};
-  onInspectNode: (nodeName: string) => void = (_nodeName: string): void => {};
-
-  private store: AppStateStore = AppStateStore.getInstance();
-
-  private getFilteredNodes(): ProxyNodeItem[] {
-    const _tick: number = this.revisionTick;
-    const grp: ProxyGroupItem | null = _tick >= 0 ? this.store.getGroupById(this.groupId) : null;
-    if (grp === null) {
-      return [];
-    }
-    const result: ProxyNodeItem[] = [];
-    const kw: string = this.searchKeyword.trim().toLowerCase();
-    for (let i = 0; i < grp.nodeNames.length; i++) {
-      const memberName: string = grp.nodeNames[i];
-      let node: ProxyNodeItem | null = this.store.getNodeByName(memberName);
-      if (node === null) {
-        node = {
-          id: `node_${grp.id}_${i}_${memberName}`,
-          name: memberName,
-          protocol: memberName === 'DIRECT' || memberName === 'REJECT' ? memberName : 'Group',
-          regionCode: YamlProfileParser.inferRegionFromName(memberName),
-          server: '',
-          port: 0,
-          udp: true,
-          delayMs: 0,
-          isTesting: false,
-          providerName: 'Profile'
-        };
-      }
-      if (this.hideTimeoutProxies && node.delayMs < 0) {
-        continue;
-      }
-      if (kw.length > 0 && !node.name.toLowerCase().includes(kw) && !node.protocol.toLowerCase().includes(kw)) {
-        continue;
-      }
-      result.push(node);
-    }
-    if (this.proxiesSortKind === 'delay') {
-      result.sort((a: ProxyNodeItem, b: ProxyNodeItem): number => {
-        const fa: number = this.store.isNodeFavorite(a.name) ? 0 : 1;
-        const fb: number = this.store.isNodeFavorite(b.name) ? 0 : 1;
-        if (fa !== fb) { return fa - fb; }
-        const da: number = a.delayMs <= 0 ? 999999 : a.delayMs;
-        const db: number = b.delayMs <= 0 ? 999999 : b.delayMs;
-        return da - db;
-      });
-    } else if (this.proxiesSortKind === 'name') {
-      result.sort((a: ProxyNodeItem, b: ProxyNodeItem): number => {
-        const fa: number = this.store.isNodeFavorite(a.name) ? 0 : 1;
-        const fb: number = this.store.isNodeFavorite(b.name) ? 0 : 1;
-        if (fa !== fb) { return fa - fb; }
-        return a.name.localeCompare(b.name);
-      });
-    } else {
-      result.sort((a: ProxyNodeItem, b: ProxyNodeItem): number => {
-        const fa: number = this.store.isNodeFavorite(a.name) ? 0 : 1;
-        const fb: number = this.store.isNodeFavorite(b.name) ? 0 : 1;
-        return fa - fb;
-      });
-    }
-    return result;
-  }
-
-  private getActiveSelectedName(): string {
-    const _tick: number = this.revisionTick;
-    const grp: ProxyGroupItem | null = _tick >= 0 ? this.store.getGroupById(this.groupId) : null;
-    return grp !== null ? grp.selectedName : this.selectedNodeName;
-  }
-
-  private getNodeDelay(node: ProxyNodeItem): number {
-    const _tick: number = this.revisionTick;
-    const fresh: ProxyNodeItem | null = _tick >= 0 ? this.store.getNodeByName(node.name) : null;
-    return fresh !== null ? fresh.delayMs : node.delayMs;
-  }
-
-  private getNodeIsTesting(node: ProxyNodeItem): boolean {
-    const _tick: number = this.revisionTick;
-    const fresh: ProxyNodeItem | null = _tick >= 0 ? this.store.getNodeByName(node.name) : null;
-    return fresh !== null ? fresh.isTesting : node.isTesting;
-  }
 
   build() {
     Column({ space: 10 }) {
@@ -302,103 +263,48 @@ export struct ProxyGroupListCard {
           Text(this.iconText)
             .fontSize(TypeScale.BODY)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.primaryText)
+            .fontColor(this.palette.onSurfaceVariant)
         }
         .width(36)
         .height(36)
-        .borderRadius(Radius.M)
-        .backgroundColor(this.palette.primarySoft)
+        .borderRadius(Radius.S)
+        .backgroundColor(this.palette.block)
 
-        Column({ space: 2 }) {
-          Row({ space: 6 }) {
-            Text(this.groupName)
-              .fontSize(TypeScale.HEADLINE)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette.onSurface)
-            Text(this.groupType)
-              .fontSize(TypeScale.CAPTION)
-              .fontColor(this.palette.onSurfaceVariant)
-              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-              .backgroundColor(this.palette.block)
-              .borderRadius(Radius.S)
-          }
-          Text(this.getActiveSelectedName())
-            .fontSize(TypeScale.CAPTION)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.primaryText)
+        Column({ space: 4 }) {
+          Text(this.groupName)
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .fontSize(TypeScale.HEADLINE).fontWeight(FontWeight.Bold)
+            .letterSpacing(TypeScale.TRACKING_HEADING).fontColor(this.palette.onSurface)
+          Text(this.groupType + (this.isExpanded ? ' · ' + this.count : '') +
+            (this.selectedNodeName.length > 0 ? ' · ' + this.selectedNodeName : ''))
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .fontSize(TypeScale.SUB).fontWeight(FontWeight.Medium).fontColor(this.palette.primaryText)
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
 
-        SymbolGlyph(this.isExpanded
-          ? $r('sys.symbol.chevron_up')
-          : $r('sys.symbol.chevron_down'))
-          .fontSize(16)
-          .fontColor([this.palette.onSurfaceVariant])
+        SymbolGlyph($r('sys.symbol.chevron_down'))
+          .rotate({ angle: this.isExpanded ? 180 : 0 })
+          .animation(LexiMotion.timing(LexiMotion.DISCLOSURE, this.reduceMotion))
+          .fontSize(15)
+          .fontColor([this.palette.tertiaryInk])
       }
       .width('100%')
       .padding(ResponsiveLayout.cardPadding(this.windowWidthVp))
-      .backgroundColor(this.palette.card)
+      .border({ width: 0.5, color: this.palette.cardBorder })
       .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
       .alignItems(VerticalAlign.Center)
+      .focusable(true).accessibilityGroup(true).accessibilitySelected(this.isExpanded)
       .hoverEffect(HoverEffect.Highlight)
+      .clickEffect(LexiMotion.press(this.reduceMotion, 'row'))
+      .stateStyles({
+        normal: { .backgroundColor(this.palette.card) },
+        pressed: { .backgroundColor(this.palette.block) }
+      })
       .onClick((): void => {
         this.onToggleExpand(this.groupId);
       })
 
-      if (this.isExpanded) {
-        if (this.getFilteredNodes().length === 0) {
-          Text(this.store.localeLang === 'en_US' ? 'No matching nodes' : '没有匹配的节点')
-            .fontSize(TypeScale.CAPTION)
-            .fontColor(this.palette.onSurfaceVariant)
-            .width('100%')
-            .textAlign(TextAlign.Center)
-            .padding({ top: 14, bottom: 14 })
-        } else {
-          Grid() {
-            ForEach(
-              this.getFilteredNodes(),
-              (node: ProxyNodeItem) => {
-                GridItem() {
-                  ProxyNodeCardItem({
-                    nodeName: node.name,
-                    nodeProtocol: node.protocol,
-                    nodeRegion: node.regionCode,
-                    nodeDelayMs: this.getNodeDelay(node),
-                    nodeIsTesting: this.getNodeIsTesting(node),
-                    isSelected: this.getActiveSelectedName() === node.name,
-                    isFavorite: this.store.isNodeFavorite(node.name),
-                    isCompactCard: this.isCompactCard,
-                    palette: this.palette,
-                    onSelectNode: (targetName: string): void => {
-                      this.onSelectNode(this.groupId, targetName);
-                    },
-                    onTestNodeDelay: (targetName: string): void => {
-                      this.onTestNodeDelay(targetName);
-                    },
-                    onToggleFavorite: (targetName: string): void => {
-                      this.onToggleFavorite(targetName);
-                    },
-                    onInspectNode: (targetName: string): void => {
-                      this.onInspectNode(targetName);
-                    }
-                  })
-                }
-              },
-              (node: ProxyNodeItem): string => `${this.groupId}_${node.id}`
-            )
-          }
-          .columnsTemplate(WorkspaceLayout.useWorkspace(this.windowWidthVp, deviceInfo.deviceType)
-            ? WorkspaceLayout.proxyColumnsTemplate(
-              WorkspaceLayout.bodyWidth(this.windowWidthVp, WorkspaceLayout.railWidth(this.windowWidthVp, deviceInfo.deviceType)),
-              this.isCompactCard
-            )
-            : ResponsiveLayout.proxyColumnsTemplate(this.windowWidthVp))
-          .columnsGap(WorkspaceLayout.useWorkspace(this.windowWidthVp, deviceInfo.deviceType) ? 12 : 10)
-          .rowsGap(WorkspaceLayout.useWorkspace(this.windowWidthVp, deviceInfo.deviceType) ? 12 : 10)
-          .width('100%')
-        }
-      }
     }
     .width('100%')
   }
@@ -406,10 +312,13 @@ export struct ProxyGroupListCard {
 
 @Component
 export struct ProxiesMainView {
+  @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
+  @Prop @Watch('onExternalRevision') pageVisible: boolean = true;
   @Prop @Watch('onExternalRevision') revisionTick: number = 0;
   @StorageProp('lexiBottomInset') bottomInset: number = 0;
-  @StorageProp('lexiWindowWidthVp') windowWidthVp: number = 390;
+  @StorageProp('lexiFontScale') @Watch('refreshProxyRows') fontScale: number = 1;
+  @StorageProp('lexiWindowWidthVp') @Watch('refreshProxyRows') windowWidthVp: number = 390;
   @StorageProp('lexiTitleButtonWidth') titleButtonWidth: number = 0;
   @StorageProp('lexiLiquidGlass') liquidGlassEnabled: boolean = AppStateStore.getInstance().liquidGlass;
   @StorageProp('lexiProxySearchTrigger') @Watch('onSearchHotkeyTriggered') proxySearchTrigger: number = 0;
@@ -417,42 +326,67 @@ export struct ProxiesMainView {
   onGoAddProfile: () => void = (): void => {};
   private lastHandledQuickSearch: string = '';
 
-  @State @Watch('refreshTabNodesSource') localTick: number = 0;
-  @State @Watch('refreshTabNodesSource') selectedGroupIdState: string = '';
-  @State @Watch('refreshTabNodesSource') selectedNodeNameState: string = '';
-  @State @Watch('refreshTabNodesSource') searchKeyword: string = '';
+  @State localTick: number = 0;
+  @State selectedGroupIdState: string = '';
+  @State selectedNodeNameState: string = '';
+  @State @Watch('refreshProxyRows') searchKeyword: string = '';
   @State showSearchBar: boolean = false;
   @State showStylePanel: boolean = false;
   @State showAddNodePanel: boolean = false;
-  @State @Watch('refreshTabNodesSource') onlyFavorites: boolean = false;
-  @State @Watch('refreshTabNodesSource') protocolFilter: string = 'ALL';
-  @State @Watch('refreshTabNodesSource') regionFilter: string = 'ALL';
+  @State @Watch('refreshProxyRows') onlyFavorites: boolean = false;
+  @State @Watch('refreshProxyRows') protocolFilter: string = 'ALL';
+  @State @Watch('refreshProxyRows') regionFilter: string = 'ALL';
   @State inspectedNodeName: string = '';
+  @State private hiddenChoice: boolean = false;
+  @State detailsOpen: boolean = false;
+  @State private directoryOpen: boolean = false;
+  private targetAfterSearch: string = '';
+  private profileAtSync: string = '';
+  private keepCollapsed: boolean = false;
+  private groupScroller: ListScroller = new ListScroller();
+  private chipGroups: ProxyGroupItem[] | null = null;
+  private chipLanguage: string = '';
+  private groupSource: LexiLazyDataSource<ProxyGroupItem> = new LexiLazyDataSource<ProxyGroupItem>();
+  private inspectedGroupId: string = '';
   @State expandedGroupIds: string[] = [];
   @State @Watch('onChainPanelStateChange') showChainPanel: boolean = false;
+  @State chainNotice: string = '';
+  @State chainNoticeIsWarning: boolean = false;
   @State tabNodesCount: number = 0;
 
-  private tabNodesSource: LexiLazyDataSource<ProxyNodeItem> = new LexiLazyDataSource<ProxyNodeItem>();
+  private chainListSignature: string = '';
+  private listSource: LexiLazyDataSource<ProxyListRow> = new LexiLazyDataSource<ProxyListRow>();
+  private listLayout: ProxyListLayout = new ProxyListLayout(2);
+  private rowCache: ProxyRowCache = new ProxyRowCache();
+  private listScroller: ListScroller = new ListScroller();
   private proxiesNavStack: NavPathStack = new NavPathStack();
   private lastStoreGroupId: string = '';
   private store: AppStateStore = AppStateStore.getInstance();
-  private storeListener: () => void = (): void => {
-    this.syncStateFromStore();
-  };
 
   aboutToAppear(): void {
-    this.store.subscribe(this.storeListener);
     this.syncStateFromStore();
     BackNavigationCoordinator.register('proxies', (): boolean => {
+      if (this.directoryOpen) {
+        this.directoryOpen = false;
+        return true;
+      }
+      if (this.detailsOpen) {
+        this.detailsOpen = false;
+        return true;
+      }
       if (this.showChainPanel) {
         if (BackNavigationCoordinator.dispatch('chainModal')) {
           return true;
         }
-        this.exitChainMode();
+        LexiMotion.disclose(this.getUIContext(), this.reduceMotion, (): void => {
+          this.showChainPanel = false;
+        });
         return true;
       }
       if (this.showAddNodePanel) {
-        this.showAddNodePanel = false;
+        LexiMotion.disclose(this.getUIContext(), this.reduceMotion, (): void => {
+          this.showAddNodePanel = false;
+        });
         return true;
       }
       if (this.showStylePanel) {
@@ -460,8 +394,10 @@ export struct ProxiesMainView {
         return true;
       }
       if (this.showSearchBar) {
-        this.showSearchBar = false;
-        this.searchKeyword = '';
+        LexiMotion.disclose(this.getUIContext(), this.reduceMotion, (): void => {
+          this.showSearchBar = false;
+          this.searchKeyword = '';
+        });
         return true;
       }
       return false;
@@ -469,11 +405,14 @@ export struct ProxiesMainView {
   }
 
   aboutToDisappear(): void {
-    this.store.unsubscribe(this.storeListener);
+    this.rowCache.clear();
     BackNavigationCoordinator.unregister('proxies');
   }
 
   onExternalRevision(): void {
+    if (!this.pageVisible && this.showStylePanel) {
+      this.showStylePanel = false;
+    }
     this.syncStateFromStore();
   }
 
@@ -534,6 +473,14 @@ export struct ProxiesMainView {
     return this.workspaceSidePadding();
   }
 
+  private nodeSearchPlaceholder(): string {
+    const en: boolean = this.store.localeLang === 'en_US';
+    const available: number = (this.bodyWidth() - this.titleButtonWidth) / Math.max(1, this.fontScale);
+    if (available < 720) { return en ? 'Search…' : '搜索…'; }
+    if (available < 920) { return en ? 'Search nodes…' : '搜索节点…'; }
+    return en ? 'Search nodes or protocol…' : '搜索节点或协议…';
+  }
+
   private proxiesSubtitle(): string {
     const _tick: number = this.localTick + this.revisionTick;
     if (_tick < 0) {
@@ -542,6 +489,7 @@ export struct ProxiesMainView {
     const isEn: boolean = this.store.localeLang === 'en_US';
     const grp: ProxyGroupItem | null = this.getCurrentGroup();
     if (grp === null) {
+      if (this.store.hasProfiles()) { return isEn ? 'No groups in this profile' : '当前配置没有代理组'; }
       return isEn ? 'Add a profile to manage proxy groups and nodes' : '添加配置后即可管理策略组与节点';
     }
     const groupCount: number = this.store.proxyGroups.length;
@@ -552,17 +500,28 @@ export struct ProxiesMainView {
       : `${groupCount} 个策略组 · ${nodeCount} 个节点 · 当前：${activeNode}`;
   }
 
-  private pickFastestInCurrentGroup(): void {
+  private async pickFastestInCurrentGroup(): Promise<void> {
     const grp: ProxyGroupItem | null = this.getCurrentGroup();
-    if (grp === null) {
-      return;
+    if (!grp || this.store.routeBusy) { return; }
+    let allowed: Set<string> | undefined = undefined;
+    if (this.hasNodeFilter()) {
+      const en: boolean = this.store.localeLang === 'en_US';
+      const filtered: string[] = this.getFilteredNodesForGroup(grp).map((node: ProxyNodeItem): string => node.name);
+      const choice: number = await PresentationStyle.pickAction(
+        this.getUIContext(), this.palette,
+        en ? 'Choose fastest node' : '选择最快节点',
+        en ? 'Choose the lowest measured delay' : '选择已测速节点中延迟最低的一项',
+        [
+          (en ? 'Filtered results · ' : '筛选结果 · ') + filtered.length,
+          (en ? 'Whole group · ' : '整个策略组 · ') + grp.nodeNames.length
+        ],
+        en, this.windowWidthVp
+      );
+      if (choice === 0) { allowed = new Set<string>(filtered); }
+      else if (choice !== 1) { return; }
+      if (this.getCurrentGroup() !== grp) { return; }
     }
-    const res: LexiFastestNodeResult = this.store.selectFastestNodeInGroup(grp.id);
-    if (res.ok) {
-      this.selectedGroupIdState = grp.id;
-      this.selectedNodeNameState = res.nodeName;
-      this.localTick += 1;
-    }
+    const res: LexiFastestNodeResult = await this.store.selectFastestNodeInGroupAsync(grp.id, allowed);
     try {
       this.getUIContext().getPromptAction().showToast({ message: res.message, duration: 1800 });
     } catch (_err) {}
@@ -594,34 +553,116 @@ export struct ProxiesMainView {
 
   onChainPanelStateChange(): void {
     if (this.showChainPanel) {
-      ImmersivePageTransition.push(this.proxiesNavStack, 'chain');
-    } else {
-      ImmersivePageTransition.clear(this.proxiesNavStack);
+      this.showStylePanel = false;
+      this.showAddNodePanel = false;
+      this.chainNotice = '';
+      this.chainNoticeIsWarning = false;
+      const grp: ProxyGroupItem | null = this.getCurrentGroup();
+      if (grp && grp.groupType === 'Selector' && !grp.hidden &&
+        this.store.outboundMode === 'rule' && this.store.getProxyChainDraft().nodeNames.length === 0 &&
+        this.store.getProxyChainDraft().targetGroup !== grp.name) {
+        this.store.setProxyChainGroup(grp.name);
+      }
     }
+    this.refreshProxyRows();
   }
 
-  private refreshTabNodesSource(): void {
+  private displayedChainNames(): string[] {
+    if (this.localTick + this.revisionTick < 0) { return []; }
+    if (this.showChainPanel) {
+      return this.store.getProxyChainDraft().nodeNames;
+    }
+    return this.store.getConnectedChainNames();
+  }
+
+  private currentChainSignature(): string {
+    return (this.showChainPanel ? '1|' : '0|') + (this.store.chainConnected ? '1|' : '0|') +
+      this.displayedChainNames().join('\n');
+  }
+
+  private chainRoleOf(nodeName: string): string {
+    const names: string[] = this.displayedChainNames();
+    const idx: number = names.indexOf(nodeName);
+    if (idx < 0) { return ''; }
+    const en: boolean = this.store.localeLang === 'en_US';
+    if (idx === 0) { return en ? 'Entry' : '入口'; }
+    if (names.length > 1 && idx === names.length - 1) { return en ? 'Exit' : '出口'; }
+    return en ? `Hop ${idx + 1}` : `第${idx + 1}跳`;
+  }
+
+  private chainRoleToneOf(nodeName: string): 'none' | 'entry' | 'hop' | 'exit' {
+    const names: string[] = this.displayedChainNames();
+    const idx: number = names.indexOf(nodeName);
+    if (idx < 0) { return 'none'; }
+    if (idx === 0) { return 'entry'; }
+    if (names.length > 1 && idx === names.length - 1) { return 'exit'; }
+    return 'hop';
+  }
+
+  private isChainEligibleNode(nodeName: string): boolean {
+    if (nodeName === 'DIRECT' || nodeName === 'REJECT') { return false; }
+    return this.store.getNodeByName(nodeName) !== null;
+  }
+
+  private refreshGroupChips(): void {
+    // A selection only updates the two visible chips. Replacing the list would
+    // interrupt their feedback and lose the horizontal scroll position.
+    if (this.chipGroups === this.store.proxyGroups && this.chipLanguage === this.store.localeLang) { return; }
+    this.chipGroups = this.store.proxyGroups;
+    this.chipLanguage = this.store.localeLang;
+    this.groupSource.replaceAll(this.store.proxyGroups);
+  }
+
+  private refreshProxyRows(): void {
+    if (this.directoryOpen || !this.pageVisible) { return; }
     const grp: ProxyGroupItem | null = this.getCurrentGroup();
     if (grp === null) {
+      this.rowCache.clear();
       this.tabNodesCount = 0;
-      this.tabNodesSource.replaceAll([], 'empty');
+      this.listSource.replaceAll([], 'empty');
+      this.listLayout = new ProxyListLayout(2);
       return;
     }
-    const items: ProxyNodeItem[] = this.getFilteredNodesForGroup(grp);
-    this.tabNodesCount = items.length;
-    const sig: string = `${grp.id}|${this.selectedNodeNameState}|${items.length}|${this.localTick}|${this.revisionTick}|${this.searchKeyword}|${this.onlyFavorites}|${this.protocolFilter}|${this.regionFilter}|${this.store.proxiesSortKind}|${this.store.hideTimeoutProxies}|${this.store.proxyCardSize}`;
-    this.tabNodesSource.replaceAll(items, sig);
+    const nextChainSig: string = this.currentChainSignature();
+    const chainChanged: boolean = nextChainSig !== this.chainListSignature;
+    if (chainChanged) {
+      this.chainListSignature = nextChainSig;
+    }
+    // Use virtual rows for both styles. An unconstrained Grid can measure
+    // thousands of individual cards to jump from the first to the last node.
+    const rows: ProxyRows | null = this.rowCache.update({
+      current: grp, groups: this.store.proxyGroups, nodes: this.store.proxyNodes, favorites: this.store.favoriteNodeNames,
+      filter: this.currentFilter(), sort: this.store.proxiesSortKind, columns: this.listColumns(), tab: this.isTabViewStyle(),
+      expanded: this.expandedGroupIds, delays: this.store.nodeDelayRevision, size: this.store.proxyCardSize,
+      language: this.store.localeLang
+    }, (name: string): ProxyNodeItem | null => this.store.getNodeByName(name));
+    if (!rows) {
+      if (chainChanged) {
+        this.listSource.replaceVirtual(this.listLayout.length, (index: number): ProxyListRow => this.listLayout.row(index));
+      }
+      return;
+    }
+    this.tabNodesCount = rows.tabCount;
+    this.listLayout = rows.layout;
+    this.listSource.replaceVirtual(rows.layout.length, (index: number): ProxyListRow => rows.layout.row(index));
   }
 
   private syncStateFromStore(): void {
-    const validIds: string[] = this.store.proxyGroups.map((g: ProxyGroupItem): string => g.id);
-    const prunedExpanded: string[] = this.expandedGroupIds.filter((id: string): boolean => validIds.includes(id));
+    if (!this.pageVisible) { return; }
+    const newProfile: boolean = this.profileAtSync !== this.store.currentProfileId;
+    if (newProfile) {
+      this.profileAtSync = this.store.currentProfileId;
+      this.keepCollapsed = false;
+      this.expandedGroupIds = [];
+    }
+    const validIds: Set<string> = new Set<string>(this.store.proxyGroups.map((g: ProxyGroupItem): string => g.id));
+    const prunedExpanded: string[] = this.expandedGroupIds.filter((id: string): boolean => validIds.has(id));
 
     const storeChangedGroup: boolean = this.store.currentGroupId !== this.lastStoreGroupId;
     this.lastStoreGroupId = this.store.currentGroupId;
 
     let targetId: string = storeChangedGroup ? this.store.currentGroupId : this.selectedGroupIdState;
-    if (targetId.length === 0 || !validIds.includes(targetId)) {
+    if (targetId.length === 0 || !validIds.has(targetId)) {
       targetId = this.store.currentGroupId;
     }
     let grp: ProxyGroupItem | null = targetId.length > 0 ? this.store.getGroupById(targetId) : null;
@@ -636,7 +677,7 @@ export struct ProxiesMainView {
         this.store.currentGroupId = grp.id;
         this.lastStoreGroupId = grp.id;
       }
-      if (prunedExpanded.length === 0) {
+      if (prunedExpanded.length === 0 && !this.keepCollapsed) {
         this.expandedGroupIds = [grp.id];
       } else if (storeChangedGroup && !prunedExpanded.includes(grp.id)) {
         const nextExpanded: string[] = prunedExpanded.slice();
@@ -646,13 +687,15 @@ export struct ProxiesMainView {
         this.expandedGroupIds = prunedExpanded;
       }
     } else {
+      this.detailsOpen = false;
       this.inspectedNodeName = '';
       this.selectedGroupIdState = '';
       this.selectedNodeNameState = '';
       this.expandedGroupIds = [];
     }
     this.localTick += 1;
-    this.refreshTabNodesSource();
+    this.refreshGroupChips();
+    this.refreshProxyRows();
   }
 
   private hasActiveGroups(): boolean {
@@ -673,25 +716,40 @@ export struct ProxiesMainView {
     return this.store.proxyGroups.length > 0 ? this.store.proxyGroups[0] : null;
   }
 
-  private currentGroupLabel(): string {
-    const group: ProxyGroupItem | null = this.getCurrentGroup();
-    return group === null ? '' : `${group.name} (${group.groupType})`;
+  private groupKind(type: string): string {
+    const english: boolean = this.store.localeLang === 'en_US';
+    if (type === 'Selector') { return english ? 'Manual' : '手动'; }
+    if (type === 'URLTest') { return english ? 'Auto' : '自动测速'; }
+    if (type === 'Fallback') { return english ? 'Fallback' : '故障转移'; }
+    if (type === 'LoadBalance') { return english ? 'Load balance' : '负载均衡'; }
+    return type;
   }
 
-  private getProxyGroupsReactive(): ProxyGroupItem[] {
-    const _tick: number = this.localTick + this.revisionTick + this.selectedGroupIdState.length + this.selectedNodeNameState.length;
-    return _tick >= 0 ? this.store.proxyGroups : [];
+  private currentGroupLabel(): string {
+    const group: ProxyGroupItem | null = this.getCurrentGroup();
+    return group === null ? '' : `${group.name} (${this.groupKind(group.groupType)})`;
+  }
+
+  private activeProgress(): DelayProgress | null {
+    const group: ProxyGroupItem | null = this.getCurrentGroup();
+    return group ? this.store.getGroupDelayProgress(group.id) : null;
+  }
+
+  private hasNodeFilter(): boolean {
+    const tick: number = this.localTick;
+    return tick >= 0 && ProxyCatalog.filtered(this.currentFilter());
+  }
+
+  private testFiltered(): void {
+    const group: ProxyGroupItem | null = this.getCurrentGroup();
+    if (!group || group.isTestingGroup) { return; }
+    const names: string[] = this.getFilteredNodesForGroup(group).map((node: ProxyNodeItem): string => node.name);
+    this.store.testGroupDelays(group.id, names);
   }
 
   private isTabViewStyle(): boolean {
     const _tick: number = this.localTick + this.revisionTick;
     return _tick >= 0 && this.store.proxiesViewStyle === 'tab';
-  }
-
-  private getGroupSelectedName(grp: ProxyGroupItem): string {
-    const _tick: number = this.localTick + this.revisionTick + this.selectedNodeNameState.length;
-    const freshGrp: ProxyGroupItem | null = this.store.getGroupById(grp.id);
-    return _tick >= 0 && freshGrp !== null ? freshGrp.selectedName : grp.selectedName;
   }
 
   private getNodeDelay(node: ProxyNodeItem): number {
@@ -706,19 +764,20 @@ export struct ProxiesMainView {
     return _tick >= 0 && fresh !== null ? fresh.isTesting : node.isTesting;
   }
 
-  private handleSelectNode(group: ProxyGroupItem, nodeName: string): void {
-    this.store.selectProxyInGroup(group.id, nodeName);
-    if (this.store.lastOperationError.length > 0) {
+  private async handleSelectNode(group: ProxyGroupItem, nodeName: string): Promise<void> {
+    const viewed: string = this.selectedGroupIdState;
+    const error: string = await this.store.selectProxyInGroup(group.id, nodeName);
+    if (error) {
       try {
-        this.getUIContext().getPromptAction().showToast({ message: this.store.lastOperationError, duration: 2500 });
+        this.getUIContext().getPromptAction().showToast({ message: error, duration: 2500 });
       } catch (e) {
         // ignore
       }
       return;
     }
-    this.selectedGroupIdState = group.id;
-    this.selectedNodeNameState = nodeName;
-    this.localTick += 1;
+    if (viewed === this.selectedGroupIdState && this.store.getGroupById(group.id)?.selectedName === nodeName) {
+      this.store.selectCurrentGroup(group.id);
+    }
     try {
       this.getUIContext().getPromptAction().showToast({
         message: `${group.name} → ${nodeName}`,
@@ -729,146 +788,136 @@ export struct ProxiesMainView {
     }
   }
 
-  private handleImportQuickNodes(entries: ClashProxyEntry[], insertPosition: 'prepend' | 'append'): void {
-    const profileId: string = this.store.currentProfileId;
-    if (profileId.length === 0) {
-      try {
-        this.getUIContext().getPromptAction().showToast({ message: '请先添加配置', duration: 2000 });
-      } catch (_toastErr) {
-        // ignore
-      }
-      return;
-    }
-    const err: string = this.store.importNodesToProfile(profileId, insertPosition, entries);
-    if (err.length > 0) {
-      try {
-        this.getUIContext().getPromptAction().showToast({ message: err, duration: 2800 });
-      } catch (_toastErr) {
-        // ignore
-      }
-      return;
-    }
+  private async handleImportQuickNodes(entries: ClashProxyEntry[], insertPosition: 'prepend' | 'append',
+    group: string): Promise<string> {
+    const en: boolean = this.store.localeLang === 'en_US';
+    const result: NodeEditReceipt = await this.store.importNodesToProfileAsync(
+      this.store.currentProfileId, insertPosition, entries, false, group);
+    if (result.error) { return result.error; }
     this.showAddNodePanel = false;
     this.syncStateFromStore();
     try {
-      const posLabel: string = insertPosition === 'prepend' ? '前置' : '后置';
+      const label: string = insertPosition === 'prepend' ? (en ? 'Prepended ' : '已前置添加 ') :
+        (en ? 'Appended ' : '已后置添加 ');
       this.getUIContext().getPromptAction().showToast({
-        message: `已添加 ${entries.length} 个${posLabel}节点`,
-        duration: 1800
+        message: label + result.added.length + (en ? ' nodes' : ' 个节点') + (group ? ' · ' + group : ''), duration: 1800
       });
-    } catch (_toastErr) {
-      // ignore
-    }
+    } catch (_toastErr) { /* Import has completed. */ }
+    return '';
   }
 
-  private openChainModeWithConfirm(): void {
-    if (this.store.chainWarningAcknowledged) {
-      this.showChainPanel = true;
+  private toggleChainComposer(): void {
+    if (!this.showChainPanel && !this.store.chainWarningAcknowledged) {
+      this.store.setChainWarningAcknowledged(true);
+    }
+    LexiMotion.disclose(this.getUIContext(), this.reduceMotion, (): void => {
+      this.showChainPanel = !this.showChainPanel;
+    });
+  }
+
+  private async handleToggleChainNode(group: ProxyGroupItem | null, nodeName: string): Promise<void> {
+    const en: boolean = this.store.localeLang === 'en_US';
+    const currentNames: string[] = this.store.getProxyChainDraft().nodeNames;
+    if (currentNames.includes(nodeName)) {
+      this.store.removeProxyChainNode(nodeName);
+      this.chainNotice = '';
+      this.chainNoticeIsWarning = false;
+      this.localTick += 1;
+      this.refreshProxyRows();
       return;
     }
-    try {
-      this.getUIContext().showAlertDialog({
-        title: '链式代理',
-        message: '链式代理会显著降低网速。如果您没有明确的业务需求，或不了解此项配置，请保持关闭。',
-        primaryButton: {
-          value: '保持关闭',
-          action: (): void => {}
-        },
-        secondaryButton: {
-          value: '我明白，开启',
-          action: (): void => {
-            this.store.setChainWarningAcknowledged(true);
-            this.showChainPanel = true;
-          }
-        }
-      });
-    } catch (_dialogErr) {
-      this.store.setChainWarningAcknowledged(true);
-      this.showChainPanel = true;
+    if (!this.isChainEligibleNode(nodeName)) {
+      this.chainNotice = en ? 'DIRECT, REJECT or nested groups cannot be added to a chain.' :
+        'DIRECT、REJECT 或嵌套策略组不能加入代理链。';
+      this.chainNoticeIsWarning = true;
+      return;
     }
-  }
-
-  private async exitChainMode(): Promise<void> {
-    if (this.store.chainConnected) {
-      if (this.store.vpnEnabled) {
-        await this.store.disconnectProxyChainAsync();
-      } else {
-        this.store.disconnectProxyChain();
+    if (this.store.outboundMode === 'direct') {
+      const targetMode: 'rule' | 'global' = group && group.groupType === 'Selector' && !group.hidden ? 'rule' : 'global';
+      const switched: string = await this.store.setOutboundMode(targetMode);
+      if (switched) {
+        this.chainNotice = switched;
+        this.chainNoticeIsWarning = true;
+        return;
       }
     }
-    this.showChainPanel = false;
+    if (this.store.outboundMode === 'rule') {
+      if (currentNames.length === 0 && group && group.groupType === 'Selector' && !group.hidden &&
+        this.store.getProxyChainDraft().targetGroup !== group.name) {
+        const groupErr: string = this.store.setProxyChainGroup(group.name);
+        if (groupErr) {
+          this.chainNotice = groupErr;
+          this.chainNoticeIsWarning = true;
+          return;
+        }
+      }
+      const inTargetGroup: boolean = this.store.getChainCandidates().some(
+        (candidate: ProxyNodeItem): boolean => candidate.name === nodeName
+      );
+      if (!inTargetGroup) {
+        const targetGroup: string = this.store.getProxyChainDraft().targetGroup;
+        this.getUIContext().showAlertDialog(PresentationStyle.choice(this.palette, 'normal', {
+          title: en ? 'Switch to Global?' : '切换至全局模式？',
+          message: nodeName + '\n' + (en
+            ? `This node is outside "${targetGroup}". Global mode allows chaining nodes across groups and disconnects any active chain.`
+            : `此节点不在策略组「${targetGroup}」内。切换至全局模式即可跨组串联节点，并断开已连接的代理链。`),
+          primaryButton: { value: en ? 'Cancel' : '取消', action: (): void => {} },
+          secondaryButton: {
+            value: en ? 'Switch and add' : '切换并添加',
+            action: async (): Promise<void> => {
+              const modeErr: string = await this.store.setOutboundMode('global');
+              const addErr: string = modeErr || this.store.addProxyChainNode(nodeName);
+              this.chainNotice = addErr || (en ? 'Switched to Global and added · ' : '已切至全局并添加 · ') + nodeName;
+              this.chainNoticeIsWarning = addErr.length > 0;
+              this.localTick += 1;
+              this.refreshProxyRows();
+            }
+          }
+        }));
+        return;
+      }
+    }
+    const err: string = this.store.addProxyChainNode(nodeName);
+    this.chainNotice = err;
+    this.chainNoticeIsWarning = err.length > 0;
+    this.localTick += 1;
+    this.refreshProxyRows();
+  }
+
+  private async disconnectActiveChainFromBanner(): Promise<void> {
+    if (this.store.isChainConnecting || !this.store.chainConnected) { return; }
+    const err: string = await this.store.disconnectProxyChainAsync();
+    if (err.length > 0) {
+      try {
+        this.getUIContext().getPromptAction().showToast({ message: err, duration: 2200 });
+      } catch (_toastErr) {}
+    }
+    this.localTick += 1;
+    this.refreshProxyRows();
+  }
+
+  private currentFilter(): ProxyFilter {
+    return {
+      keyword: this.searchKeyword, onlyFavorites: this.onlyFavorites, protocol: this.protocolFilter,
+      region: this.regionFilter, hideTimeout: this.store.hideTimeoutProxies
+    };
+  }
+
+  private catalog(): ProxyCatalog {
+    return new ProxyCatalog(this.currentFilter(), this.store.favoriteNodeNames,
+      (name: string): ProxyNodeItem | null => this.store.getNodeByName(name));
   }
 
   private getFilteredNodesForGroup(group: ProxyGroupItem): ProxyNodeItem[] {
-    const _tick: number = this.localTick + this.revisionTick + this.selectedGroupIdState.length + this.selectedNodeNameState.length;
-    const freshGroup: ProxyGroupItem = (_tick >= 0 ? this.store.getGroupById(group.id) : null) ?? group;
-    const result: ProxyNodeItem[] = [];
-    const kw: string = this.searchKeyword.trim().toLowerCase();
-    for (let i = 0; i < freshGroup.nodeNames.length; i++) {
-      const memberName: string = freshGroup.nodeNames[i];
-      let node: ProxyNodeItem | null = this.store.getNodeByName(memberName);
-      if (node === null) {
-        // Might be another group referenced inside this group (e.g. Auto / Fallback / DIRECT)
-        node = {
-          id: `node_${freshGroup.id}_${i}_${memberName}`,
-          name: memberName,
-          protocol: memberName === 'DIRECT' || memberName === 'REJECT' ? memberName : 'Group',
-          regionCode: YamlProfileParser.inferRegionFromName(memberName),
-          server: '',
-          port: 0,
-          udp: true,
-          delayMs: 0,
-          isTesting: false,
-          providerName: 'Profile'
-        };
-      }
-      if (this.store.hideTimeoutProxies && node.delayMs < 0) {
-        continue;
-      }
-      if (this.onlyFavorites && !this.store.isNodeFavorite(node.name)) {
-        continue;
-      }
-      if (this.protocolFilter !== 'ALL' && node.protocol !== this.protocolFilter) {
-        continue;
-      }
-      if (this.regionFilter !== 'ALL' && node.regionCode !== this.regionFilter) {
-        continue;
-      }
-      if (kw.length > 0 && !node.name.toLowerCase().includes(kw) && !node.protocol.toLowerCase().includes(kw)) {
-        continue;
-      }
-      result.push(node);
-    }
-
-    if (this.store.proxiesSortKind === 'delay') {
-      result.sort((a: ProxyNodeItem, b: ProxyNodeItem): number => {
-        const fa: number = this.store.isNodeFavorite(a.name) ? 0 : 1;
-        const fb: number = this.store.isNodeFavorite(b.name) ? 0 : 1;
-        if (fa !== fb) { return fa - fb; }
-        const da: number = a.delayMs <= 0 ? 999999 : a.delayMs;
-        const db: number = b.delayMs <= 0 ? 999999 : b.delayMs;
-        return da - db;
-      });
-    } else if (this.store.proxiesSortKind === 'name') {
-      result.sort((a: ProxyNodeItem, b: ProxyNodeItem): number => {
-        const fa: number = this.store.isNodeFavorite(a.name) ? 0 : 1;
-        const fb: number = this.store.isNodeFavorite(b.name) ? 0 : 1;
-        if (fa !== fb) { return fa - fb; }
-        return a.name.localeCompare(b.name);
-      });
-    } else {
-      result.sort((a: ProxyNodeItem, b: ProxyNodeItem): number => {
-        const fa: number = this.store.isNodeFavorite(a.name) ? 0 : 1;
-        const fb: number = this.store.isNodeFavorite(b.name) ? 0 : 1;
-        return fa - fb;
-      });
-    }
-
-    return result;
+    return this.catalog().members(this.store.getGroupById(group.id) ?? group, this.store.proxiesSortKind);
   }
 
-  private isGroupExpanded(groupId: string): boolean {
-    return this.expandedGroupIds.includes(groupId);
+  private listColumns(): number {
+    const factor: number = Math.max(1, this.fontScale);
+    if (this.useWorkspace()) {
+      return WorkspaceLayout.proxyColumns(this.bodyWidth() / factor, this.store.proxyCardSize === 'min');
+    }
+    return ResponsiveLayout.proxyColumnsTemplate(this.windowWidthVp / factor).split(' ').length;
   }
 
   private toggleGroupExpand(groupId: string): void {
@@ -886,6 +935,249 @@ export struct ProxiesMainView {
       nextAdd.push(groupId);
       this.expandedGroupIds = nextAdd;
     }
+    this.keepCollapsed = this.expandedGroupIds.length === 0;
+    this.refreshProxyRows();
+  }
+
+  private goToGroup(id: string, filter: ProxyFilter): void {
+    if (!this.store.getGroupById(id)) { this.directoryOpen = false; return; }
+    this.searchKeyword = filter.keyword;
+    this.onlyFavorites = filter.onlyFavorites;
+    this.protocolFilter = filter.protocol;
+    this.regionFilter = filter.region;
+    if (filter.keyword && !this.useWorkspace()) { this.showSearchBar = true; }
+    this.keepCollapsed = false;
+    if (!this.expandedGroupIds.includes(id)) { this.expandedGroupIds = this.expandedGroupIds.concat([id]); }
+    this.store.selectCurrentGroup(id);
+    this.targetAfterSearch = id;
+    this.directoryOpen = false;
+  }
+
+  private finishDirectory(): void {
+    const id: string = this.targetAfterSearch;
+    this.targetAfterSearch = '';
+    this.syncStateFromStore();
+    if (!id || !this.pageVisible || this.store.currentGroupId !== id) { return; }
+    try {
+      if (this.isTabViewStyle()) {
+        const index: number = this.store.proxyGroups.findIndex((group: ProxyGroupItem): boolean => group.id === id);
+        if (index >= 0) { this.groupScroller.scrollToIndex(index, false, ScrollAlign.CENTER); }
+        if (this.tabNodesCount) { this.listScroller.scrollEdge(Edge.Top); }
+      } else {
+        const header: number = this.listLayout.indexOf(id);
+        if (header >= 0) { this.listScroller.scrollToIndex(header, false, ScrollAlign.START); }
+      }
+    } catch (_unmounted) { /* The target tab may have been closed with the sheet. */ }
+  }
+
+  @Builder
+  directorySheet() {
+    ProxyGroupDirectory({
+      palette: this.palette, english: this.store.localeLang === 'en_US', initialFilter: this.currentFilter(),
+      onOpen: (id: string, filter: ProxyFilter): void => { this.goToGroup(id, filter); },
+      onClose: (): void => { this.directoryOpen = false; }
+    })
+  }
+
+  @Builder
+  directoryButton() {
+    Button() {
+      Row({ space: 5 }) {
+        SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(14).fontColor([this.palette.onSurfaceVariant])
+        if (this.windowWidthVp >= 286 * this.fontScale || !this.isTabViewStyle()) {
+          Text(this.store.localeLang === 'en_US' ? 'Groups' : '查找组').fontSize(TypeScale.CAPTION)
+            .fontWeight(FontWeight.Medium).fontColor(this.palette.onSurface)
+        }
+      }
+    }.height(38).padding({ left: 12, right: 12 }).backgroundColor(this.palette.card)
+      .border({ width: 0.5, color: this.palette.cardBorder })
+      .borderRadius(19)
+      .responseRegion({ x: 0, y: -3, width: '100%', height: 44 })
+      .accessibilityText(this.store.localeLang === 'en_US' ? 'Find a group' : '查找组')
+      .accessibilityDescription(this.store.localeLang === 'en_US' ? 'Search across groups' : '跨组查找节点与策略组')
+      .clickEffect(LexiMotion.press(this.reduceMotion, 'row'))
+      .onClick((): void => {
+        try { this.getUIContext().getFocusController().clearFocus(); } catch (_error) {}
+        this.directoryOpen = true;
+      })
+  }
+
+  private locateChoice(): void {
+    const group: ProxyGroupItem | null = this.getCurrentGroup();
+    if (!group || !group.selectedName || !group.nodeNames.includes(group.selectedName)) { return; }
+    const name: string = group.selectedName;
+    try { this.getUIContext().getFocusController().clearFocus(); } catch (_error) {}
+    try {
+      if (!this.isTabViewStyle() && !this.expandedGroupIds.includes(group.id)) {
+        this.keepCollapsed = false;
+        this.expandedGroupIds = this.expandedGroupIds.concat([group.id]);
+        this.refreshProxyRows();
+      }
+      const index: number = this.listLayout.memberRow(group.id, name);
+      if (index >= 0) {
+        this.listScroller.scrollToIndex(index, false, ScrollAlign.CENTER);
+        return;
+      }
+    } catch (_unmounted) { return; }
+    // Keep the user's filters and the global timeout preference unchanged.
+    this.inspectNode(name, group.id, true);
+  }
+
+  @Builder
+  locateButton() {
+    Button({ type: ButtonType.Circle }) {
+      SymbolGlyph($r('sys.symbol.scope')).fontSize(17).fontColor([this.palette.onSurfaceVariant])
+    }.width(38).height(38).padding(0).backgroundColor(this.palette.card)
+      .border({ width: 0.5, color: this.palette.cardBorder })
+      .responseRegion({ x: -3, y: -3, width: 44, height: 44 })
+      .enabled(this.selectedNodeNameState.length > 0)
+      .accessibilityText(this.store.localeLang === 'en_US' ? 'Locate selected node' : '定位当前组的选中节点')
+      .accessibilityDescription(this.currentGroupLabel() + ' · ' + this.selectedNodeNameState)
+      .clickEffect(LexiMotion.press(this.reduceMotion || this.selectedNodeNameState.length === 0))
+      .onClick((): void => { this.locateChoice(); })
+  }
+
+  @Builder
+  groupBar() {
+    Row({ space: 8 }) {
+      if (this.localTick >= 0 && this.store.proxyGroups.length > 1) {
+        this.directoryButton()
+      }
+      if (this.isTabViewStyle()) {
+        List({ space: 8, scroller: this.groupScroller }) {
+          LazyForEach(this.groupSource, (grp: ProxyGroupItem, index: number) => {
+            ListItem() {
+              ProxyGroupChipItem({
+                groupId: grp.id, groupName: grp.name, groupType: this.groupKind(grp.groupType),
+                isSelected: this.selectedGroupIdState === grp.id, palette: this.palette,
+                onSelectGroup: (id: string): void => {
+                  this.store.selectCurrentGroup(id);
+                  this.groupScroller.scrollToIndex(index, !this.reduceMotion, ScrollAlign.AUTO);
+                }
+              })
+            }
+          }, (grp: ProxyGroupItem): string => JSON.stringify([grp.id, grp.name, grp.groupType, this.store.localeLang]))
+        }.height(Math.max(44, 18 * this.fontScale + 16)).layoutWeight(1)
+          .listDirection(Axis.Horizontal).alignListItem(ListItemAlign.Center).scrollBar(BarState.Off)
+          .cachedCount(3)
+      } else {
+        if (this.windowWidthVp >= 380 * this.fontScale) {
+          Text(this.currentGroupLabel()).fontColor(this.palette.onSurfaceVariant)
+            .fontSize(TypeScale.CAPTION).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        } else {
+          Blank()
+        }
+        Button(this.expandedGroupIds.length ? (this.store.localeLang === 'en_US' ? 'Collapse all' : '全部收起') :
+          (this.store.localeLang === 'en_US' ? 'Expand current' : '展开当前组'))
+          .constraintSize({ minHeight: 36 }).fontSize(TypeScale.CAPTION).padding({ left: 10, right: 10 })
+          .fontColor(this.palette.primaryText).backgroundColor(this.palette.primarySoft)
+          .clickEffect(LexiMotion.press(this.reduceMotion))
+          .onClick((): void => {
+            this.keepCollapsed = this.expandedGroupIds.length > 0;
+            this.expandedGroupIds = this.keepCollapsed ? [] : [this.selectedGroupIdState];
+            this.refreshProxyRows();
+            const index: number = this.listLayout.indexOf(this.selectedGroupIdState);
+            if (index >= 0) {
+              try { this.listScroller.scrollToIndex(index, false, ScrollAlign.START); } catch (_unmounted) {}
+            }
+          })
+      }
+      this.locateButton()
+    }.width('100%')
+      .constraintSize({ minHeight: 44, maxWidth: this.useWorkspace() ? WORKSPACE_MAX_WIDTH : '100%' })
+      .padding({
+        left: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 18,
+        right: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 18
+      })
+  }
+
+  private listKey(row: ProxyListRow): string {
+    const keys: string[] = [row.groupId, row.groupName, row.groupType, row.icon, row.selected,
+      String(row.offset), String(row.expanded), String(row.count), this.store.proxyCardSize,
+      this.store.localeLang, String(this.listColumns()), String(this.showChainPanel), String(this.store.chainConnected)];
+    for (const node of row.nodes) {
+      keys.push(node.id, node.name, node.protocol, node.regionCode, String(node.delayMs),
+        String(node.isTesting), String(this.store.isNodeFavorite(node.name)), this.chainRoleOf(node.name));
+    }
+    return JSON.stringify(keys);
+  }
+
+  @Builder
+  nodeCard(node: ProxyNodeItem, groupId: string, selected: string) {
+    ProxyNodeCardItem({
+      nodeName: node.name,
+      english: this.store.localeLang === 'en_US',
+      nodeProtocol: node.protocol,
+      nodeRegion: node.regionCode,
+      nodeDelayMs: this.getNodeDelay(node),
+      nodeIsTesting: this.getNodeIsTesting(node),
+      isSelected: selected === node.name,
+      isFavorite: this.store.isNodeFavorite(node.name),
+      isCompactCard: this.store.proxyCardSize === 'min',
+      chainEditing: this.showChainPanel,
+      chainRole: this.chainRoleOf(node.name),
+      chainRoleTone: this.chainRoleToneOf(node.name),
+      chainEligible: this.isChainEligibleNode(node.name),
+      palette: this.palette,
+      onSelectNode: (target: string): void => {
+        const group: ProxyGroupItem | null = this.store.getGroupById(groupId);
+        if (this.showChainPanel) {
+          this.handleToggleChainNode(group, target);
+        } else if (group && group.nodeNames.includes(target)) {
+          this.handleSelectNode(group, target);
+        }
+      },
+      onTestNodeDelay: (target: string): void => { this.store.testSingleNodeDelay(target); },
+      onToggleFavorite: (target: string): void => { this.store.toggleFavoriteNode(target); },
+      onInspectNode: (target: string): void => { this.inspectNode(target, groupId); }
+    })
+  }
+
+  @Builder
+  groupStrip(row: ProxyListRow) {
+    if (row.offset < 0) {
+      ProxyGroupListHeader({
+        groupId: row.groupId, groupName: row.groupName, groupType: this.groupKind(row.groupType), iconText: row.icon,
+        selectedNodeName: row.selected, isExpanded: row.expanded, count: row.count, palette: this.palette,
+        onToggleExpand: (id: string): void => { this.toggleGroupExpand(id); }
+      })
+    } else if (!row.nodes.length) {
+      Text(this.store.localeLang === 'en_US' ? 'No matching nodes' : '没有匹配的节点')
+        .fontSize(TypeScale.CAPTION).fontColor(this.palette.onSurfaceVariant)
+        .width('100%').textAlign(TextAlign.Center).padding({ top: 14, bottom: 14 })
+    } else {
+      Row({ space: this.useWorkspace() ? 12 : 10 }) {
+        ForEach([0, 1, 2, 3].slice(0, this.listColumns()), (index: number) => {
+          Column() {
+            if (index < row.nodes.length) {
+              this.nodeCard(row.nodes[index], row.groupId, row.selected)
+            }
+          }.layoutWeight(1)
+        }, (index: number): string => String(index))
+      }.width('100%').alignItems(VerticalAlign.Top)
+    }
+  }
+
+  @Builder
+  proxyRows() {
+    List({ scroller: this.listScroller, space: this.useWorkspace() ? 12 : 10 }) {
+      LazyForEach(this.listSource, (row: ProxyListRow) => {
+        ListItem() {
+          this.groupStrip(row)
+        }
+      }, (row: ProxyListRow): string => this.listKey(row))
+    }
+    .cachedCount(5)
+    .width('100%')
+    .constraintSize({ maxWidth: this.useWorkspace() ? WORKSPACE_MAX_WIDTH : '100%' })
+    .layoutWeight(1)
+    .scrollBar(this.useWorkspace() ? BarState.Auto : BarState.Off)
+    .padding({
+      left: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+      right: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : ResponsiveLayout.horizontalPadding(this.windowWidthVp)
+    })
+    .contentEndOffset(this.railWidth() > 0 ? 32 + this.bottomInset :
+      ResponsiveLayout.bottomContentPadding(this.windowWidthVp, this.bottomInset))
   }
 
   @Builder
@@ -894,8 +1186,9 @@ export struct ProxiesMainView {
       Row({ space: 10 }) {
         Column({ space: 4 }) {
           Text(I18n.t('proxies', this.store.localeLang))
-            .fontSize(TypeScale.NUMBER)
+            .fontSize(TypeScale.PAGE)
             .fontWeight(FontWeight.Bold)
+            .letterSpacing(TypeScale.TRACKING_DISPLAY)
             .fontColor(this.palette.onSurface)
             .maxLines(1)
           Text(this.proxiesSubtitle())
@@ -914,12 +1207,13 @@ export struct ProxiesMainView {
               .fontColor([this.palette.onSurfaceVariant])
               .margin({ left: 14, right: 8 })
             TextInput({
-              placeholder: this.store.localeLang === 'en_US' ? 'Search nodes or protocol…' : '搜索代理节点或协议…',
+              placeholder: this.nodeSearchPlaceholder(),
               text: this.searchKeyword
             })
               .id('workspace-search-proxies')
+              .enableKeyboardOnFocus(false)
               .layoutWeight(1)
-              .height(42)
+              .height(40)
               .fontSize(TypeScale.SUB)
               .padding({ left: 0, right: 8 })
               .fontColor(this.palette.onSurface)
@@ -931,76 +1225,129 @@ export struct ProxiesMainView {
               })
           }
           .width(Math.min(260, Math.max(140, Math.floor((this.bodyWidth() - this.titleButtonWidth) * 0.27))))
-          .height(42)
-          .backgroundColor(this.palette.card)
-          .borderRadius(21)
+          .height(40)
+          .borderRadius(20)
+          .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
+          .systemMaterial(ImmersiveTitleStyle.searchMaterial(this.palette, this.liquidGlassEnabled))
 
-          Button(this.store.localeLang === 'en_US' ? 'Chain' : '链式')
+          Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+            Row({ space: 6 }) {
+              Stack({ alignContent: Alignment.TopEnd }) {
+                SymbolGlyph($r('sys.symbol.link'))
+                  .fontSize(15)
+                  .fontColor([this.localTick >= 0 && this.store.chainConnected
+                    ? this.palette.ok
+                    : (this.showChainPanel ? this.palette.primaryText : ImmersiveTitleStyle.iconForeground(this.palette, this.liquidGlassEnabled, false))])
+                if (this.localTick >= 0 && this.store.chainConnected) {
+                  Column()
+                    .width(6).height(6).borderRadius(3)
+                    .backgroundColor(this.palette.ok)
+                    .offset({ x: 3, y: -2 })
+                }
+              }
+              Text(this.store.localeLang === 'en_US' ? 'Chain' : '链式')
+                .fontSize(TypeScale.SUB)
+                .fontWeight(this.showChainPanel || (this.localTick >= 0 && this.store.chainConnected) ? FontWeight.Bold : FontWeight.Medium)
+                .fontColor(this.localTick >= 0 && this.store.chainConnected
+                  ? this.palette.ok
+                  : (this.showChainPanel ? this.palette.primaryText : ImmersiveTitleStyle.foreground(this.palette, this.liquidGlassEnabled, false)))
+            }
+            .padding({ left: 13, right: 14 })
+          }
             .id('open-proxy-chain-workspace')
-            .fontSize(TypeScale.SUB)
             .height(40)
-            .padding({ left: 14, right: 14 })
             .borderRadius(20)
-            .fontColor(this.palette.primaryText)
-            .backgroundColor(this.palette.primarySoft)
+            .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
+            .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, false, this.reduceMotion))
+            .accessibilitySelected(this.showChainPanel)
             .hoverEffect(HoverEffect.Highlight)
-            .onClick((): void => { this.openChainModeWithConfirm(); })
+            .clickEffect(ImmersiveTitleStyle.pressEffect(this.liquidGlassEnabled, this.reduceMotion))
+            .onClick((): void => { this.toggleChainComposer(); })
 
-          Button({ type: ButtonType.Circle }) {
+          Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
             SymbolGlyph($r('sys.symbol.plus'))
               .fontSize(16)
-              .fontColor([this.showAddNodePanel ? this.palette.primary : this.palette.onSurface])
+              .fontColor([ImmersiveTitleStyle.iconForeground(
+                this.palette, this.liquidGlassEnabled, this.showAddNodePanel
+              )])
           }
           .width(40)
           .height(40)
           .padding(0)
-          .backgroundColor(this.showAddNodePanel ? this.palette.primarySoft : this.palette.card)
+          .backgroundColor(ImmersiveTitleStyle.background(
+            this.palette, this.liquidGlassEnabled, this.showAddNodePanel
+          ))
+          .systemMaterial(ImmersiveTitleStyle.material(
+            this.palette, this.liquidGlassEnabled, this.showAddNodePanel, this.reduceMotion
+          ))
           .hoverEffect(HoverEffect.Highlight)
           .accessibilityText(this.store.localeLang === 'en_US' ? 'Import nodes' : '导入节点')
+          .clickEffect(ImmersiveTitleStyle.pressEffect(this.liquidGlassEnabled, this.reduceMotion, 'icon'))
           .onClick((): void => {
-            this.showAddNodePanel = !this.showAddNodePanel;
+            LexiMotion.disclose(this.getUIContext(), this.reduceMotion, (): void => {
+              this.showAddNodePanel = !this.showAddNodePanel;
+              this.showStylePanel = false;
+            });
           })
 
-          Button({ type: ButtonType.Circle }) {
+          Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
             SymbolGlyph($r('sys.symbol.slider_horizontal_2'))
               .fontSize(16)
-              .fontColor([this.showStylePanel ? this.palette.primary : this.palette.onSurface])
+              .fontColor([ImmersiveTitleStyle.iconForeground(
+                this.palette, this.liquidGlassEnabled, this.showStylePanel
+              )])
           }
           .width(40)
           .height(40)
           .padding(0)
-          .backgroundColor(this.showStylePanel ? this.palette.primarySoft : this.palette.card)
+          .backgroundColor(ImmersiveTitleStyle.background(
+            this.palette, this.liquidGlassEnabled, this.showStylePanel
+          ))
+          .systemMaterial(ImmersiveTitleStyle.material(
+            this.palette, this.liquidGlassEnabled, this.showStylePanel, this.reduceMotion
+          ))
           .hoverEffect(HoverEffect.Highlight)
+          .accessibilitySelected(this.showStylePanel)
           .accessibilityText(this.store.localeLang === 'en_US' ? 'Filter and view options' : '筛选与视图选项')
+          .clickEffect(ImmersiveTitleStyle.pressEffect(this.liquidGlassEnabled, this.reduceMotion, 'icon'))
+          .bindPopup(this.showStylePanel, this.stylePopoverOptions())
           .onClick((): void => {
             this.showStylePanel = !this.showStylePanel;
+            if (this.showStylePanel && this.showAddNodePanel) {
+              LexiMotion.disclose(this.getUIContext(), this.reduceMotion, (): void => {
+                this.showAddNodePanel = false;
+              });
+            }
           })
 
           if (this.getCurrentGroup() !== null) {
-            Button({ type: ButtonType.Normal }) {
+            Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
               Row({ space: 6 }) {
-                SymbolGlyph($r('sys.symbol.bolt_fill'))
+                SymbolGlyph(this.getCurrentGroup()?.isTestingGroup ? $r('sys.symbol.xmark') : $r('sys.symbol.bolt_fill'))
                   .fontSize(15)
-                  .fontColor([this.palette.onPrimary])
-                  .rotate({ angle: this.getCurrentGroup()?.isTestingGroup ? 360 : 0 })
-                  .animation({ duration: 500, curve: Curve.EaseInOut })
+                  .fontColor([ImmersiveTitleStyle.iconForeground(this.palette, this.liquidGlassEnabled, true)])
                 Text(this.getCurrentGroup()?.isTestingGroup
-                  ? (this.store.localeLang === 'en_US' ? 'Testing…' : '测速中')
+                  ? (this.store.localeLang === 'en_US' ? 'Cancel' : '取消')
                   : (this.store.localeLang === 'en_US' ? 'Test Delay' : '测速'))
                   .fontSize(TypeScale.SUB)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.onPrimary)
+                  .fontColor(ImmersiveTitleStyle.foreground(this.palette, this.liquidGlassEnabled, true))
               }
-              .padding({ left: 16, right: 16 })
+              .padding({ left: 15, right: 15 })
             }
-            .height(42)
-            .borderRadius(21)
-            .backgroundColor(this.palette.primary)
+            .height(40)
+            .borderRadius(20)
+            .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, true))
+            .systemMaterial(ImmersiveTitleStyle.material(
+              this.palette, this.liquidGlassEnabled, true, this.reduceMotion
+            ))
             .hoverEffect(HoverEffect.Highlight)
+            .clickEffect(ImmersiveTitleStyle.pressEffect(this.liquidGlassEnabled, this.reduceMotion))
             .onClick((): void => {
               const grp: ProxyGroupItem | null = this.getCurrentGroup();
               if (grp !== null) {
-                this.store.testGroupDelays(grp.id);
+                if (grp.isTestingGroup) { this.store.cancelGroupDelays(grp.id); }
+                else { this.store.testGroupDelays(grp.id); }
               }
             })
           }
@@ -1014,226 +1361,475 @@ export struct ProxiesMainView {
       })
       .alignItems(VerticalAlign.Center)
     } else {
-      Row({ space: 10 }) {
+      Row({ space: this.windowWidthVp < 360 ? 6 : 8 }) {
         Text(I18n.t('proxies', this.store.localeLang))
-          .fontSize(TypeScale.NUMBER)
+          .fontSize(TypeScale.PAGE).maxFontScale(this.windowWidthVp < 360 ? 1 : 1.3)
+          .minFontSize(TypeScale.HEADLINE).maxFontSize(TypeScale.PAGE).maxLines(1)
           .fontWeight(FontWeight.Bold)
+          .letterSpacing(TypeScale.TRACKING_DISPLAY)
           .fontColor(this.palette.onSurface)
           .layoutWeight(1)
 
         if (this.hasActiveGroups() || this.store.profiles.length > 0) {
-          Button(this.store.localeLang === 'en_US' ? 'Chain' : '链式', {
-            type: ButtonType.Normal,
-            buttonStyle: ButtonStyleMode.TEXTUAL
-          })
+          Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+            Stack({ alignContent: Alignment.TopEnd }) {
+              SymbolGlyph($r('sys.symbol.link'))
+                .fontSize(17).maxFontScale(1.25)
+                .fontColor([this.localTick >= 0 && this.store.chainConnected
+                  ? this.palette.ok
+                  : (this.showChainPanel ? this.palette.primaryText : ImmersiveTitleStyle.iconForeground(this.palette, this.liquidGlassEnabled, false))])
+              if (this.localTick >= 0 && this.store.chainConnected) {
+                Column()
+                  .width(6).height(6).borderRadius(3)
+                  .backgroundColor(this.palette.ok)
+                  .offset({ x: 3, y: -2 })
+              }
+            }
+          }
             .id('open-proxy-chain')
-            .fontSize(TypeScale.CAPTION)
-            .fontWeight(FontWeight.Medium)
-            .height(34)
-            .padding({ left: 12, right: 12 })
-            .borderRadius(17)
-            .fontColor(ImmersiveTitleStyle.foreground(this.palette, this.liquidGlassEnabled, false))
+            .width(38).height(38).padding(0)
+            .responseRegion({ x: -3, y: -3, width: 44, height: 44 })
             .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
-            .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, false))
-            .onClick((): void => { this.openChainModeWithConfirm(); })
+            .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, false, this.reduceMotion))
+            .accessibilitySelected(this.showChainPanel)
+            .accessibilityText(this.store.localeLang === 'en_US' ? 'Proxy chain' : '链式代理')
+            .clickEffect(ImmersiveTitleStyle.pressEffect(this.liquidGlassEnabled, this.reduceMotion, 'icon'))
+            .onClick((): void => { this.toggleChainComposer(); })
           if (this.getCurrentGroup() !== null) {
             Row({ space: 4 }) {
-              SymbolGlyph($r('sys.symbol.bolt_fill'))
+              SymbolGlyph(this.getCurrentGroup()?.isTestingGroup ? $r('sys.symbol.xmark') : $r('sys.symbol.bolt_fill'))
                 .fontSize(15)
-                .fontColor([ImmersiveTitleStyle.foreground(this.palette, this.liquidGlassEnabled, true)])
-                .rotate({ angle: this.getCurrentGroup()?.isTestingGroup ? 360 : 0 })
-                .animation({ duration: 500, curve: Curve.EaseInOut })
-              Text(this.getCurrentGroup()?.isTestingGroup
-                ? (this.store.localeLang === 'en_US' ? 'Testing...' : '测速中')
-                : (this.store.localeLang === 'en_US' ? 'Test' : '测速'))
-                .fontSize(TypeScale.CAPTION)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(ImmersiveTitleStyle.foreground(this.palette, this.liquidGlassEnabled, true))
+                .fontColor([ImmersiveTitleStyle.iconForeground(this.palette, this.liquidGlassEnabled, true)])
+                .maxFontScale(1.3)
+              if (this.windowWidthVp >= 360 && this.fontScale <= 1.15) {
+                Text(this.getCurrentGroup()?.isTestingGroup
+                  ? (this.store.localeLang === 'en_US' ? 'Cancel' : '取消')
+                  : (this.store.localeLang === 'en_US' ? 'Test' : '测速'))
+                  .fontSize(TypeScale.SUB).fontWeight(FontWeight.Medium)
+                  .fontColor(ImmersiveTitleStyle.foreground(this.palette, this.liquidGlassEnabled, true))
+              }
             }
-            .height(34)
-            .padding({ left: 12, right: 12 })
-            .borderRadius(17)
+            .height(38)
+            .padding({ left: 9, right: 9 })
+            .constraintSize({ minWidth: 38 })
+            .borderRadius(19)
             .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, true))
-            .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, true))
+            .systemMaterial(ImmersiveTitleStyle.material(
+              this.palette, this.liquidGlassEnabled, true, this.reduceMotion
+            ))
+            .focusable(true).accessibilityGroup(true)
+            .accessibilityText(this.getCurrentGroup()?.isTestingGroup
+              ? (this.store.localeLang === 'en_US' ? 'Cancel test' : '取消测速')
+              : (this.store.localeLang === 'en_US' ? 'Test group latency' : '分组测速'))
+            .clickEffect(ImmersiveTitleStyle.pressEffect(this.liquidGlassEnabled, this.reduceMotion))
             .onClick((): void => {
               const grp: ProxyGroupItem | null = this.getCurrentGroup();
               if (grp !== null) {
-                this.store.testGroupDelays(grp.id);
+                if (grp.isTestingGroup) { this.store.cancelGroupDelays(grp.id); }
+                else { this.store.testGroupDelays(grp.id); }
               }
             })
           }
 
-          Stack({ alignContent: Alignment.Center }) {
+          Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
             SymbolGlyph($r('sys.symbol.plus'))
               .fontSize(16)
-              .fontColor([this.showAddNodePanel ? this.palette.primary : this.palette.onSurface])
+              .fontColor([ImmersiveTitleStyle.iconForeground(
+                this.palette, this.liquidGlassEnabled, this.showAddNodePanel
+              )])
           }
-          .width(34)
-          .height(34)
-          .borderRadius(17)
-          .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
-          .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, false))
+          .width(38).height(38).padding(0)
+          .responseRegion({ x: -3, y: -3, width: 44, height: 44 })
+          .backgroundColor(ImmersiveTitleStyle.background(
+            this.palette, this.liquidGlassEnabled, this.showAddNodePanel
+          ))
+          .systemMaterial(ImmersiveTitleStyle.material(
+            this.palette, this.liquidGlassEnabled, this.showAddNodePanel, this.reduceMotion
+          ))
+          .accessibilitySelected(this.showAddNodePanel)
+          .accessibilityText(this.store.localeLang === 'en_US' ? 'Import nodes' : '导入节点')
+          .clickEffect(ImmersiveTitleStyle.pressEffect(this.liquidGlassEnabled, this.reduceMotion, 'icon'))
           .onClick((): void => {
-            this.showAddNodePanel = !this.showAddNodePanel;
+            LexiMotion.disclose(this.getUIContext(), this.reduceMotion, (): void => {
+              this.showAddNodePanel = !this.showAddNodePanel;
+              this.showStylePanel = false;
+            });
           })
 
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.magnifyingglass'))
-              .fontSize(16)
-              .fontColor([this.showSearchBar ? this.palette.primary : this.palette.onSurface])
-          }
-          .width(34)
-          .height(34)
-          .borderRadius(17)
-          .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
-          .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, false))
-          .onClick((): void => {
-            this.showSearchBar = !this.showSearchBar;
-            if (!this.showSearchBar) {
-              this.searchKeyword = '';
+          if (this.hasActiveGroups()) {
+            Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+              SymbolGlyph($r('sys.symbol.magnifyingglass'))
+                .fontSize(16)
+                .fontColor([ImmersiveTitleStyle.iconForeground(
+                  this.palette, this.liquidGlassEnabled, this.showSearchBar
+                )])
             }
-          })
+            .width(38).height(38).padding(0)
+            .responseRegion({ x: -3, y: -3, width: 44, height: 44 })
+            .backgroundColor(ImmersiveTitleStyle.background(
+              this.palette, this.liquidGlassEnabled, this.showSearchBar
+            ))
+            .systemMaterial(ImmersiveTitleStyle.material(
+              this.palette, this.liquidGlassEnabled, this.showSearchBar, this.reduceMotion
+            ))
+            .accessibilitySelected(this.showSearchBar)
+            .accessibilityText(this.store.localeLang === 'en_US' ? 'Search nodes' : '搜索节点')
+            .clickEffect(ImmersiveTitleStyle.pressEffect(this.liquidGlassEnabled, this.reduceMotion, 'icon'))
+            .onClick((): void => {
+              LexiMotion.disclose(this.getUIContext(), this.reduceMotion, (): void => {
+                this.showSearchBar = !this.showSearchBar;
+                if (!this.showSearchBar) {
+                  this.searchKeyword = '';
+                }
+              });
+            })
 
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.slider_horizontal_2'))
-              .fontSize(16)
-              .fontColor([this.showStylePanel ? this.palette.primary : this.palette.onSurface])
+            Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+              SymbolGlyph($r('sys.symbol.slider_horizontal_2'))
+                .fontSize(16)
+                .fontColor([ImmersiveTitleStyle.iconForeground(
+                  this.palette, this.liquidGlassEnabled, this.showStylePanel
+                )])
+            }
+            .width(38).height(38).padding(0)
+            .responseRegion({ x: -3, y: -3, width: 44, height: 44 })
+            .backgroundColor(ImmersiveTitleStyle.background(
+              this.palette, this.liquidGlassEnabled, this.showStylePanel
+            ))
+            .systemMaterial(ImmersiveTitleStyle.material(
+              this.palette, this.liquidGlassEnabled, this.showStylePanel, this.reduceMotion
+            ))
+            .accessibilitySelected(this.showStylePanel)
+            .accessibilityText(this.store.localeLang === 'en_US' ? 'Filter and view options' : '筛选与视图选项')
+            .clickEffect(ImmersiveTitleStyle.pressEffect(this.liquidGlassEnabled, this.reduceMotion, 'icon'))
+            .bindPopup(this.showStylePanel, this.stylePopoverOptions())
+            .onClick((): void => {
+              this.showStylePanel = !this.showStylePanel;
+              if (this.showStylePanel && this.showAddNodePanel) {
+                LexiMotion.disclose(this.getUIContext(), this.reduceMotion, (): void => {
+                  this.showAddNodePanel = false;
+                });
+              }
+            })
           }
-          .width(34)
-          .height(34)
-          .borderRadius(17)
-          .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
-          .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, false))
-          .onClick((): void => {
-            this.showStylePanel = !this.showStylePanel;
-          })
         }
       }
       .width('100%')
-      .padding({ left: 18, right: 18 })
+      .padding({ left: 16, right: 16 })
       .alignItems(VerticalAlign.Center)
     }
   }
 
   @Builder
-  chainHeader() {
-    Row({ space: 10 }) {
-      ImmersiveBackButton({
-        palette: this.palette,
-        immersiveEnabled: this.liquidGlassEnabled,
-        onBack: (): void => {
-          this.exitChainMode();
-        }
-      })
-
-      Text('链式代理模式')
-        .fontSize(TypeScale.NUMBER)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.palette.onSurface)
-        .layoutWeight(1)
+  activeChainBanner() {
+    Row({ space: 8 }) {
+      Column()
+        .width(8).height(8).borderRadius(4)
+        .backgroundColor(this.palette.ok)
+      Text((this.store.localeLang === 'en_US' ? 'Chain active · ' : '链式已连接 · ') +
+        this.store.getActiveExitNodeLabel())
+        .fontSize(TypeScale.CAPTION).fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.onOkContainer)
+        .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+      Button(this.store.localeLang === 'en_US' ? 'Edit' : '管理',
+        { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
+        .height(30).padding({ left: 10, right: 10 }).borderRadius(15)
+        .responseRegion({ x: 0, y: -7, width: '100%', height: 44 })
+        .fontSize(TypeScale.CAPTION).fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.onOkContainer)
+        .backgroundColor(this.palette.isDark ? '#24FFFFFF' : '#18000000')
+        .clickEffect(LexiMotion.press(this.reduceMotion))
+        .onClick((): void => { this.toggleChainComposer(); })
+      Button(this.store.isChainConnecting
+        ? (this.store.localeLang === 'en_US' ? '…' : '…')
+        : (this.store.localeLang === 'en_US' ? 'Stop' : '断开'),
+        { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
+        .height(30).padding({ left: 10, right: 10 }).borderRadius(15)
+        .responseRegion({ x: 0, y: -7, width: '100%', height: 44 })
+        .fontSize(TypeScale.CAPTION).fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.onErrorContainer).backgroundColor(this.palette.errorContainer)
+        .enabled(!this.store.isChainConnecting)
+        .clickEffect(LexiMotion.press(this.reduceMotion || this.store.isChainConnecting))
+        .onClick((): void => { this.disconnectActiveChainFromBanner(); })
     }
     .width('100%')
-    .padding({ left: 18, right: 18 })
+    .padding({ left: 12, right: 10, top: 8, bottom: 8 })
+    .backgroundColor(this.palette.okContainer)
+    .borderRadius(Radius.L)
     .alignItems(VerticalAlign.Center)
+    .clickEffect(LexiMotion.press(this.reduceMotion, 'row'))
+    .onClick((): void => { this.toggleChainComposer(); })
   }
 
   @Builder
-  chainBody() {
+  inlineChainComposer() {
     Column() {
-      Column() {
-        ProxyChainPanel({
-          palette: this.palette,
-          revisionTick: this.localTick + this.revisionTick,
-          onExitChainMode: (): void => {
-            this.exitChainMode();
-          }
-        })
-          .layoutWeight(1)
-          .width('100%')
-      }
-      .width('100%')
-      .constraintSize({ maxWidth: this.useWorkspace() ? WORKSPACE_TOOL_MAX_WIDTH : '100%' })
-      .layoutWeight(1)
+      ProxyChainPanel({
+        palette: this.palette,
+        revisionTick: this.localTick + this.revisionTick,
+        externalMessage: this.chainNotice,
+        externalMessageIsWarning: this.chainNoticeIsWarning,
+        onCloseComposer: (): void => {
+          LexiMotion.disclose(this.getUIContext(), this.reduceMotion, (): void => {
+            this.showChainPanel = false;
+          });
+        },
+        onChainChanged: (): void => {
+          this.chainNotice = '';
+          this.chainNoticeIsWarning = false;
+          this.localTick += 1;
+          this.refreshProxyRows();
+        }
+      })
     }
     .width('100%')
-    .height('100%')
-    .alignItems(HorizontalAlign.Center)
+    .constraintSize({ maxWidth: this.useWorkspace() ? WORKSPACE_MAX_WIDTH : '100%' })
+    .padding({
+      left: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+      right: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : ResponsiveLayout.horizontalPadding(this.windowWidthVp)
+    })
+    .transition(LexiMotion.panel(this.reduceMotion))
+  }
+
+  @Builder
+  quickImport() {
+    Scroll() {
+      Column({ space: 10 }) {
+        Text(this.store.localeLang === 'en_US' ? 'Import nodes into this profile' : '导入节点至当前配置')
+          .fontSize(TypeScale.BODY)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.onSurface)
+        NodeImportPanel({
+          palette: this.palette, singleButtonMode: false, english: this.store.localeLang === 'en_US',
+          destination: (): NodeDestination | null => this.store.currentNodeDestination(false),
+          onImportEntries: (entries: ClashProxyEntry[], position: 'prepend' | 'append', group: string): Promise<string> =>
+            this.handleImportQuickNodes(entries, position, group)
+        })
+      }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
+    }
+    .width(this.useWorkspace() ? '100%' : '92%')
+    .constraintSize({ maxHeight: '62%', maxWidth: this.useWorkspace() ? WORKSPACE_MAX_WIDTH : '100%' })
+    .backgroundColor(this.palette.card)
+    .border({ width: 0.5, color: this.palette.cardBorder })
+    .borderRadius(Radius.XL).scrollBar(BarState.Auto)
+    .transition(LexiMotion.panel(this.reduceMotion))
+  }
+
+  private isSortSelected(kind: string): boolean {
+    return this.localTick >= 0 && this.store.proxiesSortKind === kind;
+  }
+
+  @Builder
+  viewOption(label: string, selected: () => boolean, choose: () => void) {
+    Button({ type: ButtonType.Normal }) {
+      Text(label).fontSize(TypeScale.CAPTION).fontWeight(selected() ? FontWeight.Bold : FontWeight.Medium)
+        .fontColor(selected() ? this.palette.onPrimary : this.palette.onSurface)
+    }
+    .constraintSize({ minHeight: 36, minWidth: 44 }).borderRadius(Radius.M)
+    .backgroundColor(selected() ? this.palette.primary : this.palette.block)
+    .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+    .accessibilitySelected(selected())
+    .animation(LexiMotion.selection(this.reduceMotion))
+    .clickEffect(LexiMotion.press(this.reduceMotion))
+    .onClick(choose)
+  }
+
+  @Builder
+  viewOptionLabel(label: string) {
+    Text(label).fontSize(TypeScale.SUB).fontWeight(FontWeight.Medium)
+      .fontColor(this.palette.onSurfaceVariant).constraintSize({ minWidth: 48 })
+  }
+
+  private stylePopoverOptions(): CustomPopupOptions {
+    const mat = ImmersiveTitleStyle.menuMaterial(this.palette, this.liquidGlassEnabled);
+    const glass: boolean = ImmersiveTitleStyle.isEnabled(this.liquidGlassEnabled) && mat !== undefined;
+    const popupWidth: number = Math.min(316, Math.max(256, this.windowWidthVp - 28));
+    const options: CustomPopupOptions = {
+      builder: (): void => { this.viewOptions(); },
+      placement: Placement.BottomRight,
+      enableArrow: false,
+      targetSpace: 8,
+      width: popupWidth,
+      radius: Radius.XL,
+      autoCancel: true,
+      mask: { color: Color.Transparent },
+      backgroundBlurStyle: BlurStyle.NONE,
+      transition: LexiMotion.popover(this.reduceMotion),
+      onStateChange: (event): void => {
+        if (!event.isVisible && this.showStylePanel) {
+          this.showStylePanel = false;
+        }
+      },
+      onWillDismiss: (action: DismissPopupAction): void => {
+        this.showStylePanel = false;
+        action.dismiss();
+      }
+    };
+    if (glass) {
+      options.systemMaterial = mat;
+    } else {
+      options.popupColor = this.palette.card;
+      options.shadow = {
+        radius: 26,
+        color: this.palette.isDark ? '#66000000' : '#24000000',
+        offsetX: 0,
+        offsetY: 10
+      };
+      if (mat !== undefined) {
+        options.systemMaterial = mat;
+      }
+    }
+    return options;
+  }
+
+  @Builder
+  viewOptions() {
+    Scroll() {
+      Column({ space: 12 }) {
+        Row({ space: 8 }) {
+          Text(this.store.localeLang === 'en_US' ? 'View & Filter' : '视图与筛选')
+            .fontSize(TypeScale.BODY).fontWeight(FontWeight.Bold)
+            .letterSpacing(TypeScale.TRACKING_HEADING)
+            .fontColor(this.palette.onSurface).layoutWeight(1)
+          if (this.protocolFilter !== 'ALL' || this.regionFilter !== 'ALL' || this.onlyFavorites) {
+            Button(this.store.localeLang === 'en_US' ? 'Reset' : '重置', { buttonStyle: ButtonStyleMode.TEXTUAL })
+              .fontSize(TypeScale.CAPTION).fontWeight(FontWeight.Medium).fontColor(this.palette.primaryText)
+              .constraintSize({ minHeight: 32 }).padding({ left: 8, right: 8 })
+              .responseRegion({ x: 0, y: -6, width: '100%', height: 44 })
+              .backgroundColor(Color.Transparent)
+              .clickEffect(LexiMotion.press(this.reduceMotion))
+              .onClick((): void => {
+                this.onlyFavorites = false;
+                this.protocolFilter = 'ALL';
+                this.regionFilter = 'ALL';
+              })
+          }
+        }.width('100%').padding({ left: 16, right: 16 }).alignItems(VerticalAlign.Center)
+
+        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
+          space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
+          this.viewOptionLabel(this.store.localeLang === 'en_US' ? 'Style' : '风格')
+          ForEach(['tab', 'list'], (st: string) => {
+            this.viewOption(this.store.localeLang === 'en_US' ? (st === 'tab' ? 'Tabs' : 'List') :
+              (st === 'tab' ? '标签页' : '列表'), (): boolean => this.isTabViewStyle() === (st === 'tab'), (): void => {
+              this.store.proxiesViewStyle = st as ProxiesViewStyle;
+              this.store.notify();
+            })
+          }, (st: string): string => st + this.store.localeLang)
+        }.width('100%').padding({ left: 16, right: 16 })
+
+        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
+          space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
+          this.viewOptionLabel(this.store.localeLang === 'en_US' ? 'Sort' : '排序')
+          ForEach(['none', 'delay', 'name'], (sk: string) => {
+            this.viewOption(this.store.localeLang === 'en_US' ?
+              (sk === 'none' ? 'Default' : sk === 'delay' ? 'Delay' : 'Name') :
+              (sk === 'none' ? '默认' : sk === 'delay' ? '延迟' : '名称'),
+              (): boolean => this.isSortSelected(sk), (): void => {
+                this.store.proxiesSortKind = sk as ProxiesSortKind;
+                this.store.notify();
+              })
+          }, (sk: string): string => sk + this.store.localeLang)
+        }.width('100%').padding({ left: 16, right: 16 })
+
+        Row({ space: 10 }) {
+          Text(this.store.localeLang === 'en_US' ? 'Hide timeouts' : '隐藏超时')
+            .fontSize(TypeScale.SUB).fontColor(this.palette.onSurface).layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: this.localTick >= 0 && this.store.hideTimeoutProxies })
+            .selectedColor(this.palette.primary)
+            .systemMaterial(ImmersiveTitleStyle.controlMaterial(this.liquidGlassEnabled))
+            .accessibilityText(this.store.localeLang === 'en_US' ? 'Hide timeouts' : '隐藏超时')
+            .onChange((val: boolean): void => {
+              this.store.hideTimeoutProxies = val;
+              this.store.notify();
+            })
+        }.width('100%').padding({ left: 16, right: 16 }).alignItems(VerticalAlign.Center)
+
+        if (this.getCurrentGroup() !== null) {
+          Row() {
+            Divider().strokeWidth(0.5).color(this.palette.divider)
+          }.width('100%').padding({ left: 16, right: 16 })
+          Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
+            space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
+            this.viewOptionLabel(this.store.localeLang === 'en_US' ? 'Filter' : '筛选')
+            this.viewOption(this.store.localeLang === 'en_US' ? '★ Favorites' : '★ 仅收藏',
+              (): boolean => this.onlyFavorites, (): void => { this.onlyFavorites = !this.onlyFavorites; })
+          }.width('100%').padding({ left: 16, right: 16 })
+          if (this.availableProtocols(this.getCurrentGroup()).length > 2) {
+            List({ space: 6 }) {
+              ForEach(this.availableProtocols(this.getCurrentGroup()), (proto: string) => {
+                ListItem() {
+                  this.viewOption(proto === 'ALL' ? (this.store.localeLang === 'en_US' ? 'All Protocols' : '全部协议') :
+                    proto, (): boolean => this.protocolFilter === proto, (): void => { this.protocolFilter = proto; })
+                }
+              }, (proto: string): string => proto + this.store.localeLang)
+            }
+            .listDirection(Axis.Horizontal).alignListItem(ListItemAlign.Center).scrollBar(BarState.Off)
+            .contentStartOffset(16).contentEndOffset(16)
+            .width('100%').height(Math.max(40, Math.ceil(28 * this.fontScale + 12)))
+          }
+          if (this.availableRegions(this.getCurrentGroup()).length > 2) {
+            List({ space: 6 }) {
+              ForEach(this.availableRegions(this.getCurrentGroup()), (region: string) => {
+                ListItem() {
+                  this.viewOption(region === 'ALL' ? (this.store.localeLang === 'en_US' ? 'All Regions' : '全部地区') :
+                    region, (): boolean => this.regionFilter === region, (): void => { this.regionFilter = region; })
+                }
+              }, (region: string): string => region + this.store.localeLang)
+            }
+            .listDirection(Axis.Horizontal).alignListItem(ListItemAlign.Center).scrollBar(BarState.Off)
+            .contentStartOffset(16).contentEndOffset(16)
+            .width('100%').height(Math.max(40, Math.ceil(28 * this.fontScale + 12)))
+          }
+        }
+      }.width('100%').padding({ top: 16, bottom: 16 })
+    }
+    .width('100%')
+    .constraintSize({ maxHeight: 420 })
+    .scrollBar(BarState.Auto)
+    .border({
+      width: ImmersiveTitleStyle.isEnabled(this.liquidGlassEnabled) ? 0 : 0.5,
+      color: this.palette.cardBorder
+    })
+    .borderRadius(Radius.XL)
   }
 
   @Builder
   pageBody() {
     Column({ space: 12 }) {
       if (!this.hasActiveGroups()) {
-        Column({ space: 12 }) {
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.globe_badge_heart'))
-              .fontSize(34)
-              .fontColor([this.palette.onSurfaceVariant])
-          }
-          .width(76)
-          .height(76)
-          .borderRadius(Radius.SHEET)
-          .backgroundColor(this.palette.card)
-
-          Text(this.store.localeLang === 'en_US' ? 'No Proxies' : '暂无代理')
-            .fontSize(TypeScale.TITLE)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette.onSurface)
-
-          Text(this.store.localeLang === 'en_US'
-            ? 'Add a profile to get started'
-            : '添加一个配置文件后即可开始使用')
-            .fontSize(TypeScale.SUB)
-            .fontColor(this.palette.onSurfaceVariant)
-
-          Button() {
-            Row({ space: 6 }) {
-              SymbolGlyph($r('sys.symbol.plus'))
-                .fontSize(15)
-                .fontColor([this.palette.onPrimary])
-              Text(this.store.localeLang === 'en_US' ? 'Add Profile' : '添加配置')
-                .fontSize(TypeScale.BODY)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.onPrimary)
-            }
-          }
-          .height(42)
-          .padding({ left: 20, right: 20 })
-          .backgroundColor(this.palette.primary)
-          .borderRadius(21)
-          .margin({ top: 6 })
-          .onClick((): void => {
-            this.onGoAddProfile();
+        if (this.showChainPanel && this.store.hasProfiles()) {
+          this.inlineChainComposer()
+        }
+        if (this.showAddNodePanel && this.store.hasProfiles()) {
+          this.quickImport()
+        } else {
+          ProfileEmptyView({
+            palette: this.palette, english: this.store.localeLang === 'en_US',
+            forProxies: true, hasProfile: this.revisionTick >= 0 && this.store.hasProfiles(),
+            bottomSpace: this.railWidth() > 0 ? this.bottomInset :
+              ResponsiveLayout.bottomContentPadding(this.windowWidthVp, this.bottomInset),
+            onPrimary: (): void => { this.onGoAddProfile(); }
           })
         }
-        .layoutWeight(1)
-        .width('100%')
-        .justifyContent(FlexAlign.Center)
-        .alignItems(HorizontalAlign.Center)
-        .padding({ bottom: 80 })
       } else {
-        // Optional Add Node / Import Share Link panel (matches clash-verge-rev URI & SOCKS5 importer)
         if (this.showAddNodePanel) {
-          Column({ space: 10 }) {
-            Text('导入节点至当前配置（前置 / 后置）')
-              .fontSize(TypeScale.BODY)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.onSurface)
+          this.quickImport()
+        }
 
-            NodeImportPanel({
-              palette: this.palette,
-              singleButtonMode: false,
-              onImportEntries: (entries: ClashProxyEntry[], insertPosition: 'prepend' | 'append'): void => {
-                this.handleImportQuickNodes(entries, insertPosition);
-              }
-            })
+        if (this.showChainPanel) {
+          this.inlineChainComposer()
+        } else if (this.localTick >= 0 && this.store.chainConnected && this.store.getConnectedChainNames().length > 0) {
+          Column() {
+            this.activeChainBanner()
           }
-          .width(this.useWorkspace() ? '100%' : '92%')
+          .width('100%')
           .constraintSize({ maxWidth: this.useWorkspace() ? WORKSPACE_MAX_WIDTH : '100%' })
-          .padding(16)
-          .backgroundColor(this.palette.card)
-          .borderRadius(Radius.XL)
-          .alignItems(HorizontalAlign.Start)
+          .padding({
+            left: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : ResponsiveLayout.horizontalPadding(this.windowWidthVp),
+            right: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : ResponsiveLayout.horizontalPadding(this.windowWidthVp)
+          })
+          .transition(LexiMotion.panel(this.reduceMotion))
         }
 
         if (this.showSearchBar && !this.useWorkspace()) {
@@ -1258,234 +1854,54 @@ export struct ProxiesMainView {
           .width('92%')
           .padding({ left: 14, right: 14 })
           .backgroundColor(this.palette.card)
+          .border({ width: 0.5, color: this.palette.cardBorder })
           .borderRadius(Radius.XL)
+          .transition(LexiMotion.panel(this.reduceMotion))
         }
 
-        if (this.showStylePanel) {
-          Column({ space: 10 }) {
-            Row({ space: 8 }) {
-              Text(this.store.localeLang === 'en_US' ? 'Style' : '风格')
-                .fontSize(TypeScale.SUB)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.onSurfaceVariant)
-                .width(64)
-
-              ForEach(
-                ['tab', 'list'],
-                (st: string) => {
-                  Text(st === 'tab' ? '标签页' : '列表')
-                    .fontSize(TypeScale.CAPTION)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.store.proxiesViewStyle === st ? this.palette.onPrimary : this.palette.onSurface)
-                    .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-                    .backgroundColor(this.store.proxiesViewStyle === st ? this.palette.primary : this.palette.block)
-                    .borderRadius(Radius.M)
-                    .onClick((): void => {
-                      this.store.proxiesViewStyle = st as ProxiesViewStyle;
-                      this.store.notify();
-                    })
-                },
-                (st: string): string => `${st}_${this.store.proxiesViewStyle}`
-              )
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
-
-            Row({ space: 8 }) {
-              Text(this.store.localeLang === 'en_US' ? 'Sort' : '排序')
-                .fontSize(TypeScale.SUB)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.onSurfaceVariant)
-                .width(64)
-
-              ForEach(
-                ['none', 'delay', 'name'],
-                (sk: string) => {
-                  Text(sk === 'none' ? '默认' : sk === 'delay' ? '延迟' : '名称')
-                    .fontSize(TypeScale.CAPTION)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.store.proxiesSortKind === sk ? this.palette.onPrimary : this.palette.onSurface)
-                    .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-                    .backgroundColor(this.store.proxiesSortKind === sk ? this.palette.primary : this.palette.block)
-                    .borderRadius(Radius.M)
-                    .onClick((): void => {
-                      this.store.proxiesSortKind = sk as ProxiesSortKind;
-                      this.store.notify();
-                    })
-                },
-                (sk: string): string => `${sk}_${this.store.proxiesSortKind}`
-              )
-
-              Blank()
-
-              Row({ space: 6 }) {
-                Text('隐藏超时')
-                  .fontSize(TypeScale.CAPTION)
-                  .fontColor(this.palette.onSurfaceVariant)
-                Toggle({ type: ToggleType.Switch, isOn: this.store.hideTimeoutProxies })
-                  .selectedColor(this.palette.primary)
-                  .onChange((val: boolean): void => {
-                    this.store.hideTimeoutProxies = val;
-                    this.store.notify();
-                  })
-              }
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
-
-            if (this.getCurrentGroup() !== null) {
-              Row({ space: 8 }) {
-                Text(this.store.localeLang === 'en_US' ? 'Filter' : '筛选')
-                  .fontSize(TypeScale.SUB)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.onSurfaceVariant)
-                  .width(64)
-
-                Text(this.store.localeLang === 'en_US' ? '★ Favorites' : '★ 仅收藏')
-                  .fontSize(TypeScale.CAPTION)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.onlyFavorites ? this.palette.onPrimary : this.palette.onSurface)
-                  .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-                  .backgroundColor(this.onlyFavorites ? this.palette.primary : this.palette.block)
-                  .borderRadius(Radius.M)
-                  .onClick((): void => {
-                    this.onlyFavorites = !this.onlyFavorites;
-                  })
-
-                if (this.protocolFilter !== 'ALL' || this.regionFilter !== 'ALL' || this.onlyFavorites) {
-                  Text(this.store.localeLang === 'en_US' ? 'Reset' : '重置')
-                    .fontSize(TypeScale.CAPTION)
-                    .fontColor(this.palette.primaryText)
-                    .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                    .onClick((): void => {
-                      this.onlyFavorites = false;
-                      this.protocolFilter = 'ALL';
-                      this.regionFilter = 'ALL';
-                    })
-                }
-              }
-              .width('100%')
-              .alignItems(VerticalAlign.Center)
-
-              if (this.availableProtocols(this.getCurrentGroup()).length > 2) {
-                Scroll() {
-                  Row({ space: 6 }) {
-                    ForEach(
-                      this.availableProtocols(this.getCurrentGroup()),
-                      (proto: string) => {
-                        Text(proto === 'ALL' ? (this.store.localeLang === 'en_US' ? 'All Protocols' : '全部协议') : proto)
-                          .fontSize(TypeScale.CAPTION)
-                          .fontWeight(FontWeight.Medium)
-                          .fontColor(this.protocolFilter === proto ? this.palette.onPrimary : this.palette.onSurface)
-                          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                          .backgroundColor(this.protocolFilter === proto ? this.palette.primary : this.palette.block)
-                          .borderRadius(Radius.M)
-                          .onClick((): void => {
-                            this.protocolFilter = proto;
-                          })
-                      },
-                      (proto: string): string => `proto_${proto}_${this.protocolFilter === proto}`
-                    )
-                  }
-                }
-                .scrollable(ScrollDirection.Horizontal)
-                .scrollBar(BarState.Off)
-                .align(Alignment.Start)
-                .width('100%')
-              }
-
-              if (this.availableRegions(this.getCurrentGroup()).length > 2) {
-                Scroll() {
-                  Row({ space: 6 }) {
-                    ForEach(
-                      this.availableRegions(this.getCurrentGroup()),
-                      (region: string) => {
-                        Text(region === 'ALL' ? (this.store.localeLang === 'en_US' ? 'All Regions' : '全部地区') : region)
-                          .fontSize(TypeScale.CAPTION)
-                          .fontWeight(FontWeight.Medium)
-                          .fontColor(this.regionFilter === region ? this.palette.onPrimary : this.palette.onSurface)
-                          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                          .backgroundColor(this.regionFilter === region ? this.palette.primary : this.palette.block)
-                          .borderRadius(Radius.M)
-                          .onClick((): void => {
-                            this.regionFilter = region;
-                          })
-                      },
-                      (region: string): string => `reg_${region}_${this.regionFilter === region}`
-                    )
-                  }
-                }
-                .scrollable(ScrollDirection.Horizontal)
-                .scrollBar(BarState.Off)
-                .align(Alignment.Start)
-                .width('100%')
-              }
-            }
-          }
-          .width(this.useWorkspace() ? '100%' : '92%')
-          .constraintSize({ maxWidth: this.useWorkspace() ? WORKSPACE_MAX_WIDTH : '100%' })
-          .padding(ResponsiveLayout.cardPadding(this.windowWidthVp))
-          .backgroundColor(this.palette.card)
-          .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
+        if (this.localTick >= 0 && this.store.pendingProxyGroup.length > 0) {
+          Row({ space: 10 }) {
+            LoadingProgress().width(18).height(18).color(this.palette.primary)
+            Text((this.store.localeLang === 'en_US' ? 'Switching · ' : '正在切换 · ') +
+              this.store.pendingProxyGroup + ' → ' + this.store.pendingProxyName)
+              .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .fontColor(this.palette.primaryText).fontSize(TypeScale.SUB)
+          }.width(this.useWorkspace() ? '100%' : '92%')
+            .constraintSize({ maxWidth: this.useWorkspace() ? WORKSPACE_MAX_WIDTH : '100%' })
+            .padding(10).borderRadius(Radius.M).backgroundColor(this.palette.primarySoft)
+            .transition(LexiMotion.panel(this.reduceMotion))
+        }
+        if (this.activeProgress() !== null) {
+          DelayBatchPanel({
+            palette: this.palette, progress: this.activeProgress()!, english: this.store.localeLang === 'en_US'
+          })
+            .width(this.useWorkspace() ? '100%' : '92%')
+            .transition(LexiMotion.panel(this.reduceMotion))
         }
 
+        this.groupBar()
         if (this.isTabViewStyle()) {
-          // Group Choice Chips Row
-          Scroll() {
-            Row({ space: 8 }) {
-              ForEach(
-                this.getProxyGroupsReactive(),
-                (grp: ProxyGroupItem) => {
-                  ProxyGroupChipItem({
-                    groupId: grp.id,
-                    groupName: grp.name,
-                    groupType: grp.groupType,
-                    isSelected: this.selectedGroupIdState === grp.id,
-                    palette: this.palette,
-                    onSelectGroup: (groupId: string): void => {
-                      const nextGrp: ProxyGroupItem | null = this.store.getGroupById(groupId);
-                      this.store.selectCurrentGroup(groupId);
-                      if (nextGrp !== null) {
-                        this.selectedGroupIdState = nextGrp.id;
-                        this.selectedNodeNameState = nextGrp.selectedName;
-                        this.lastStoreGroupId = nextGrp.id;
-                        this.localTick += 1;
-                      }
-                    }
-                  })
-                },
-                (grp: ProxyGroupItem): string => grp.id
-              )
-            }
-            .padding({
-              left: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 18,
-              right: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 18
-            })
-          }
-          .scrollable(ScrollDirection.Horizontal)
-          .scrollBar(BarState.Off)
-          .align(Alignment.Start)
-          .width('100%')
-          .constraintSize({ maxWidth: this.useWorkspace() ? WORKSPACE_MAX_WIDTH : '100%' })
+          Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
+            space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(6) } }) {
+            Row({ space: 6 }) {
+              Text(this.groupKind(this.getCurrentGroup()?.groupType ?? ''))
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '38%' })
+                .fontSize(TypeScale.CAPTION)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.onSurfaceVariant)
+              Text('·')
+                .fontSize(TypeScale.CAPTION)
+                .fontColor(this.palette.onSurfaceVariant)
+              Text(this.selectedNodeNameState)
+                .fontSize(TypeScale.CAPTION)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.primaryText)
+                .layoutWeight(1)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }.width(this.hasNodeFilter() && !this.useWorkspace() ? '100%' : 154).flexGrow(1)
 
-          // Active Group Selected Node Indicator Bar + Inline Workspace Sort/Favorite + Fastest Pick
-          Row({ space: 8 }) {
-            Text(this.currentGroupLabel())
-              .fontSize(TypeScale.CAPTION)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.onSurfaceVariant)
-            Text('·')
-              .fontSize(TypeScale.CAPTION)
-              .fontColor(this.palette.onSurfaceVariant)
-            Text(this.selectedNodeNameState)
-              .fontSize(TypeScale.CAPTION)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.primaryText)
-              .layoutWeight(1)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-
-            if (this.useWorkspace() && this.bodyWidth() >= 680) {
+            if (this.useWorkspace() && this.bodyWidth() >= 680 * Math.max(1, this.fontScale)) {
               ForEach(
                 ['none', 'delay', 'name'],
                 (sk: string) => {
@@ -1496,17 +1912,19 @@ export struct ProxiesMainView {
                       : (this.store.localeLang === 'en_US' ? 'Name' : '按名称'))
                     .fontSize(TypeScale.CAPTION)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.store.proxiesSortKind === sk ? this.palette.onPrimary : this.palette.onSurfaceVariant)
+                    .fontColor(this.isSortSelected(sk) ? this.palette.onPrimary : this.palette.onSurfaceVariant)
                     .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-                    .backgroundColor(this.store.proxiesSortKind === sk ? this.palette.primary : this.palette.card)
+                    .backgroundColor(this.isSortSelected(sk) ? this.palette.primary : this.palette.card)
                     .borderRadius(Radius.M)
                     .hoverEffect(HoverEffect.Highlight)
+                    .animation(LexiMotion.selection(this.reduceMotion))
+                    .clickEffect(LexiMotion.press(this.reduceMotion))
                     .onClick((): void => {
                       this.store.proxiesSortKind = sk as ProxiesSortKind;
                       this.store.notify();
                     })
                 },
-                (sk: string): string => `ws_sort_${sk}_${this.store.proxiesSortKind}`
+                (sk: string): string => sk
               )
 
               Text(this.store.localeLang === 'en_US' ? '★ Fav' : '★ 收藏')
@@ -1517,12 +1935,24 @@ export struct ProxiesMainView {
                 .backgroundColor(this.onlyFavorites ? this.palette.primary : this.palette.card)
                 .borderRadius(Radius.M)
                 .hoverEffect(HoverEffect.Highlight)
+                .animation(LexiMotion.selection(this.reduceMotion))
+                .clickEffect(LexiMotion.press(this.reduceMotion))
                 .onClick((): void => {
                   this.onlyFavorites = !this.onlyFavorites;
                 })
             }
 
-            Text(this.store.localeLang === 'en_US' ? 'Fastest' : '选最快')
+            if (this.hasNodeFilter() && this.tabNodesCount > 0 && !this.getCurrentGroup()?.isTestingGroup) {
+              Button(this.store.localeLang === 'en_US' ? 'Test filtered' : '仅测筛选项')
+                .fontSize(TypeScale.CAPTION).fontColor(this.palette.primaryText)
+                .padding({ left: 10, right: 10 }).constraintSize({ minHeight: 36 })
+                .backgroundColor(this.palette.primarySoft).borderRadius(Radius.M)
+                .clickEffect(LexiMotion.press(this.reduceMotion))
+                .onClick((): void => { this.testFiltered(); })
+            }
+
+            Button(this.store.localeLang === 'en_US' ? 'Fastest' : '选最快')
+              .constraintSize({ minHeight: 36 })
               .fontSize(TypeScale.CAPTION)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.primaryText)
@@ -1530,6 +1960,7 @@ export struct ProxiesMainView {
               .backgroundColor(this.palette.primarySoft)
               .borderRadius(Radius.M)
               .hoverEffect(HoverEffect.Highlight)
+              .clickEffect(LexiMotion.press(this.reduceMotion))
               .onClick((): void => {
                 this.pickFastestInCurrentGroup();
               })
@@ -1540,142 +1971,20 @@ export struct ProxiesMainView {
             left: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 20,
             right: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 20
           })
-          .alignItems(VerticalAlign.Center)
+        }
 
-          // Virtualized Nodes Grid (LazyForEach + cachedCount)
-          if (this.tabNodesCount === 0) {
-            Column({ space: 8 }) {
-              Text(this.store.localeLang === 'en_US' ? 'No matching nodes' : '没有匹配的节点')
-                .fontSize(TypeScale.SUB)
-                .fontColor(this.palette.onSurfaceVariant)
-            }
-            .layoutWeight(1)
-            .width('100%')
-            .justifyContent(FlexAlign.Center)
-            .padding({ bottom: 108 + this.bottomInset })
-          } else {
-            Grid() {
-              LazyForEach(
-                this.tabNodesSource,
-                (node: ProxyNodeItem) => {
-                  GridItem() {
-                    ProxyNodeCardItem({
-                      nodeName: node.name,
-                      nodeProtocol: node.protocol,
-                      nodeRegion: node.regionCode,
-                      nodeDelayMs: this.getNodeDelay(node),
-                      nodeIsTesting: this.getNodeIsTesting(node),
-                      isSelected: this.selectedNodeNameState === node.name,
-                      isFavorite: this.store.isNodeFavorite(node.name),
-                      isCompactCard: this.store.proxyCardSize === 'min',
-                      palette: this.palette,
-                      onSelectNode: (targetName: string): void => {
-                        const grp: ProxyGroupItem | null = this.getCurrentGroup();
-                        if (grp !== null) {
-                          this.handleSelectNode(grp, targetName);
-                        }
-                      },
-                      onTestNodeDelay: (targetName: string): void => {
-                        this.store.testSingleNodeDelay(targetName);
-                      },
-                      onToggleFavorite: (targetName: string): void => {
-                        this.store.toggleFavoriteNode(targetName);
-                        this.localTick += 1;
-                      },
-                      onInspectNode: (targetName: string): void => {
-                        this.inspectedNodeName = targetName;
-                      }
-                    })
-                  }
-                },
-                (node: ProxyNodeItem): string =>
-                  `${this.selectedGroupIdState}_${node.id}_${node.delayMs}_${node.isTesting}_${this.selectedNodeNameState === node.name}_${this.store.isNodeFavorite(node.name)}_${this.store.proxyCardSize}`
-              )
-            }
-            .cachedCount(6)
-            .columnsTemplate(this.useWorkspace()
-              ? WorkspaceLayout.proxyColumnsTemplate(this.bodyWidth(), this.store.proxyCardSize === 'min')
-              : ResponsiveLayout.proxyColumnsTemplate(this.windowWidthVp))
-            .columnsGap(this.useWorkspace() ? 12 : 10)
-            .rowsGap(this.useWorkspace() ? 12 : 10)
-            .scrollBar(this.useWorkspace() ? BarState.Auto : BarState.Off)
-            .layoutWeight(1)
-            .width('100%')
-            .constraintSize({ maxWidth: this.useWorkspace() ? WORKSPACE_MAX_WIDTH : '100%' })
-            .padding({
-              left: this.useWorkspace()
-                ? WorkspaceLayout.padding(this.windowWidthVp)
-                : ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-              right: this.useWorkspace()
-                ? WorkspaceLayout.padding(this.windowWidthVp)
-                : ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-              bottom: this.railWidth() > 0
-                ? 32 + this.bottomInset
-                : ResponsiveLayout.bottomContentPadding(this.windowWidthVp, this.bottomInset)
-            })
+        if (this.isTabViewStyle() && this.tabNodesCount === 0) {
+          Column({ space: 8 }) {
+            Text(this.store.localeLang === 'en_US' ? 'No matching nodes' : '没有匹配的节点')
+              .fontSize(TypeScale.SUB)
+              .fontColor(this.palette.onSurfaceVariant)
           }
-        } else {
-          // Grouped List View
-          Scroll() {
-            Column({ space: 12 }) {
-              ForEach(
-                this.getProxyGroupsReactive(),
-                (grp: ProxyGroupItem) => {
-                  ProxyGroupListCard({
-                    groupId: grp.id,
-                    groupName: grp.name,
-                    groupType: grp.groupType,
-                    iconText: grp.iconText,
-                    selectedNodeName: this.getGroupSelectedName(grp),
-                    isExpanded: this.isGroupExpanded(grp.id),
-                    searchKeyword: this.searchKeyword,
-                    proxiesSortKind: this.store.proxiesSortKind,
-                    hideTimeoutProxies: this.store.hideTimeoutProxies,
-                    isCompactCard: this.store.proxyCardSize === 'min',
-                    revisionTick: this.localTick + this.revisionTick,
-                    palette: this.palette,
-                    onToggleExpand: (groupId: string): void => {
-                      this.toggleGroupExpand(groupId);
-                    },
-                    onSelectNode: (groupId: string, targetName: string): void => {
-                      const freshGrp: ProxyGroupItem | null = this.store.getGroupById(groupId);
-                      if (freshGrp !== null) {
-                        this.handleSelectNode(freshGrp, targetName);
-                      }
-                    },
-                    onTestNodeDelay: (targetName: string): void => {
-                      this.store.testSingleNodeDelay(targetName);
-                    },
-                    onToggleFavorite: (targetName: string): void => {
-                      this.store.toggleFavoriteNode(targetName);
-                      this.localTick += 1;
-                    },
-                    onInspectNode: (targetName: string): void => {
-                      this.inspectedNodeName = targetName;
-                    }
-                  })
-                },
-                (grp: ProxyGroupItem): string => grp.id
-              )
-            }
-            .width('100%')
-            .constraintSize({ maxWidth: this.useWorkspace() ? WORKSPACE_MAX_WIDTH : '100%' })
-            .padding({
-              left: this.useWorkspace()
-                ? WorkspaceLayout.padding(this.windowWidthVp)
-                : ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-              right: this.useWorkspace()
-                ? WorkspaceLayout.padding(this.windowWidthVp)
-                : ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-              bottom: this.railWidth() > 0
-                ? 32 + this.bottomInset
-                : ResponsiveLayout.bottomContentPadding(this.windowWidthVp, this.bottomInset)
-            })
-          }
-          .scrollBar(this.useWorkspace() ? BarState.Auto : BarState.Off)
           .layoutWeight(1)
           .width('100%')
-          .align(Alignment.Top)
+          .justifyContent(FlexAlign.Center)
+          .padding({ bottom: 108 + this.bottomInset })
+        } else {
+          this.proxyRows()
         }
       }
     }
@@ -1684,142 +1993,31 @@ export struct ProxiesMainView {
   }
 
   @Builder
-  proxiesNavDestination(name: string) {
-    if (name === 'chain') {
-      ImmersiveNavDestination({
-        palette: this.palette,
-        immersiveEnabled: this.liquidGlassEnabled,
-        scrollUnderTitle: false,
-        revisionTick: this.localTick,
-        header: (): void => { this.chainHeader(); },
-        bodyContent: (): void => { this.chainBody(); },
-        onBackRequest: (): boolean => {
-          if (BackNavigationCoordinator.dispatch('chainModal')) {
-            return true;
-          }
-          this.exitChainMode();
-          return true;
-        }
-      })
-    }
+  proxiesNavDestination(_name: string) {}
+
+  private inspectNode(name: string, groupId: string, hidden: boolean = false): void {
+    this.hiddenChoice = hidden;
+    this.inspectedGroupId = groupId;
+    this.inspectedNodeName = name;
+    this.detailsOpen = true;
   }
 
   @Builder
-  nodeDetailOverlay(node: ProxyNodeItem | null) {
-    if (node !== null) {
-      Stack({ alignContent: ResponsiveLayout.isCompact(this.windowWidthVp) ? Alignment.Bottom : Alignment.Center }) {
-        Column()
-          .width('100%')
-          .height('100%')
-          .backgroundColor(this.palette.scrim)
-          .onClick((): void => { this.inspectedNodeName = ''; })
-
-        Column({ space: 12 }) {
-          Row({ space: 10 }) {
-            Text(this.inspectedNodeName)
-              .fontSize(TypeScale.TITLE)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette.onSurface)
-              .layoutWeight(1)
-              .maxLines(2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.xmark'))
-                .fontSize(14)
-                .fontColor([this.palette.onSurfaceVariant])
-            }
-            .width(30).height(30).borderRadius(15).backgroundColor(this.palette.block)
-            .onClick((): void => { this.inspectedNodeName = ''; })
-          }
-          .width('100%')
-
-          Column({ space: 8 }) {
-            Row() {
-              Text(this.store.localeLang === 'en_US' ? 'Protocol' : '协议')
-                .fontSize(TypeScale.SUB).fontColor(this.palette.onSurfaceVariant)
-              Blank()
-              Text(node.protocol)
-                .fontSize(TypeScale.SUB).fontWeight(FontWeight.Medium).fontColor(this.palette.onSurface)
-            }.width('100%')
-            Row() {
-              Text(this.store.localeLang === 'en_US' ? 'Server' : '服务器地址')
-                .fontSize(TypeScale.SUB).fontColor(this.palette.onSurfaceVariant)
-              Blank()
-              Text(node.server.length > 0
-                ? `${node.server}:${node.port}`
-                : '—')
-                .fontSize(TypeScale.SUB).fontWeight(FontWeight.Medium).fontColor(this.palette.onSurface)
-                .copyOption(CopyOptions.LocalDevice)
-            }.width('100%')
-            Row() {
-              Text(this.store.localeLang === 'en_US' ? 'Region / UDP' : '地区 / UDP')
-                .fontSize(TypeScale.SUB).fontColor(this.palette.onSurfaceVariant)
-              Blank()
-              Text(`${node.regionCode} · ${node.udp ? 'UDP' : 'TCP-only'}`)
-                .fontSize(TypeScale.SUB).fontWeight(FontWeight.Medium).fontColor(this.palette.onSurface)
-            }.width('100%')
-            Row() {
-              Text(this.store.localeLang === 'en_US' ? 'Delay' : '最近延迟')
-                .fontSize(TypeScale.SUB).fontColor(this.palette.onSurfaceVariant)
-              Blank()
-              Text(node.delayMs > 0
-                ? `${node.delayMs} ms`
-                : (node.delayMs < 0 ? 'Timeout' : '未测速'))
-                .fontSize(TypeScale.SUB).fontWeight(FontWeight.Medium)
-                .fontColor(ThemeManager.delayColor(node.delayMs, this.palette))
-                .fontFeature('"tnum" on')
-            }.width('100%')
-          }
-          .width('100%').padding(14).backgroundColor(this.palette.block).borderRadius(ResponsiveLayout.innerBlockRadius(this.windowWidthVp))
-
-          Row({ space: 8 }) {
-            Button(this.store.isNodeFavorite(this.inspectedNodeName)
-              ? (this.store.localeLang === 'en_US' ? 'Unstar' : '取消收藏')
-              : (this.store.localeLang === 'en_US' ? '★ Favorite' : '★ 收藏'))
-              .layoutWeight(1).height(40).fontSize(TypeScale.SUB).fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.onSurface).backgroundColor(this.palette.block)
-              .onClick((): void => {
-                this.store.toggleFavoriteNode(this.inspectedNodeName);
-                this.localTick += 1;
-              })
-            Button(this.store.localeLang === 'en_US' ? 'Test Delay' : '立即测速')
-              .layoutWeight(1).height(40).fontSize(TypeScale.SUB).fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.primaryText).backgroundColor(this.palette.primarySoft)
-              .onClick((): void => {
-                this.store.testSingleNodeDelay(this.inspectedNodeName);
-              })
-            Button(this.store.localeLang === 'en_US' ? 'Select' : '选用节点')
-              .layoutWeight(1).height(40).fontSize(TypeScale.SUB).fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.onPrimary).backgroundColor(this.palette.primary)
-              .onClick((): void => {
-                const grp: ProxyGroupItem | null = this.getCurrentGroup();
-                if (grp !== null) {
-                  this.handleSelectNode(grp, this.inspectedNodeName);
-                }
-                this.inspectedNodeName = '';
-              })
-          }
-          .width('100%')
+  nodeDetailContent() {
+    ProxyNodeDetails({
+      palette: this.palette, english: this.store.localeLang === 'en_US', nodeName: this.inspectedNodeName,
+      hiddenChoice: this.hiddenChoice,
+      onClose: (): void => { this.detailsOpen = false; },
+      onSelect: (): void => {
+        const group: ProxyGroupItem | null = this.store.getGroupById(this.inspectedGroupId);
+        if (this.showChainPanel) {
+          this.handleToggleChainNode(group, this.inspectedNodeName);
+        } else if (group && group.nodeNames.includes(this.inspectedNodeName)) {
+          this.handleSelectNode(group, this.inspectedNodeName);
         }
-        .width('100%')
-        .constraintSize({ maxWidth: ResponsiveLayout.sheetMaxWidth(this.windowWidthVp) })
-        .padding({
-          left: 20,
-          right: 20,
-          top: 18,
-          bottom: ResponsiveLayout.isCompact(this.windowWidthVp) ? 26 + this.bottomInset : 22
-        })
-        .margin(ResponsiveLayout.isCompact(this.windowWidthVp) ? 0 : 20)
-        .backgroundColor(this.palette.card)
-        .borderRadius(ResponsiveLayout.isCompact(this.windowWidthVp)
-          ? { topLeft: 28, topRight: 28 }
-          : 26)
+        this.detailsOpen = false;
       }
-      .width('100%')
-      .height('100%')
-      .zIndex(30)
-    }
+    })
   }
 
   build() {
@@ -1834,16 +2032,14 @@ export struct ProxiesMainView {
         bodyContent: (): void => { this.pageBody(); },
         navDestinationBuilder: (name: string): void => {
           this.proxiesNavDestination(name);
-        },
-        onNavBarVisibilityChange: (isVisible: boolean): void => {
-          if (isVisible && this.proxiesNavStack.size() === 0 && this.showChainPanel) {
-            this.exitChainMode();
-          }
         }
       })
-      this.nodeDetailOverlay(this.inspectedNodeName.length > 0 ? this.store.getNodeByName(this.inspectedNodeName) : null)
+        .bindSheet($$this.directoryOpen, this.directorySheet, PresentationStyle.windowSheet(this.getUIContext(), this.palette, this.windowWidthVp, 'large', {
+          onDisappear: (): void => { this.finishDirectory(); }
+        }))
     }
     .width('100%')
     .height('100%')
+    .bindSheet($$this.detailsOpen, this.nodeDetailContent, PresentationStyle.windowSheet(this.getUIContext(), this.palette, this.windowWidthVp))
   }
 }

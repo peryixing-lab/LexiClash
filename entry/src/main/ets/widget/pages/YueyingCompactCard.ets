@@ -22,7 +22,7 @@ struct YueyingCompactCard {
   }
 
   private onAccent(): ResourceColor {
-    return this.onAccentHex.length === 7 ? this.onAccentHex : '#FFFFFF';
+    return this.onAccentHex.length === 7 ? this.onAccentHex : $r('app.color.widget_on_primary');
   }
 
   private isEnglish(): boolean {
@@ -70,7 +70,7 @@ struct YueyingCompactCard {
         Text(this.modeLabel)
           .fontSize(10)
           .fontWeight(FontWeight.Bold)
-          .fontColor(this.accent())
+          .fontColor($r('app.color.widget_on_surface'))
           .padding({ left: 7, right: 7, top: 3, bottom: 3 })
           .borderRadius(10)
           .backgroundColor(this.accentSoft())

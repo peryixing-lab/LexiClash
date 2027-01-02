@@ -1,15 +1,19 @@
+import { LexiMotion } from '../common/LexiMotion';
+import { DetailTitleBar } from './DetailChrome';
+import { PresentationStyle } from '../common/PresentationStyle';
+import { ProfileEmptyView } from './ProfileEmptyView';
+import { LengthMetrics } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { unifiedDataChannel, uniformTypeDescriptor } from '@kit.ArkData';
-import { util } from '@kit.ArkTS';
 import { deviceInfo } from '@kit.BasicServicesKit';
-import { fileIo as fs, picker } from '@kit.CoreFileKit';
+import { picker } from '@kit.CoreFileKit';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { ImmersiveTitleStyle } from '../common/ImmersiveTitleStyle';
 import { ImportCoordinator, LexiIncomingImportIntent } from '../core/ImportCoordinator';
 // ProfilesComponents.ets — FlClash Profiles View with Phone & Tablet/2in1 Workspace Support
 
 import { ImmersiveNavDestination, ImmersiveTitlePage } from './ImmersiveTitlePage';
-import { BackNavigationCoordinator, ImmersiveBackButton, ImmersivePageTransition } from './ImmersiveBackButton';
+import { BackNavigationCoordinator, ImmersivePageTransition } from './ImmersiveBackButton';
 import { ResponsiveLayout } from '../common/ResponsiveLayout';
 import { Radius, TypeScale } from '../common/DesignTokens';
 import {
@@ -20,19 +24,31 @@ import {
 } from '../common/WorkspaceLayout';
 import { FlClashColorPalette, I18n, ThemeManager } from '../common/ThemeManager';
 import {
-  OverrideRuleItem,
   ProfileSourceKind,
   ProfileSubscriptionModel,
   SubscriptionUpdateChannel
 } from '../core/CoreProtocol';
-import { ParsedYamlSummary, YamlProfileParser } from '../core/YamlProfileParser';
-import { ClashProfileProxyItem, ClashProxyEntry, ClashUriParser } from '../core/ClashUriParser';
+import { YamlEditor } from './YamlEditor';
+import { NodeEditor } from './NodeEditor';
+import type { NodeDestination } from '../core/NodeImports';
+import { ClashProxyEntry, ClashUriParser } from '../core/ClashUriParser';
 import { AppStateStore } from '../store/AppStateStore';
-import { WavyProgressView } from './DashboardComponents';
+import { ProfileMetricsView } from './ProfileMetricsView';
 import { NodeImportPanel } from './NodeImportPanel';
+import { SubscriptionPreview } from './SubscriptionPreview';
+import { SubscriptionImportPanel } from './SubscriptionImportPanel';
+import { OverrideEditor } from './OverrideEditor';
+import { ProfileSummary } from '../core/ProfileSummary';
+import { ProfileDetails } from './ProfileDetails';
+import { SubscriptionBatch, SubscriptionFailure, SubscriptionUpdates } from '../core/SubscriptionUpdates';
+
+type ProfileDestination = 'add' | 'yamlEditor' | 'overrides' | 'proxiesEditor' | 'preview';
 
 @Component
 export struct ProfilesMainView {
+  @StorageProp('lexiReduceMotion') reduceMotion: boolean = false;
+  @Link @Watch('consumeAddRequest') addRequested: boolean;
+  @StorageProp('lexiFontScale') fontScale: number = 1;
   @Prop palette: FlClashColorPalette = ThemeManager.resolvePalette('dark', 'amber', 'vivid', false);
   @Prop revisionTick: number = 0;
   @StorageProp('lexiTopInset') titleTopInset: number = 0;
@@ -44,35 +60,29 @@ export struct ProfilesMainView {
   @StorageProp('lexiScanImportTrigger') @Watch('onScanTriggerChanged') scanImportTrigger: number = 0;
   private lastScanTriggerHandled: number = 0;
   @State profileSearchKeyword: string = '';
+  @State detailsProfileId: string = '';
+  @State detailsOpened: boolean = false;
+  private requestDetailsClose: (() => void) | null = null;
 
-  @State @Watch('onSecondaryStateChange') activeModal: 'none' | 'add' | 'yamlEditor' | 'overrides' | 'proxiesEditor' = 'none';
-  @State renderedModal: 'none' | 'add' | 'yamlEditor' | 'overrides' | 'proxiesEditor' = 'none';
+  @State @Watch('onSecondaryStateChange') activeModal: 'none' | ProfileDestination = 'none';
+  @State renderedModal: 'none' | ProfileDestination = 'none';
   @State editingProfileId: string = '';
-  @State yamlDraftText: string = '';
-  @State yamlValidationMsg: string = '';
-  @State yamlIsValid: boolean = true;
+  @State previewVersionId: number = 0;
+  private editorDirty: boolean = false;
 
   @State newProfileName: string = '';
   @State newProfileUrl: string = '';
   @State newProfileFileYaml: string = '';
   @State newProfileSourceKind: ProfileSourceKind = 'url';
   @State addProfileTab: 'url' | 'file' | 'node' | 'custom' = 'url';
+  @State private bulkImportOpen: boolean = false;
   @State isSubmittingProfile: boolean = false;
   @State submitErrorText: string = '';
 
-  @State editorPrependNodes: ClashProxyEntry[] = [];
-  @State editorAppendNodes: ClashProxyEntry[] = [];
-  @State editorOriginalNodes: ClashProfileProxyItem[] = [];
-  @State editorDeleteNames: string[] = [];
-  @State editorSearchText: string = '';
-  @State editorStatusMsg: string = '';
-
-  @State newRuleType: string = 'DOMAIN-SUFFIX';
-  @State newRulePayload: string = '';
-  @State newRuleTarget: string = 'Proxy';
   @State expandedPolicyProfileId: string = '';
   @State localTick: number = 0;
 
+  private profilesScroller: Scroller = new Scroller();
   private profilesNavStack: NavPathStack = new NavPathStack();
   private store: AppStateStore = AppStateStore.getInstance();
   private storeListener: () => void = (): void => {
@@ -87,7 +97,16 @@ export struct ProfilesMainView {
     this.syncSecondaryDockState();
     if (this.activeModal !== 'none') {
       this.renderedModal = this.activeModal;
-      ImmersivePageTransition.push(this.profilesNavStack, this.activeModal);
+      const names: string[] = this.profilesNavStack.getAllPathName();
+      if (this.activeModal === 'overrides' && names[names.length - 1] === 'preview') {
+        // A review becomes stale as soon as an override changes.
+        ImmersivePageTransition.replace(this.profilesNavStack, this.activeModal);
+      } else {
+        // A cross-tab request already has a section transition. Avoid pushing
+        // over an empty list that the user never asked to visit.
+        const direct: boolean = this.activeModal === 'add' && this.addRequested;
+        ImmersivePageTransition.push(this.profilesNavStack, this.activeModal, !direct);
+      }
     } else {
       ImmersivePageTransition.clear(this.profilesNavStack);
     }
@@ -95,10 +114,11 @@ export struct ProfilesMainView {
 
   aboutToAppear(): void {
     this.store.subscribe(this.storeListener);
+    if (this.addRequested) { this.openAddProfileModal(); }
     this.syncSecondaryDockState();
     BackNavigationCoordinator.register('profiles', (): boolean => {
       if (this.activeModal !== 'none') {
-        this.activeModal = 'none';
+        this.closeModal();
         return true;
       }
       return false;
@@ -124,23 +144,6 @@ export struct ProfilesMainView {
     }
   }
 
-  private async readTextFromUri(uri: string): Promise<string> {
-    const file: fs.File = await fs.open(uri, fs.OpenMode.READ_ONLY);
-    try {
-      const st: fs.Stat = fs.statSync(file.fd);
-      const len: number = Math.min(Number(st.size ?? 0), 4 * 1024 * 1024);
-      if (len <= 0) {
-        return '';
-      }
-      const buf: ArrayBuffer = new ArrayBuffer(len);
-      const readBytes: number = fs.readSync(file.fd, buf);
-      const bytes: Uint8Array = new Uint8Array(buf, 0, readBytes);
-      return util.TextDecoder.create('utf-8').decodeToString(bytes);
-    } finally {
-      await fs.close(file);
-    }
-  }
-
   private async pickLocalYamlFileAsync(fillDraftOnly: boolean = false): Promise<void> {
     const isEn: boolean = this.store.localeLang === 'en_US';
     try {
@@ -158,7 +161,7 @@ export struct ProfilesMainView {
         return;
       }
       const chosenUri: string = uris[0];
-      const text: string = await this.readTextFromUri(chosenUri);
+      const text: string = await ImportCoordinator.readProfileText(chosenUri);
       if (text.trim().length === 0) {
         this.showOperationError(isEn ? 'Selected file is empty' : '所选文件内容为空');
         return;
@@ -197,13 +200,19 @@ export struct ProfilesMainView {
         this.showOperationError(isEn ? 'Unable to open scanner' : '无法启动系统扫码');
         return;
       }
-      const options: scanBarcode.ScanOptions = {
-        scanTypes: [scanCore.ScanType.ALL],
-        enableMultiMode: false,
-        enableAlbum: true
-      };
-      const result: scanBarcode.ScanResult = await scanBarcode.startScanForResult(hostCtx, options);
-      const scannedText: string = String(result?.originalValue ?? '').trim();
+      let scannedText: string;
+      if (canIUse('SystemCapability.Multimedia.Scan.ScanBarcode')) {
+        const options: scanBarcode.ScanOptions = {
+          scanTypes: [scanCore.ScanType.ALL],
+          enableMultiMode: false,
+          enableAlbum: true
+        };
+        const result: scanBarcode.ScanResult = await scanBarcode.startScanForResult(hostCtx, options);
+        scannedText = String(result?.originalValue ?? '').trim();
+      } else {
+        this.showOperationError(isEn ? 'Scan unavailable on this device' : '当前设备暂不支持系统扫码');
+        return;
+      }
       if (scannedText.length === 0) {
         return;
       }
@@ -230,7 +239,7 @@ export struct ProfilesMainView {
       if (intent.kind === 'share_uris') {
         const currentProf: ProfileSubscriptionModel | null = this.store.getCurrentProfile();
         if (currentProf !== null) {
-          const err: string = this.store.importUriTextToProfile(currentProf.id, 'prepend', intent.content);
+          const err: string = await this.store.importUriTextToProfileAsync(currentProf.id, 'prepend', intent.content);
           this.showOperationError(err.length === 0
             ? (isEn ? 'Imported scanned node into active profile' : '已将扫码节点导入当前配置')
             : err);
@@ -269,6 +278,133 @@ export struct ProfilesMainView {
     }
     const hrs: number = Math.max(1, Math.round(prof.autoUpdateIntervalMinutes / 60));
     return isEn ? `Auto ${hrs}h` : `自动 ${hrs}h`;
+  }
+
+  private intervalOptions(prof: ProfileSubscriptionModel): number[] {
+    const options: number[] = [0, 720, 1440, 4320];
+    const current: number = prof.autoUpdateIntervalMinutes;
+    if (prof.autoUpdate && current > 0 && !options.includes(current)) {
+      options.push(current);
+      options.sort((a: number, b: number): number => a - b);
+    }
+    return options;
+  }
+
+  @Builder
+  intervalHint(prof: ProfileSubscriptionModel, minutes: number) {
+    Row({ space: 6 }) {
+      Text((this.store.localeLang === 'en_US' ? 'Provider suggests ' : '服务端建议周期 · ') +
+        ProfileSummary.interval(minutes, this.store.localeLang === 'en_US'))
+        .fontSize(TypeScale.CAPTION).fontColor(this.palette.onSurfaceVariant).layoutWeight(1)
+      if (prof.autoUpdate && prof.autoUpdateIntervalMinutes === minutes) {
+        Text(this.store.localeLang === 'en_US' ? 'In use' : '已采用')
+          .fontSize(TypeScale.CAPTION).fontColor(this.palette.primaryText)
+      } else {
+        Button(prof.autoUpdate ? (this.store.localeLang === 'en_US' ? 'Use interval' : '采用建议') :
+          (this.store.localeLang === 'en_US' ? 'Enable and use' : '开启并采用'))
+          .fontSize(TypeScale.CAPTION).height(34).padding({ left: 10, right: 10 })
+          .fontColor(this.palette.primaryText).backgroundColor(this.palette.primarySoft)
+          .enabled(!prof.isUpdating)
+          .clickEffect(LexiMotion.press(this.reduceMotion || prof.isUpdating))
+          .onClick((): void => {
+            if (!this.store.useSuggestedInterval(prof.id, minutes)) {
+              this.showOperationError(this.store.localeLang === 'en_US' ? 'Suggestion changed. Check again.' :
+                '建议周期已变更，请重新查看。');
+            }
+          })
+      }
+    }.width('100%')
+  }
+
+  private updateAll(retry: boolean = false): void {
+    this.profilesScroller.scrollEdge(Edge.Top);
+    this.store.updateAllSubscriptionsAsync(retry);
+  }
+
+  private batch(): SubscriptionBatch | null {
+    return this.localTick >= 0 ? this.store.subscriptionUpdates.progress : null;
+  }
+
+  private retryCount(): number {
+    return this.localTick >= 0 ? this.store.subscriptionUpdates.failedCount : 0;
+  }
+
+  private updateIssue(id: string): string {
+    const item: SubscriptionFailure | undefined = this.store.subscriptionUpdates.failure(id);
+    if (!item) { return ''; }
+    const en: boolean = this.store.localeLang === 'en_US';
+    const prefix: string = item.scheduled ? (en ? 'Auto update failed' : '自动更新失败') :
+      (en ? 'Update failed' : '更新失败');
+    const status: string = item.httpStatus ? ' · HTTP ' + item.httpStatus : '';
+    return ProfileSummary.dateTime(item.time).slice(11) + '  ' + prefix + status + ' · ' + SubscriptionUpdates.describe(item.issue, en);
+  }
+
+  private batchCount(): number {
+    const b: SubscriptionBatch | null = this.batch();
+    return b ? b.updated + b.failed + b.skipped : 0;
+  }
+
+  private batchTitle(): string {
+    const b: SubscriptionBatch | null = this.batch();
+    if (!b) { return ''; }
+    const en: boolean = this.store.localeLang === 'en_US';
+    if (!b.total) { return en ? 'No remote subscriptions to update' : '没有可更新的远程订阅'; }
+    if (b.stopped && b.running) { return en ? 'Finishing current updates…' : '正在等待已开始的更新完成…'; }
+    const label: string = b.running ? (en ? 'Updating' : '正在更新') :
+      (b.stopped ? (en ? 'Stopped' : '已停止') : (en ? 'Update results' : '更新结果'));
+    return label + '  ' + (b.running ? this.batchCount() : b.updated + b.failed) + ' / ' + b.total;
+  }
+
+  private batchSummary(): string {
+    const b: SubscriptionBatch | null = this.batch();
+    if (!b) { return ''; }
+    const en: boolean = this.store.localeLang === 'en_US';
+    const counts: string[] = [b.updated + (en ? ' updated' : ' 成功'), b.failed + (en ? ' failed' : ' 失败')];
+    if (b.active > 0) { counts.push(b.active + (en ? ' active' : ' 进行中')); }
+    if (b.skipped > 0) { counts.push(b.skipped + (en ? ' skipped' : ' 跳过')); }
+    return counts.join('  ·  ');
+  }
+
+  @Builder
+  updatePanel() {
+    Column({ space: 10 }) {
+      Row({ space: 10 }) {
+        Text(this.batchTitle()).fontSize(TypeScale.BODY).fontWeight(FontWeight.Bold)
+          .fontColor(this.palette.onSurface).layoutWeight(1)
+        if (this.batch()?.running) {
+          Button(this.store.localeLang === 'en_US' ? 'Stop queue' : '停止排队')
+            .fontSize(TypeScale.CAPTION).height(34).fontColor(this.palette.onSurface)
+            .backgroundColor(this.palette.block).enabled(!this.batch()?.stopped)
+            .clickEffect(LexiMotion.press(this.reduceMotion))
+            .onClick((): void => { this.store.subscriptionUpdates.stop(); this.localTick++; })
+        } else {
+          Button(this.store.localeLang === 'en_US' ? 'Dismiss' : '收起结果')
+            .fontSize(TypeScale.CAPTION).height(34).fontColor(this.palette.onSurface)
+            .backgroundColor(this.palette.block)
+            .clickEffect(LexiMotion.press(this.reduceMotion))
+            .onClick((): void => { this.store.subscriptionUpdates.dismiss(); this.localTick++; })
+        }
+      }.width('100%')
+      if (this.batch()?.running) {
+        Progress({ value: this.batchCount(), total: this.batch()?.total ?? 1, type: ProgressType.Linear })
+          .color(this.palette.primary).backgroundColor(this.palette.block).width('100%')
+      }
+      if (this.batch()?.total) {
+        Row({ space: 10 }) {
+          Text(this.batchSummary()).fontSize(TypeScale.CAPTION).fontColor(this.palette.onSurfaceVariant).layoutWeight(1)
+          if (!this.batch()?.running && this.retryCount() > 0) {
+            Button((this.store.localeLang === 'en_US' ? 'Retry failed' : '重试失败项') + ' (' + this.retryCount() + ')')
+              .fontSize(TypeScale.CAPTION).height(34).fontColor(this.palette.primaryText)
+              .backgroundColor(this.palette.primarySoft)
+              .clickEffect(LexiMotion.press(this.reduceMotion))
+              .onClick((): void => { this.updateAll(true); })
+          }
+        }.width('100%')
+      }
+    }.width('100%').backgroundColor(this.palette.card)
+      .border({ width: 0.5, color: this.palette.cardBorder })
+      .padding(16).borderRadius(Radius.L)
+      .transition(LexiMotion.panel(this.reduceMotion))
   }
 
   private updateProfile(profileId: string): void {
@@ -351,7 +487,14 @@ export struct ProfilesMainView {
       : `${this.store.profiles.length} 份配置 · 当前：${current !== null ? current.label : '未选择'}`;
   }
 
+  private consumeAddRequest(): void {
+    if (!this.addRequested) { return; }
+    if (this.activeModal === 'none' && !this.detailsOpened) { this.openAddProfileModal(); }
+    this.addRequested = false;
+  }
+
   private openAddProfileModal(): void {
+    this.bulkImportOpen = false;
     this.newProfileName = '';
     this.newProfileUrl = '';
     this.newProfileFileYaml = '';
@@ -366,183 +509,105 @@ export struct ProfilesMainView {
     return _tick >= 0 && this.store.currentProfileId === id;
   }
 
-  private openModal(modal: 'add' | 'yamlEditor' | 'overrides' | 'proxiesEditor'): void {
+  private modalBusy: boolean = false;
+
+  private closeModal(): void {
+    if (this.isSubmittingProfile) { return; }
+    if (this.activeModal === 'add' && this.bulkImportOpen) {
+      if (this.modalBusy) {
+        this.showOperationError(this.store.localeLang === 'en_US' ? 'Wait for the current downloads to finish.' :
+          '请等待当前下载完成，可先停止排队项。');
+      } else {
+        this.bulkImportOpen = false;
+      }
+      return;
+    }
+    if (this.modalBusy) {
+      this.showOperationError(this.store.localeLang === 'en_US' ? 'Applying the update…' : '正在应用更新…');
+      return;
+    }
+    if ((this.activeModal === 'yamlEditor' || this.activeModal === 'proxiesEditor') && this.editorDirty) {
+      const en: boolean = this.store.localeLang === 'en_US';
+      this.getUIContext().showAlertDialog(PresentationStyle.discard(this.palette, en,
+        en ? 'Your edits will be lost if you close this editor.' : '退出编辑器将丢失这次未保存的修改。',
+        (): void => {
+          this.editorDirty = false;
+          this.activeModal = 'none';
+        }));
+      return;
+    }
+    this.activeModal = 'none';
+  }
+
+  private openModal(modal: ProfileDestination): void {
+    this.modalBusy = false;
     this.renderedModal = modal;
     this.activeModal = modal;
   }
 
   private openYamlEditorFor(prof: ProfileSubscriptionModel): void {
     this.editingProfileId = prof.id;
-    this.yamlDraftText = prof.yamlContent;
-    const check: ParsedYamlSummary = YamlProfileParser.parseYaml(this.yamlDraftText);
-    this.yamlIsValid = check.valid;
-    this.yamlValidationMsg = check.valid
-      ? `${check.proxiesCount} 代理 · ${check.groupsCount} 策略组 · ${check.rulesCount} 规则`
-      : check.errorMessage;
+    this.editorDirty = false;
     this.openModal('yamlEditor');
   }
 
   private openProxiesEditorFor(prof: ProfileSubscriptionModel): void {
     this.editingProfileId = prof.id;
-    this.editorPrependNodes = [];
-    this.editorAppendNodes = [];
-    this.editorDeleteNames = [];
-    this.editorSearchText = '';
-    this.editorStatusMsg = '';
-    this.editorOriginalNodes = ClashUriParser.listProfileProxyBlocks(prof.yamlContent);
+    this.editorDirty = false;
     this.openModal('proxiesEditor');
   }
 
-  private addNodesToProxiesEditor(entries: ClashProxyEntry[], insertPosition: 'prepend' | 'append'): void {
-    const existingNames: Set<string> = new Set<string>();
-    for (let i: number = 0; i < this.editorPrependNodes.length; i++) { existingNames.add(this.editorPrependNodes[i].name); }
-    for (let i: number = 0; i < this.editorAppendNodes.length; i++) { existingNames.add(this.editorAppendNodes[i].name); }
-    for (let i: number = 0; i < this.editorOriginalNodes.length; i++) { existingNames.add(this.editorOriginalNodes[i].name); }
-
-    const deduped: ClashProxyEntry[] = [];
-    for (let i: number = 0; i < entries.length; i++) {
-      const e: ClashProxyEntry = entries[i];
-      if (!existingNames.has(e.name)) {
-        existingNames.add(e.name);
-        deduped.push(e);
-      }
-    }
-    if (deduped.length === 0) {
-      this.editorStatusMsg = '节点名称与当前列表重复';
-      return;
-    }
-    if (insertPosition === 'prepend') {
-      this.editorPrependNodes = deduped.concat(this.editorPrependNodes);
-      this.editorStatusMsg = `已前置添加 ${deduped.length} 个节点（点击右上角保存生效）`;
-    } else {
-      this.editorAppendNodes = this.editorAppendNodes.concat(deduped);
-      this.editorStatusMsg = `已后置添加 ${deduped.length} 个节点（点击右上角保存生效）`;
-    }
+  private newNodeDestination(): NodeDestination {
+    const name: string = this.newProfileName.trim();
+    return {
+      label: name || (this.store.localeLang === 'en_US' ? 'New profile' : '新建配置'),
+      reserved: ['Proxy', 'Auto'],
+      current: (): boolean => this.activeModal === 'add' && this.addProfileTab === 'node' &&
+        name === this.newProfileName.trim() && !this.isSubmittingProfile
+    };
   }
 
-  private moveEditorSequenceNode(isPrepend: boolean, idx: number, delta: number): void {
-    const src: ClashProxyEntry[] = isPrepend ? this.editorPrependNodes.slice() : this.editorAppendNodes.slice();
-    const nextIdx: number = idx + delta;
-    if (idx < 0 || idx >= src.length || nextIdx < 0 || nextIdx >= src.length) {
-      return;
-    }
-    const moved: ClashProxyEntry = src.splice(idx, 1)[0];
-    src.splice(nextIdx, 0, moved);
-    if (isPrepend) {
-      this.editorPrependNodes = src;
-    } else {
-      this.editorAppendNodes = src;
-    }
-  }
-
-  private removeEditorAddedNode(isPrepend: boolean, nodeName: string): void {
-    if (isPrepend) {
-      this.editorPrependNodes = this.editorPrependNodes.filter((item: ClashProxyEntry): boolean => item.name !== nodeName);
-    } else {
-      this.editorAppendNodes = this.editorAppendNodes.filter((item: ClashProxyEntry): boolean => item.name !== nodeName);
-    }
-  }
-
-  private toggleDeleteOriginalNode(name: string): void {
-    if (this.editorDeleteNames.includes(name)) {
-      this.editorDeleteNames = this.editorDeleteNames.filter((n: string): boolean => n !== name);
-    } else {
-      this.editorDeleteNames = this.editorDeleteNames.concat([name]);
-    }
-  }
-
-  private saveProxiesEditor(): void {
-    const err: string = this.store.applyProfileProxiesEdit(
-      this.editingProfileId,
-      this.editorPrependNodes,
-      this.editorAppendNodes,
-      this.editorDeleteNames
-    );
-    if (err.length > 0) {
-      this.editorStatusMsg = err;
-      return;
-    }
-    this.activeModal = 'none';
-    try {
-      this.getUIContext().getPromptAction().showToast({ message: '节点列表已保存', duration: 1600 });
-    } catch (_toastErr) {
-      // ignore
-    }
-  }
-
-  private filteredPrependNodes(): ClashProxyEntry[] {
-    const kw: string = this.editorSearchText.trim().toLowerCase();
-    return this.editorPrependNodes.filter((item: ClashProxyEntry): boolean =>
-      kw.length === 0 || item.name.toLowerCase().includes(kw) || item.type.toLowerCase().includes(kw)
-    );
-  }
-
-  private filteredOriginalNodes(): ClashProfileProxyItem[] {
-    const kw: string = this.editorSearchText.trim().toLowerCase();
-    return this.editorOriginalNodes.filter((item: ClashProfileProxyItem): boolean =>
-      kw.length === 0 || item.name.toLowerCase().includes(kw) || item.protocol.toLowerCase().includes(kw)
-    );
-  }
-
-  private filteredAppendNodes(): ClashProxyEntry[] {
-    const kw: string = this.editorSearchText.trim().toLowerCase();
-    return this.editorAppendNodes.filter((item: ClashProxyEntry): boolean =>
-      kw.length === 0 || item.name.toLowerCase().includes(kw) || item.type.toLowerCase().includes(kw)
-    );
-  }
-
-  private async submitSingleNodeProfile(entries: ClashProxyEntry[]): Promise<void> {
-    if (this.isSubmittingProfile || entries.length === 0) {
-      return;
-    }
+  private async submitSingleNodeProfile(entries: ClashProxyEntry[]): Promise<string> {
+    const english: boolean = this.store.localeLang === 'en_US';
+    const failed: string = english ? 'Could not create this profile.' : '无法创建配置。';
+    if (this.isSubmittingProfile || !entries.length) { return failed; }
     this.isSubmittingProfile = true;
     this.submitErrorText = '';
-    const generatedYaml: string = ClashUriParser.buildCompleteYamlFromEntries(entries);
-    const autoLabel: string = this.newProfileName.trim().length > 0
-      ? this.newProfileName.trim()
-      : (entries.length === 1 ? entries[0].name : `节点配置 ${this.store.profiles.length + 1}`);
-    const err: string = await this.store.addNewProfile(autoLabel, '', 'file', generatedYaml);
-    this.isSubmittingProfile = false;
-    if (err.length > 0) {
-      this.submitErrorText = err;
-      return;
-    }
-    this.activeModal = 'none';
-  }
-
-  private getUsageRatio(prof: ProfileSubscriptionModel): number {
-    if (prof.totalBytes <= 0) {
-      return 0;
-    }
-    return Math.min(1.0, Math.max(0.0, (prof.usedUploadBytes + prof.usedDownloadBytes) / prof.totalBytes));
-  }
-
-  private getExpireDaysText(prof: ProfileSubscriptionModel): string {
-    if (prof.expireTimestamp <= 0) {
-      return prof.sourceType === 'custom' ? '自定义' : prof.sourceType === 'url' ? '远程' : '本地';
-    }
-    const days: number = Math.max(0, Math.round((prof.expireTimestamp - Date.now() / 1000) / 86400));
-    return `${days} ${I18n.t('daysLeft', this.store.localeLang)}`;
-  }
-
-  private addPresetRule(ruleType: string, payload: string, targetGroup: string): void {
-    this.store.overrideRules.unshift({
-      id: 'or_' + Date.now() + '_' + Math.floor(Math.random() * 100),
-      ruleType: ruleType,
-      payload: payload,
-      targetGroup: targetGroup,
-      noResolve: ruleType === 'IP-CIDR' || ruleType === 'GEOIP',
-      enabled: true
-    });
-    this.store.applyNetworkSettings();
     try {
-      this.getUIContext().getPromptAction().showToast({
-        message: `已添加规则: ${ruleType},${payload},${targetGroup}`,
-        duration: 1400
-      });
-    } catch (e) {
-      // ignore
+      const generatedYaml: string = ClashUriParser.buildCompleteYamlFromEntries(entries);
+      const autoLabel: string = this.newProfileName.trim() ||
+        (entries.length === 1 ? entries[0].name : (english ? 'Nodes ' : '节点配置 ') + (this.store.profiles.length + 1));
+      const err: string = await this.store.addNewProfile(autoLabel, '', 'file', generatedYaml);
+      if (!err) { this.activeModal = 'none'; }
+      return err;
+    } catch (_error) {
+      return failed;
+    } finally {
+      this.isSubmittingProfile = false;
     }
+  }
+
+  private cardKey(p: ProfileSubscriptionModel): string {
+    return [p.id, p.label, this.store.localeLang, this.isCurrentProfileReactive(p.id), p.lastUpdatedText,
+      p.lastUpdatedTimestamp, p.lastEditedTimestamp, ProfileSummary.subtitle(p, this.store.localeLang === 'en_US'),
+      p.isUpdating, this.store.pendingProfileId === p.id, this.store.subscriptionUpdates.failure(p.id)?.time, p.proxiesCount, p.groupsCount, p.rulesCount,
+      p.updateChannel, p.autoUpdate, p.autoUpdateIntervalMinutes, p.suggestedIntervalMinutes, p.usageReported,
+      p.usedUploadBytes, p.usedDownloadBytes, p.totalBytes].join('_');
+  }
+
+  @Builder
+  detailsSheet() {
+    ProfileDetails({
+      profileId: this.detailsProfileId, english: this.store.localeLang === 'en_US', palette: this.palette,
+      onRegister: (request: () => void): void => { this.requestDetailsClose = request; },
+      onClose: (): void => { this.detailsOpened = false; },
+      onCompare: (versionId: number): void => {
+        this.editingProfileId = this.detailsProfileId;
+        this.previewVersionId = versionId;
+        this.detailsOpened = false;
+        this.openModal('preview');
+      }
+    })
   }
 
   private async submitAddProfile(): Promise<void> {
@@ -551,11 +616,11 @@ export struct ProfilesMainView {
     }
     this.submitErrorText = '';
     if (this.newProfileSourceKind === 'url' && this.newProfileUrl.trim().length === 0) {
-      this.submitErrorText = '请输入配置 URL';
+      this.submitErrorText = this.store.localeLang === 'en_US' ? 'Enter a subscription URL.' : '请输入订阅链接';
       return;
     }
     if (this.newProfileSourceKind === 'file' && this.newProfileFileYaml.trim().length === 0) {
-      this.submitErrorText = '请输入或粘贴配置内容';
+      this.submitErrorText = this.store.localeLang === 'en_US' ? 'Enter or paste your configuration.' : '请输入或粘贴配置内容';
       return;
     }
 
@@ -581,10 +646,15 @@ export struct ProfilesMainView {
       ? modalName
       : (this.activeModal === 'none' ? this.renderedModal : this.activeModal);
     if (modalKey === 'add') {
+      if (this.bulkImportOpen) { return this.store.localeLang === 'en_US' ? 'Add subscriptions' : '批量添加订阅'; }
       return this.store.localeLang === 'en_US' ? 'Add Profile' : '添加配置';
     }
     if (modalKey === 'proxiesEditor') {
       return this.store.localeLang === 'en_US' ? 'Edit Nodes' : '编辑节点';
+    }
+    if (modalKey === 'preview') {
+      if (this.previewVersionId > 0) { return this.store.localeLang === 'en_US' ? 'Review restore' : '预览恢复'; }
+      return this.store.localeLang === 'en_US' ? 'Preview Update' : '预览更新';
     }
     if (modalKey === 'yamlEditor') {
       return this.store.localeLang === 'en_US' ? 'Edit YAML' : '编辑 YAML';
@@ -601,8 +671,9 @@ export struct ProfilesMainView {
       Row({ space: 10 }) {
         Column({ space: 4 }) {
           Text(I18n.t('profiles', this.store.localeLang))
-            .fontSize(TypeScale.NUMBER)
+            .fontSize(TypeScale.PAGE)
             .fontWeight(FontWeight.Bold)
+            .letterSpacing(TypeScale.TRACKING_DISPLAY)
             .fontColor(this.palette.onSurface)
             .maxLines(1)
           Text(this.profilesSubtitle())
@@ -625,8 +696,9 @@ export struct ProfilesMainView {
               text: this.profileSearchKeyword
             })
               .id('workspace-search-profiles')
+              .enableKeyboardOnFocus(false)
               .layoutWeight(1)
-              .height(42)
+              .height(40)
               .fontSize(TypeScale.SUB)
               .padding({ left: 0, right: 8 })
               .fontColor(this.palette.onSurface)
@@ -638,84 +710,97 @@ export struct ProfilesMainView {
               })
           }
           .width(WorkspaceLayout.searchWidth(this.bodyWidth(), this.titleButtonWidth))
-          .height(42)
-          .backgroundColor(this.palette.card)
-          .borderRadius(21)
+          .height(40)
+          .borderRadius(20)
+          .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
+          .systemMaterial(ImmersiveTitleStyle.searchMaterial(this.palette, this.liquidGlassEnabled))
         }
 
         if (deviceInfo.deviceType !== '2in1') {
-          Button({ type: ButtonType.Circle }) {
+          Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
             SymbolGlyph($r('sys.symbol.line_viewfinder'))
               .fontSize(17)
-              .fontColor([this.palette.onSurface])
+              .fontColor([ImmersiveTitleStyle.iconForeground(this.palette, this.liquidGlassEnabled, false)])
           }
           .width(40)
           .height(40)
           .padding(0)
-          .backgroundColor(this.palette.card)
+          .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
+          .systemMaterial(ImmersiveTitleStyle.material(
+            this.palette, this.liquidGlassEnabled, false, this.reduceMotion
+          ))
           .hoverEffect(HoverEffect.Highlight)
           .accessibilityText(this.store.localeLang === 'en_US' ? 'Scan QR Code' : '扫码导入')
+          .clickEffect(ImmersiveTitleStyle.pressEffect(this.liquidGlassEnabled, this.reduceMotion, 'icon'))
           .onClick((): void => {
             this.scanQrToImportAsync(false);
           })
         }
 
-        Button({ type: ButtonType.Circle }) {
+        Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           SymbolGlyph($r('sys.symbol.folder'))
             .fontSize(17)
-            .fontColor([this.palette.onSurface])
+            .fontColor([ImmersiveTitleStyle.iconForeground(this.palette, this.liquidGlassEnabled, false)])
         }
         .width(40)
         .height(40)
         .padding(0)
-        .backgroundColor(this.palette.card)
+        .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
+        .systemMaterial(ImmersiveTitleStyle.material(
+          this.palette, this.liquidGlassEnabled, false, this.reduceMotion
+        ))
         .hoverEffect(HoverEffect.Highlight)
         .accessibilityText(this.store.localeLang === 'en_US' ? 'Import Local File' : '选取本地文件')
+        .clickEffect(ImmersiveTitleStyle.pressEffect(this.liquidGlassEnabled, this.reduceMotion, 'icon'))
         .onClick((): void => {
           this.pickLocalYamlFileAsync(false);
         })
 
         if (this.hasProfilesReactive()) {
-          Button({ type: ButtonType.Circle }) {
+          Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
             SymbolGlyph($r('sys.symbol.arrow_clockwise'))
               .fontSize(17)
-              .fontColor([this.palette.onSurface])
+              .fontColor([ImmersiveTitleStyle.iconForeground(this.palette, this.liquidGlassEnabled, false)])
           }
           .width(40)
           .height(40)
           .padding(0)
-          .backgroundColor(this.palette.card)
+          .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
+          .systemMaterial(ImmersiveTitleStyle.material(
+            this.palette, this.liquidGlassEnabled, false, this.reduceMotion
+          ))
           .hoverEffect(HoverEffect.Highlight)
           .accessibilityText(this.store.localeLang === 'en_US' ? 'Update All' : '更新全部订阅')
+          .clickEffect(ImmersiveTitleStyle.pressEffect(this.liquidGlassEnabled, this.reduceMotion, 'icon'))
           .onClick((): void => {
-            for (let i = 0; i < this.store.profiles.length; i++) {
-              if (this.store.profiles[i].sourceType === 'url') {
-                this.updateProfile(this.store.profiles[i].id);
-              }
+            this.updateAll();
+          })
+
+          Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+            Row({ space: 6 }) {
+              SymbolGlyph($r('sys.symbol.plus'))
+                .fontSize(15)
+                .fontColor([ImmersiveTitleStyle.iconForeground(this.palette, this.liquidGlassEnabled, true)])
+              Text(this.store.localeLang === 'en_US' ? 'Add Profile' : '添加配置')
+                .fontSize(TypeScale.SUB)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(ImmersiveTitleStyle.foreground(this.palette, this.liquidGlassEnabled, true))
             }
+            .padding({ left: 15, right: 15 })
+          }
+          .id('workspace-primary-action-2')
+          .height(40)
+          .borderRadius(20)
+          .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, true))
+          .systemMaterial(ImmersiveTitleStyle.material(
+            this.palette, this.liquidGlassEnabled, true, this.reduceMotion
+          ))
+          .hoverEffect(HoverEffect.Highlight)
+          .clickEffect(ImmersiveTitleStyle.pressEffect(this.liquidGlassEnabled, this.reduceMotion))
+          .onClick((): void => {
+            this.openAddProfileModal();
           })
         }
-
-        Button({ type: ButtonType.Normal }) {
-          Row({ space: 6 }) {
-            SymbolGlyph($r('sys.symbol.plus'))
-              .fontSize(15)
-              .fontColor([this.palette.onPrimary])
-            Text(this.store.localeLang === 'en_US' ? 'Add Profile' : '添加配置')
-              .fontSize(TypeScale.SUB)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.onPrimary)
-          }
-          .padding({ left: 16, right: 16 })
-        }
-        .id('workspace-primary-action-2')
-        .height(42)
-        .borderRadius(21)
-        .backgroundColor(this.palette.primary)
-        .hoverEffect(HoverEffect.Highlight)
-        .onClick((): void => {
-          this.openAddProfileModal();
-        })
       }
       .width('100%')
       .height('100%')
@@ -727,252 +812,228 @@ export struct ProfilesMainView {
     } else {
       Row({ space: 10 }) {
         Text(I18n.t('profiles', this.store.localeLang))
-          .fontSize(TypeScale.NUMBER)
+          .fontSize(TypeScale.PAGE).maxFontScale(1.35).maxLines(1)
+          .minFontSize(TypeScale.HEADLINE).maxFontSize(TypeScale.PAGE)
           .fontWeight(FontWeight.Bold)
+          .letterSpacing(TypeScale.TRACKING_DISPLAY)
           .fontColor(this.palette.onSurface)
           .layoutWeight(1)
 
-        Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.line_viewfinder'))
-            .fontSize(17)
-            .fontColor([this.palette.onSurface])
-        }
-        .width(36)
-        .height(36)
-        .borderRadius(18)
-        .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
-        .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, false))
-        .accessibilityText(this.store.localeLang === 'en_US' ? 'Scan QR Code' : '扫码导入')
-        .onClick((): void => {
-          this.scanQrToImportAsync(false);
-        })
-
-        Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.folder'))
-            .fontSize(17)
-            .fontColor([this.palette.onSurface])
-        }
-        .width(36)
-        .height(36)
-        .borderRadius(18)
-        .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
-        .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, false))
-        .accessibilityText(this.store.localeLang === 'en_US' ? 'Import Local File' : '选取本地文件')
-        .onClick((): void => {
-          this.pickLocalYamlFileAsync(false);
-        })
-
         if (this.hasProfilesReactive()) {
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+          Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+            SymbolGlyph($r('sys.symbol.line_viewfinder'))
               .fontSize(17)
-              .fontColor([this.palette.onSurface])
+              .fontColor([ImmersiveTitleStyle.iconForeground(this.palette, this.liquidGlassEnabled, false)])
           }
-          .width(36)
-          .height(36)
-          .borderRadius(18)
+          .width(38).height(38).padding(0)
+          .responseRegion({ x: -3, y: -3, width: 44, height: 44 })
           .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
-          .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, false))
+          .systemMaterial(ImmersiveTitleStyle.material(
+            this.palette, this.liquidGlassEnabled, false, this.reduceMotion
+          ))
+          .accessibilityText(this.store.localeLang === 'en_US' ? 'Scan QR Code' : '扫码导入')
+          .clickEffect(ImmersiveTitleStyle.pressEffect(this.liquidGlassEnabled, this.reduceMotion, 'icon'))
           .onClick((): void => {
-            for (let i = 0; i < this.store.profiles.length; i++) {
-              if (this.store.profiles[i].sourceType === 'url') {
-                this.updateProfile(this.store.profiles[i].id);
-              }
-            }
+            this.scanQrToImportAsync(false);
           })
 
-          Stack({ alignContent: Alignment.Center }) {
+          Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+            SymbolGlyph($r('sys.symbol.folder'))
+              .fontSize(17)
+              .fontColor([ImmersiveTitleStyle.iconForeground(this.palette, this.liquidGlassEnabled, false)])
+          }
+          .width(38).height(38).padding(0)
+          .responseRegion({ x: -3, y: -3, width: 44, height: 44 })
+          .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
+          .systemMaterial(ImmersiveTitleStyle.material(
+            this.palette, this.liquidGlassEnabled, false, this.reduceMotion
+          ))
+          .accessibilityText(this.store.localeLang === 'en_US' ? 'Import Local File' : '选取本地文件')
+          .clickEffect(ImmersiveTitleStyle.pressEffect(this.liquidGlassEnabled, this.reduceMotion, 'icon'))
+          .onClick((): void => {
+            this.pickLocalYamlFileAsync(false);
+          })
+
+          Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+            SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+              .fontSize(17)
+              .fontColor([ImmersiveTitleStyle.iconForeground(this.palette, this.liquidGlassEnabled, false)])
+          }
+          .width(38).height(38).padding(0)
+          .responseRegion({ x: -3, y: -3, width: 44, height: 44 })
+          .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, false))
+          .systemMaterial(ImmersiveTitleStyle.material(
+            this.palette, this.liquidGlassEnabled, false, this.reduceMotion
+          ))
+          .accessibilityText(this.store.localeLang === 'en_US' ? 'Update All' : '更新全部订阅')
+          .clickEffect(ImmersiveTitleStyle.pressEffect(this.liquidGlassEnabled, this.reduceMotion, 'icon'))
+          .onClick((): void => {
+            this.updateAll();
+          })
+
+          Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
             SymbolGlyph($r('sys.symbol.plus'))
               .fontSize(17)
-              .fontColor([ImmersiveTitleStyle.foreground(this.palette, this.liquidGlassEnabled, true)])
+              .fontColor([ImmersiveTitleStyle.iconForeground(this.palette, this.liquidGlassEnabled, true)])
           }
-          .width(36)
-          .height(36)
-          .borderRadius(18)
+          .width(38).height(38).padding(0)
+          .responseRegion({ x: -3, y: -3, width: 44, height: 44 })
           .backgroundColor(ImmersiveTitleStyle.background(this.palette, this.liquidGlassEnabled, true))
-          .systemMaterial(ImmersiveTitleStyle.material(this.palette, this.liquidGlassEnabled, true))
+          .systemMaterial(ImmersiveTitleStyle.material(
+            this.palette, this.liquidGlassEnabled, true, this.reduceMotion
+          ))
+          .accessibilityText(this.store.localeLang === 'en_US' ? 'Add Profile' : '添加配置')
+          .clickEffect(ImmersiveTitleStyle.pressEffect(this.liquidGlassEnabled, this.reduceMotion, 'icon'))
           .onClick((): void => {
             this.openAddProfileModal();
           })
         }
       }
       .width('100%')
-      .padding({ left: 18, right: 18 })
+      .padding({ left: 16, right: 16 })
       .alignItems(VerticalAlign.Center)
     }
   }
 
   @Builder
   modalHeader(modalName: string) {
-    Row({ space: 10 }) {
-      ImmersiveBackButton({
-        palette: this.palette,
-        immersiveEnabled: this.liquidGlassEnabled,
-        onBack: (): void => {
-          this.activeModal = 'none';
-        }
-      })
+    DetailTitleBar({
+      palette: this.palette, immersive: this.liquidGlassEnabled,
+      english: this.store.localeLang === 'en_US',
+      titleText: this.getActiveHeaderTitle(modalName),
+      onBack: (): void => { this.closeModal(); }
+    })
+  }
 
-      Text(this.getActiveHeaderTitle(modalName))
-        .fontSize(TypeScale.NUMBER)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.palette.onSurface)
-        .layoutWeight(1)
+  @Builder
+  profileAction(label: string, enabled: boolean, action: () => void, paired: boolean = false) {
+    Button({ type: ButtonType.Normal }) {
+      Text(label).fontSize(TypeScale.SUB).fontWeight(FontWeight.Medium)
+        .textAlign(TextAlign.Center).fontColor(this.palette.primaryText)
     }
-    .width('100%')
-    .padding({ left: 18, right: 18 })
-    .alignItems(VerticalAlign.Center)
+    .constraintSize({
+      minWidth: paired && this.windowWidthVp < 246 * this.fontScale ? '48%' : 52,
+      minHeight: 44
+    }).flexGrow(1)
+    .padding({ left: 8, right: 8, top: 8, bottom: 8 })
+    .backgroundColor(Color.Transparent).borderRadius(Radius.S)
+    .enabled(enabled)
+    .clickEffect(LexiMotion.press(this.reduceMotion || !enabled))
+    .onClick(action)
   }
 
   @Builder
   profileCardItem(prof: ProfileSubscriptionModel) {
     Column({ space: 12 }) {
-      Row({ space: 12 }) {
+      Row({ space: 10 }) {
         Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph(prof.sourceType === 'url'
-            ? $r('sys.symbol.link')
-            : prof.sourceType === 'custom'
-              ? $r('sys.symbol.doc_plaintext')
-              : $r('sys.symbol.folder'))
-            .fontSize(18)
-            .fontColor([this.isCurrentProfileReactive(prof.id) ? this.palette.primary : this.palette.onSurfaceVariant])
+          if (this.store.pendingProfileId === prof.id) {
+            LoadingProgress().width(22).height(22).color(this.palette.primaryText)
+              .accessibilityText(this.store.localeLang === 'en_US' ? 'Switching profile' : '正在切换配置')
+          } else if (this.isCurrentProfileReactive(prof.id)) {
+            SymbolGlyph($r('sys.symbol.checkmark')).fontSize(19).fontWeight(FontWeight.Bold)
+              .fontColor([this.palette.onPrimary]).maxFontScale(1.35)
+              .accessibilityText(this.store.localeLang === 'en_US' ? 'Current profile' : '当前配置')
+          } else {
+            SymbolGlyph(prof.sourceType === 'url' ? $r('sys.symbol.link') :
+              (prof.sourceType === 'custom' ? $r('sys.symbol.doc_plaintext') : $r('sys.symbol.folder')))
+              .fontSize(18).maxFontScale(1.35).fontColor([this.palette.onSurfaceVariant])
+          }
         }
-        .width(40)
-        .height(40)
-        .borderRadius(Radius.M)
-        .backgroundColor(this.isCurrentProfileReactive(prof.id) ? this.palette.primarySoft : this.palette.block)
+        .width(36).height(36).borderRadius(18)
+        .backgroundColor(this.store.pendingProfileId === prof.id ? this.palette.primarySoft :
+          (this.isCurrentProfileReactive(prof.id) ? this.palette.primary : this.palette.block))
 
         Column({ space: 4 }) {
-          Row({ space: 6 }) {
-            Text(prof.label)
-              .fontSize(TypeScale.HEADLINE)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette.onSurface)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-
-            Text(prof.sourceType === 'url' ? '远程' : prof.sourceType === 'custom' ? '自定义' : '本地')
-              .fontSize(TypeScale.MICRO)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.onSurfaceVariant)
-              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-              .backgroundColor(this.palette.block)
-              .borderRadius(Radius.XS)
-          }
-          .alignItems(VerticalAlign.Center)
-
-          Text(`${prof.lastUpdatedText} · ${this.getExpireDaysText(prof)}`)
+          Text(prof.label)
+            .fontSize(TypeScale.HEADLINE).fontWeight(FontWeight.Bold)
+            .letterSpacing(TypeScale.TRACKING_HEADING).fontColor(this.palette.onSurface)
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(ProfileSummary.kind(prof, this.store.localeLang === 'en_US') + ' · ' +
+            ProfileSummary.subtitle(prof, this.store.localeLang === 'en_US'))
             .fontSize(TypeScale.CAPTION)
-            .fontColor(this.palette.onSurfaceVariant)
+            .fontColor(ProfileSummary.expired(prof) ? this.palette.warn : this.palette.onSurfaceVariant)
         }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start).layoutWeight(1)
 
-        if (this.isCurrentProfileReactive(prof.id)) {
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.checkmark'))
-              .fontSize(13)
-              .fontColor([this.palette.onPrimary])
-          }
-          .width(24)
-          .height(24)
-          .borderRadius(12)
-          .backgroundColor(this.palette.primary)
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.info_circle'))
+            .fontSize(20).maxFontScale(1.35).fontColor([this.palette.onSurfaceVariant])
         }
+        .width(36).height(36).padding(0).responseRegion({ x: -4, y: -4, width: 44, height: 44 })
+        .backgroundColor(Color.Transparent)
+        .accessibilityText((this.store.localeLang === 'en_US' ? 'Profile details ' : '配置详情 ') + prof.label)
+        .clickEffect(LexiMotion.press(this.reduceMotion, 'icon'))
+        .onClick((): void => {
+          this.detailsProfileId = prof.id;
+          this.detailsOpened = true;
+        })
       }
-      .width('100%')
-      .alignItems(VerticalAlign.Center)
+      .width('100%').alignItems(VerticalAlign.Center)
 
-      if (prof.totalBytes > 0) {
-        Column({ space: 6 }) {
-          Row() {
-            Text(`${Math.round(this.getUsageRatio(prof) * 100)}% ${I18n.t('used', this.store.localeLang)}`)
-              .fontSize(TypeScale.SUB)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.onSurface)
-            Blank()
-            Text(`${ThemeManager.formatBytes(prof.usedUploadBytes + prof.usedDownloadBytes)} / ${ThemeManager.formatBytes(prof.totalBytes)}`)
-              .fontSize(TypeScale.CAPTION)
-              .fontFeature('"tnum" on')
-              .fontColor(this.palette.onSurfaceVariant)
-          }
-          .width('100%')
-
-          WavyProgressView({
-            progressRatio: this.getUsageRatio(prof),
-            activeColor: this.palette.primary,
-            trackColor: this.palette.inset,
-            revisionTick: this.revisionTick
-          })
-        }
-        .width('100%')
-        .padding({ top: 4, bottom: 2 })
-      } else {
-        Row({ space: 16 }) {
-          Column({ space: 2 }) {
-            Text(`${prof.groupsCount}`)
-              .fontSize(TypeScale.HEADLINE)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette.onSurface)
-            Text(I18n.t('proxyGroup', this.store.localeLang))
-              .fontSize(TypeScale.CAPTION)
-              .fontColor(this.palette.onSurfaceVariant)
-          }
-          .alignItems(HorizontalAlign.Start)
-
-          Column({ space: 2 }) {
-            Text(`${prof.proxiesCount}`)
-              .fontSize(TypeScale.HEADLINE)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette.onSurface)
-            Text(I18n.t('proxies', this.store.localeLang))
-              .fontSize(TypeScale.CAPTION)
-              .fontColor(this.palette.onSurfaceVariant)
-          }
-          .alignItems(HorizontalAlign.Start)
-
-          Column({ space: 2 }) {
-            Text(`${prof.rulesCount}`)
-              .fontSize(TypeScale.HEADLINE)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette.onSurface)
-            Text(I18n.t('rule', this.store.localeLang))
-              .fontSize(TypeScale.CAPTION)
-              .fontColor(this.palette.onSurfaceVariant)
-          }
-          .alignItems(HorizontalAlign.Start)
-        }
-        .width('100%')
-        .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-        .backgroundColor(this.palette.block)
-        .borderRadius(Radius.M)
-      }
+      ProfileMetricsView({
+        palette: this.palette, english: this.store.localeLang === 'en_US',
+        totalBytes: prof.totalBytes, usedBytes: prof.usedUploadBytes + prof.usedDownloadBytes,
+        hasUsage: ProfileSummary.hasUsage(prof),
+        groups: prof.groupsCount, proxies: prof.proxiesCount, rules: prof.rulesCount
+      })
 
       if (prof.sourceType === 'url') {
-        Row({ space: 6 }) {
-          Text(`${this.updateChannelLabel(prof.updateChannel)} · ${this.autoUpdateBadgeLabel(prof)}`)
-            .fontSize(TypeScale.CAPTION)
-            .fontColor(this.palette.onSurfaceVariant)
-            .layoutWeight(1)
-          Text(this.expandedPolicyProfileId === prof.id
-            ? (this.store.localeLang === 'en_US' ? 'Done' : '收起')
-            : (this.store.localeLang === 'en_US' ? 'Sync Policy' : '更新策略'))
-            .fontSize(TypeScale.CAPTION)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.primaryText)
-            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-            .backgroundColor(this.palette.primarySoft)
-            .borderRadius(Radius.S)
-            .onClick((): void => {
+        if (!prof.isUpdating && this.store.subscriptionUpdates.failure(prof.id)) {
+          Text(this.updateIssue(prof.id))
+            .fontSize(TypeScale.CAPTION).fontWeight(FontWeight.Medium).fontColor(this.palette.onWarnContainer)
+            .width('100%').padding(10).backgroundColor(this.palette.warnContainer).borderRadius(Radius.S)
+        }
+        Row({ space: 8 }) {
+          Button({ type: ButtonType.Normal }) {
+            Column({ space: 2 }) {
+              Row({ space: 5 }) {
+                Text(this.store.localeLang === 'en_US' ? 'Sync Policy' : '更新策略')
+                  .fontSize(TypeScale.SUB).fontWeight(FontWeight.Medium).fontColor(this.palette.onSurface)
+                SymbolGlyph($r('sys.symbol.chevron_down'))
+                  .rotate({ angle: this.expandedPolicyProfileId === prof.id ? 180 : 0 })
+                  .fontSize(11).maxFontScale(1.35).fontColor([this.palette.tertiaryInk])
+              }
+              Text(this.updateChannelLabel(prof.updateChannel) + ' · ' + this.autoUpdateBadgeLabel(prof))
+                .fontSize(TypeScale.CAPTION).fontColor(this.palette.onSurfaceVariant)
+            }
+            .width('100%').alignItems(HorizontalAlign.Start)
+          }
+          .layoutWeight(1).constraintSize({ minHeight: 44 })
+          .backgroundColor(Color.Transparent).borderRadius(Radius.S).padding(0)
+          .accessibilityText((this.store.localeLang === 'en_US' ? 'Sync policy ' : '更新策略 ') +
+            this.updateChannelLabel(prof.updateChannel) + ' ' + this.autoUpdateBadgeLabel(prof))
+          .accessibilitySelected(this.expandedPolicyProfileId === prof.id)
+          .clickEffect(LexiMotion.press(this.reduceMotion, 'row'))
+          .onClick((): void => {
+            LexiMotion.disclose(this.getUIContext(), this.reduceMotion, (): void => {
               this.expandedPolicyProfileId = this.expandedPolicyProfileId === prof.id ? '' : prof.id;
-            })
+            });
+          })
+
+          Button({ type: ButtonType.Normal }) {
+            Text(this.store.localeLang === 'en_US' ? 'Preview' : '预览更新')
+              .fontSize(TypeScale.SUB).fontWeight(FontWeight.Medium).fontColor(this.palette.primaryText)
+          }
+          .constraintSize({ minHeight: 36 }).padding({ left: 14, right: 14, top: 6, bottom: 6 })
+          .responseRegion({ x: 0, y: -4, width: '100%', height: 44 })
+          .backgroundColor(this.palette.primarySoft).borderRadius(18)
+          .enabled(!prof.isUpdating)
+          .clickEffect(LexiMotion.press(this.reduceMotion || prof.isUpdating))
+          .onClick((): void => {
+            this.modalBusy = false;
+            this.editingProfileId = prof.id;
+            this.previewVersionId = 0;
+            this.openModal('preview');
+          })
         }
         .width('100%')
         .alignItems(VerticalAlign.Center)
 
         if (this.expandedPolicyProfileId === prof.id) {
           Column({ space: 8 }) {
-            Row({ space: 6 }) {
+            Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
+              space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
               Text(this.store.localeLang === 'en_US' ? 'Channel' : '更新通道')
                 .fontSize(TypeScale.CAPTION)
                 .fontColor(this.palette.onSurfaceVariant)
@@ -986,6 +1047,8 @@ export struct ProfilesMainView {
                     .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                     .backgroundColor((prof.updateChannel ?? 'auto') === ch ? this.palette.primary : this.palette.block)
                     .borderRadius(Radius.S)
+                    .animation(LexiMotion.selection(this.reduceMotion))
+                    .clickEffect(LexiMotion.press(this.reduceMotion))
                     .onClick((): void => {
                       this.store.updateProfileSyncPolicy(
                         prof.id,
@@ -999,14 +1062,14 @@ export struct ProfilesMainView {
               )
             }
             .width('100%')
-            .alignItems(VerticalAlign.Center)
 
-            Row({ space: 6 }) {
+            Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
+              space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
               Text(this.store.localeLang === 'en_US' ? 'Auto' : '自动刷新')
                 .fontSize(TypeScale.CAPTION)
                 .fontColor(this.palette.onSurfaceVariant)
               ForEach(
-                [0, 720, 1440, 4320],
+                this.intervalOptions(prof),
                 (mins: number) => {
                   Text(mins === 0 ? (this.store.localeLang === 'en_US' ? 'Off' : '关闭') : `${mins / 60}h`)
                     .fontSize(TypeScale.CAPTION)
@@ -1017,6 +1080,8 @@ export struct ProfilesMainView {
                     .backgroundColor((mins === 0 ? !prof.autoUpdate : (prof.autoUpdate && prof.autoUpdateIntervalMinutes === mins))
                       ? this.palette.primary : this.palette.block)
                     .borderRadius(Radius.S)
+                    .animation(LexiMotion.selection(this.reduceMotion))
+                    .clickEffect(LexiMotion.press(this.reduceMotion))
                     .onClick((): void => {
                       this.store.updateProfileSyncPolicy(
                         prof.id,
@@ -1030,159 +1095,144 @@ export struct ProfilesMainView {
               )
             }
             .width('100%')
-            .alignItems(VerticalAlign.Center)
+            if (prof.suggestedIntervalMinutes) {
+              this.intervalHint(prof, prof.suggestedIntervalMinutes)
+            }
           }
           .width('100%')
           .padding(10)
           .backgroundColor(this.palette.inset)
           .borderRadius(Radius.M)
+          .transition(LexiMotion.panel(this.reduceMotion))
         }
       }
 
-      Row({ space: 6 }) {
-        if (prof.sourceType === 'url') {
-          Row({ space: 4 }) {
-            SymbolGlyph($r('sys.symbol.arrow_clockwise'))
-              .fontSize(12)
-              .fontColor([this.palette.onSurface])
-            Text(prof.isUpdating ? '...' : (this.store.localeLang === 'en_US' ? 'Sync' : '更新'))
-              .fontSize(TypeScale.CAPTION)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.onSurface)
+      Column() {
+        Divider().strokeWidth(0.5).color(this.palette.divider)
+        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+          if (prof.sourceType === 'url') {
+            this.profileAction(prof.isUpdating ? (this.store.localeLang === 'en_US' ? 'Syncing…' : '更新中…') :
+              (this.store.localeLang === 'en_US' ? 'Sync' : '更新'), !prof.isUpdating,
+              (): void => { this.updateProfile(prof.id); }, true)
           }
-          .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-          .backgroundColor(this.palette.block)
-          .borderRadius(Radius.M)
-          .onClick((): void => {
-            this.updateProfile(prof.id);
-          })
+          this.profileAction(this.store.localeLang === 'en_US' ? 'Nodes' : '编辑节点', true,
+            (): void => { this.openProxiesEditorFor(prof); }, prof.sourceType === 'url')
+          this.profileAction('YAML', true, (): void => { this.openYamlEditorFor(prof); }, prof.sourceType === 'url')
+          this.profileAction(this.store.localeLang === 'en_US' ? 'Override' : '覆写', true, (): void => {
+            this.editingProfileId = prof.id;
+            this.openModal('overrides');
+          }, prof.sourceType === 'url')
         }
-
-        Row({ space: 4 }) {
-          SymbolGlyph($r('sys.symbol.globe_badge_heart'))
-            .fontSize(12)
-            .fontColor([this.palette.primary])
-          Text(this.store.localeLang === 'en_US' ? 'Nodes' : '编辑节点')
-            .fontSize(TypeScale.CAPTION)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.primaryText)
-        }
-        .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-        .backgroundColor(this.palette.primarySoft)
-        .borderRadius(Radius.M)
-        .onClick((): void => {
-          this.openProxiesEditorFor(prof);
-        })
-
-        Row({ space: 4 }) {
-          SymbolGlyph($r('sys.symbol.doc_plaintext'))
-            .fontSize(12)
-            .fontColor([this.palette.onSurface])
-          Text('YAML')
-            .fontSize(TypeScale.CAPTION)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.onSurface)
-        }
-        .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-        .backgroundColor(this.palette.block)
-        .borderRadius(Radius.M)
-        .onClick((): void => {
-          this.openYamlEditorFor(prof);
-        })
-
-        Row({ space: 4 }) {
-          SymbolGlyph($r('sys.symbol.slider_horizontal_2'))
-            .fontSize(12)
-            .fontColor([this.palette.onSurface])
-          Text(this.store.localeLang === 'en_US' ? 'Override' : '覆写')
-            .fontSize(TypeScale.CAPTION)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.onSurface)
-        }
-        .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-        .backgroundColor(this.palette.block)
-        .borderRadius(Radius.M)
-        .onClick((): void => {
-          this.editingProfileId = prof.id;
-          this.openModal('overrides');
-        })
-
-        Blank()
-
-        Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.trash'))
-            .fontSize(14)
-            .fontColor([this.palette.error])
-        }
-        .width(28)
-        .height(28)
-        .borderRadius(14)
-        .backgroundColor(this.palette.errorContainer)
-        .onClick((): void => {
-          this.store.deleteProfile(prof.id);
-          this.showOperationError(this.store.lastOperationError);
-        })
+        .width('100%')
       }
       .width('100%')
-      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
-    .padding(18)
+    .padding({ left: 16, right: 16, top: 16, bottom: 4 })
     .backgroundColor(this.palette.card)
-    .borderRadius(this.useWorkspace() ? 24 : 28)
+    .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
     .border({
-      width: this.isCurrentProfileReactive(prof.id) ? 1.5 : 0,
-      color: this.isCurrentProfileReactive(prof.id) ? this.palette.primary : Color.Transparent
+      width: this.isCurrentProfileReactive(prof.id) ? 1.5 : 0.5,
+      color: this.isCurrentProfileReactive(prof.id) ? this.palette.primary : this.palette.cardBorder
     })
+    .accessibilitySelected(this.isCurrentProfileReactive(prof.id)).focusable(true)
     .hoverEffect(HoverEffect.Highlight)
-    .onClick((): void => {
-      this.store.selectProfile(prof.id);
-      this.showOperationError(this.store.lastOperationError);
+    .onClick(async (): Promise<void> => {
+      const error: string = await this.store.selectProfile(prof.id);
+      if (error) { this.showOperationError(error); }
     })
+  }
+
+  @Builder
+  sourceOption(kind: 'url' | 'file' | 'node' | 'custom', label: string) {
+    Button({ type: ButtonType.Normal }) {
+      Text(label).fontSize(TypeScale.SUB)
+        .fontWeight(this.addProfileTab === kind ? FontWeight.Bold : FontWeight.Medium)
+        .fontColor(this.addProfileTab === kind ? this.palette.onSurface : this.palette.onSurfaceVariant)
+    }
+    .layoutWeight(1).constraintSize({ minHeight: 44 })
+    .padding({ left: 4, right: 4, top: 8, bottom: 8 })
+    .backgroundColor(this.addProfileTab === kind ?
+      (this.palette.isDark ? this.palette.inset : this.palette.card) : Color.Transparent)
+    .border({ width: 0.5, color: this.addProfileTab === kind ? this.palette.cardBorder : Color.Transparent })
+    .shadow(this.addProfileTab === kind ? {
+      radius: 6,
+      color: this.palette.isDark ? '#38000000' : '#14000000',
+      offsetX: 0,
+      offsetY: 1.5
+    } : { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
+    .borderRadius(Radius.S)
+    .accessibilityText(label)
+    .accessibilitySelected(this.addProfileTab === kind)
+    .enabled(!this.isSubmittingProfile)
+    .animation(LexiMotion.selection(this.reduceMotion))
+    .clickEffect(LexiMotion.press(this.reduceMotion || this.isSubmittingProfile))
+    .onClick((): void => {
+      this.addProfileTab = kind;
+      this.newProfileSourceKind = kind === 'node' ? 'file' : kind;
+      this.submitErrorText = '';
+    })
+  }
+
+  @Builder
+  sourcePicker() {
+    Flex({ wrap: FlexWrap.Wrap, space: { cross: LengthMetrics.vp(4) } }) {
+      Row() {
+        this.sourceOption('url', this.store.localeLang === 'en_US' ? 'URL' : '订阅')
+        this.sourceOption('file', this.store.localeLang === 'en_US' ? 'Paste' : '粘贴')
+      }.width(this.fontScale > 1.3 ? '100%' : '50%')
+      Row() {
+        this.sourceOption('node', this.store.localeLang === 'en_US' ? 'Node' : '节点')
+        this.sourceOption('custom', this.store.localeLang === 'en_US' ? 'New' : '新建')
+      }.width(this.fontScale > 1.3 ? '100%' : '50%')
+    }
+    .width('100%').backgroundColor(this.palette.block).padding(3).borderRadius(Radius.M)
+  }
+
+  private addLabel(): string {
+    const en: boolean = this.store.localeLang === 'en_US';
+    if (this.isSubmittingProfile) { return en ? 'Adding…' : '正在添加…'; }
+    if (this.addProfileTab === 'custom') { return en ? 'Create Profile' : '创建配置'; }
+    if (this.addProfileTab === 'url') { return en ? 'Add Subscription' : '添加订阅'; }
+    return en ? 'Import Profile' : '导入配置';
   }
 
   @Builder
   modalBody(modalName: string) {
     Column({ space: 12 }) {
-      if (modalName === 'add') {
-        Scroll() {
-          Column({ space: 14 }) {
-            Text(this.store.localeLang === 'en_US' ? 'Add Profile' : '添加配置')
-              .fontSize(TypeScale.TITLE)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette.onSurface)
-
-            Scroll() {
-              Row({ space: 6 }) {
-                ForEach(
-                  ['url', 'file', 'node', 'custom'],
-                  (kind: string) => {
-                    Text(kind === 'url'
-                      ? (this.store.localeLang === 'en_US' ? 'Via URL' : 'URL 订阅')
-                      : kind === 'file'
-                        ? (this.store.localeLang === 'en_US' ? 'Paste Config' : '粘贴配置')
-                        : kind === 'node'
-                          ? '单节点/SOCKS5'
-                          : (this.store.localeLang === 'en_US' ? 'From Scratch' : '从零开始'))
-                      .fontSize(TypeScale.CAPTION)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.addProfileTab === kind ? this.palette.onPrimary : this.palette.onSurface)
-                      .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-                      .backgroundColor(this.addProfileTab === kind ? this.palette.primary : this.palette.block)
-                      .borderRadius(Radius.M)
-                      .onClick((): void => {
-                        this.addProfileTab = kind as 'url' | 'file' | 'node' | 'custom';
-                        this.newProfileSourceKind = kind === 'node' ? 'file' : (kind as ProfileSourceKind);
-                        this.submitErrorText = '';
-                      })
-                  },
-                  (kind: string): string => `${kind}_${this.addProfileTab === kind}`
-                )
-              }
+      if (modalName === 'preview') {
+        SubscriptionPreview({
+          versionId: this.previewVersionId,
+          palette: this.palette, profileId: this.editingProfileId, english: this.store.localeLang === 'en_US',
+          onBusy: (busy: boolean): void => { this.modalBusy = busy; },
+          onReviewOverrides: (): void => { this.openModal('overrides'); },
+          onClose: (applied: boolean): void => {
+            this.closeModal();
+            if (applied) {
+              const en: boolean = this.store.localeLang === 'en_US';
+              this.showOperationError(this.previewVersionId > 0 ? (en ? 'Version restored' : '已恢复此版本') :
+                (en ? 'Subscription updated' : '订阅已更新'));
             }
-            .scrollable(ScrollDirection.Horizontal)
-            .scrollBar(BarState.Off)
-            .width('100%')
+          }
+        })
+      } else if (modalName === 'add' && this.bulkImportOpen) {
+        SubscriptionImportPanel({
+          palette: this.palette, english: this.store.localeLang === 'en_US', initialText: this.newProfileUrl,
+          onBusy: (busy: boolean): void => { this.modalBusy = busy; },
+          onSaved: (count: number): void => {
+            this.profileSearchKeyword = '';
+            this.newProfileUrl = '';
+            this.bulkImportOpen = false;
+            this.activeModal = 'none';
+            this.showOperationError(this.store.localeLang === 'en_US' ?
+              (count === 1 ? '1 profile added' : count + ' profiles added') : '已添加 ' + count + ' 份配置');
+          }
+        })
+      } else if (modalName === 'add') {
+        Scroll() {
+          Column() {
+            Column({ space: 14 }) {
+              this.sourcePicker()
 
             Column({ space: 6 }) {
               Text(this.store.localeLang === 'en_US' ? 'Name (Optional)' : '名称（可选）')
@@ -1192,8 +1242,8 @@ export struct ProfilesMainView {
                 placeholder: this.store.localeLang === 'en_US' ? 'Enter profile name' : '请输入配置名称',
                 text: this.newProfileName
               })
-                .height(44)
-                .fontSize(TypeScale.SUB)
+                .height(48).maxFontScale(1.5)
+                .fontSize(TypeScale.BODY)
                 .fontColor(this.palette.onSurface)
                 .placeholderColor(this.palette.onSurfaceVariant)
                 .backgroundColor(this.palette.block)
@@ -1207,35 +1257,47 @@ export struct ProfilesMainView {
 
             if (this.addProfileTab === 'url') {
               Column({ space: 6 }) {
-                Row() {
-                  Text('URL')
+                Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
+                  space: { cross: LengthMetrics.vp(8) } }) {
+                  Text(this.store.localeLang === 'en_US' ? 'URL' : '订阅链接')
                     .fontSize(TypeScale.SUB)
                     .fontColor(this.palette.onSurfaceVariant)
-                  Blank()
+                    .width(this.windowWidthVp < 246 * this.fontScale ? '100%' : 'auto')
+                    .flexGrow(1)
+                  Button(this.store.localeLang === 'en_US' ? 'Add several' : '批量添加')
+                    .constraintSize({ minHeight: 44 }).padding({ left: 8, right: 8 }).fontSize(TypeScale.SUB)
+                    .fontColor(this.palette.primaryText).backgroundColor(this.palette.primarySoft)
+                    .borderRadius(Radius.S).margin({ right: 8 }).enabled(!this.isSubmittingProfile)
+                    .clickEffect(LexiMotion.press(this.reduceMotion))
+                    .onClick((): void => {
+                      try { this.getUIContext().getFocusController().clearFocus(); } catch (_error) {}
+                      this.bulkImportOpen = true;
+                    })
                   Row({ space: 4 }) {
                     SymbolGlyph($r('sys.symbol.line_viewfinder'))
                       .fontSize(12)
-                      .fontColor([this.palette.primary])
+                      .fontColor([this.palette.primaryText])
                     Text(this.store.localeLang === 'en_US' ? 'Scan QR' : '扫码识别')
                       .fontSize(TypeScale.CAPTION)
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.primaryText)
                   }
-                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                  .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+                  .constraintSize({ minHeight: 44 }).focusable(true).accessibilityGroup(true)
                   .borderRadius(Radius.S)
                   .backgroundColor(this.palette.primarySoft)
+                  .clickEffect(LexiMotion.press(this.reduceMotion))
                   .onClick((): void => {
                     this.scanQrToImportAsync(true);
                   })
                 }
                 .width('100%')
-                .alignItems(VerticalAlign.Center)
                 TextInput({
-                  placeholder: 'https://...',
+                  placeholder: 'https://…',
                   text: this.newProfileUrl
                 })
-                  .height(44)
-                  .fontSize(TypeScale.SUB)
+                  .type(InputType.URL).height(48).maxFontScale(1.5)
+                  .fontSize(TypeScale.BODY)
                   .fontColor(this.palette.onSurface)
                   .placeholderColor(this.palette.onSurfaceVariant)
                   .backgroundColor(this.palette.block)
@@ -1246,6 +1308,7 @@ export struct ProfilesMainView {
               }
               .alignItems(HorizontalAlign.Start)
               .width('100%')
+              .transition(LexiMotion.step(this.reduceMotion))
             } else if (this.addProfileTab === 'file') {
               Column({ space: 6 }) {
                 Row() {
@@ -1256,15 +1319,17 @@ export struct ProfilesMainView {
                   Row({ space: 4 }) {
                     SymbolGlyph($r('sys.symbol.folder'))
                       .fontSize(12)
-                      .fontColor([this.palette.primary])
+                      .fontColor([this.palette.primaryText])
                     Text(this.store.localeLang === 'en_US' ? 'Pick File' : '选取文件')
                       .fontSize(TypeScale.CAPTION)
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.primaryText)
                   }
-                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                  .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+                  .constraintSize({ minHeight: 44 }).focusable(true).accessibilityGroup(true)
                   .borderRadius(Radius.S)
                   .backgroundColor(this.palette.primarySoft)
+                  .clickEffect(LexiMotion.press(this.reduceMotion))
                   .onClick((): void => {
                     this.pickLocalYamlFileAsync(true);
                   })
@@ -1288,15 +1353,16 @@ export struct ProfilesMainView {
               }
               .alignItems(HorizontalAlign.Start)
               .width('100%')
+              .transition(LexiMotion.step(this.reduceMotion))
             } else if (this.addProfileTab === 'node') {
               NodeImportPanel({
                 palette: this.palette,
-                singleButtonMode: true,
-                primaryActionLabel: '导入并创建配置',
-                onImportEntries: (entries: ClashProxyEntry[], _insertPosition: 'prepend' | 'append'): void => {
-                  this.submitSingleNodeProfile(entries);
-                }
-              })
+                singleButtonMode: true, english: this.store.localeLang === 'en_US',
+                primaryActionLabel: this.store.localeLang === 'en_US' ? 'Import and create profile' : '导入并创建配置',
+                destination: (): NodeDestination => this.newNodeDestination(),
+                onImportEntries: (entries: ClashProxyEntry[], _insertPosition: 'prepend' | 'append'): Promise<string> =>
+                  this.submitSingleNodeProfile(entries)
+              }).transition(LexiMotion.step(this.reduceMotion))
             }
 
             if (this.submitErrorText.length > 0) {
@@ -1310,30 +1376,33 @@ export struct ProfilesMainView {
               Row({ space: 10 }) {
                 Button() {
                   Text(this.store.localeLang === 'en_US' ? 'Cancel' : '取消')
+                    .maxLines(1).minFontSize(TypeScale.CAPTION).maxFontSize(TypeScale.BODY)
                     .fontSize(TypeScale.BODY)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.onSurface)
                 }
                 .layoutWeight(1)
-                .height(44)
+                .constraintSize({ minHeight: 48 }).padding({ top: 10, bottom: 10 })
                 .backgroundColor(this.palette.block)
                 .borderRadius(ResponsiveLayout.innerBlockRadius(this.windowWidthVp))
+                .clickEffect(LexiMotion.press(this.reduceMotion))
                 .onClick((): void => {
                   this.activeModal = 'none';
                 })
 
                 Button() {
-                  Text(this.isSubmittingProfile
-                    ? (this.store.localeLang === 'en_US' ? 'Loading…' : '加载中…')
-                    : (this.store.localeLang === 'en_US' ? 'Submit' : '提交'))
+                  Text(this.addLabel())
+                    .textAlign(TextAlign.Center).maxLines(2)
                     .fontSize(TypeScale.BODY)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.onPrimary)
                 }
                 .layoutWeight(2)
-                .height(44)
+                .constraintSize({ minHeight: 48 }).padding({ top: 10, bottom: 10 })
                 .backgroundColor(this.palette.primary)
-                .borderRadius(Radius.L)
+                .borderRadius(ResponsiveLayout.innerBlockRadius(this.windowWidthVp))
+                .enabled(!this.isSubmittingProfile)
+                .clickEffect(LexiMotion.press(this.reduceMotion || this.isSubmittingProfile))
                 .onClick((): void => {
                   this.submitAddProfile();
                 })
@@ -1343,556 +1412,54 @@ export struct ProfilesMainView {
             }
           }
           .width('100%')
-          .constraintSize({ maxWidth: this.useWorkspace() ? WORKSPACE_TOOL_MAX_WIDTH : '100%' })
-          .padding(20)
+          .constraintSize({ maxWidth: 640 })
+          .padding(16)
           .backgroundColor(this.palette.card)
+          .border({ width: 0.5, color: this.palette.cardBorder })
           .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
+          }
+          .width('100%')
+          .padding({
+            top: PAGE_DECOR_HEIGHT + this.effectiveTopInset(),
+            left: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 18,
+            right: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 18,
+            bottom: 0
+          })
+          .alignItems(HorizontalAlign.Center)
         }
-        .contentStartOffset(PAGE_DECOR_HEIGHT + this.effectiveTopInset())
-        .contentEndOffset(this.bottomInset)
+        .contentEndOffset(ResponsiveLayout.secondaryBottomPadding(this.bottomInset))
         .scrollBar(this.useWorkspace() ? BarState.Auto : BarState.Off)
-        .padding({
-          left: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 18,
-          right: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 18,
-          bottom: ResponsiveLayout.secondaryBottomPadding(this.bottomInset)
-        })
         .layoutWeight(1)
         .width('100%')
         .align(Alignment.Top)
       } else if (modalName === 'proxiesEditor') {
-        Scroll() {
-          Column({ space: 12 }) {
-            Row({ space: 8 }) {
-              Text('编辑节点')
-                .fontSize(TypeScale.TITLE)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(this.palette.onSurface)
-                .layoutWeight(1)
-
-              Button('取消')
-                .height(34)
-                .fontSize(TypeScale.CAPTION)
-                .fontColor(this.palette.onSurface)
-                .backgroundColor(this.palette.block)
-                .borderRadius(ResponsiveLayout.innerBlockRadius(this.windowWidthVp))
-                .onClick((): void => {
-                  this.activeModal = 'none';
-                })
-
-              Button('保存')
-                .height(34)
-                .fontSize(TypeScale.CAPTION)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.onPrimary)
-                .backgroundColor(this.palette.primary)
-                .borderRadius(Radius.L)
-                .onClick((): void => {
-                  this.saveProxiesEditor();
-                })
-            }
-            .width('100%')
-
-            Column({ space: 10 }) {
-              NodeImportPanel({
-                palette: this.palette,
-                singleButtonMode: false,
-                onImportEntries: (entries: ClashProxyEntry[], insertPosition: 'prepend' | 'append'): void => {
-                  this.addNodesToProxiesEditor(entries, insertPosition);
-                }
-              })
-            }
-            .width('100%')
-            .padding(16)
-            .backgroundColor(this.palette.card)
-            .borderRadius(Radius.XL)
-
-            if (this.editorStatusMsg.length > 0) {
-              Text(this.editorStatusMsg)
-                .fontSize(TypeScale.CAPTION)
-                .fontColor(this.palette.primaryText)
-                .width('100%')
-            }
-
-            TextInput({ placeholder: '搜索节点名称 / 协议', text: this.editorSearchText })
-              .height(38)
-              .width('100%')
-              .fontSize(TypeScale.CAPTION)
-              .fontColor(this.palette.onSurface)
-              .placeholderColor(this.palette.onSurfaceVariant)
-              .backgroundColor(this.palette.card)
-              .borderRadius(Radius.L)
-              .onChange((val: string): void => {
-                this.editorSearchText = val;
-              })
-
-            if (this.filteredPrependNodes().length > 0) {
-              Column({ space: 6 }) {
-                Text(`前置节点 (${this.filteredPrependNodes().length})`)
-                  .fontSize(TypeScale.CAPTION)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.ok)
-                ForEach(
-                  this.filteredPrependNodes(),
-                  (pNode: ClashProxyEntry, pIdx: number) => {
-                    Row({ space: 8 }) {
-                      Text('前置')
-                        .fontSize(TypeScale.MICRO)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(this.palette.onOkContainer)
-                        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                        .backgroundColor(this.palette.okContainer)
-                        .borderRadius(Radius.XS)
-                      Column({ space: 2 }) {
-                        Text(pNode.name)
-                          .fontSize(TypeScale.SUB)
-                          .fontWeight(FontWeight.Medium)
-                          .fontColor(this.palette.onSurface)
-                          .maxLines(1)
-                          .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        Text(`${pNode.type} · ${pNode.server}:${pNode.port}`)
-                          .fontSize(TypeScale.CAPTION)
-                          .fontColor(this.palette.onSurfaceVariant)
-                      }
-                      .alignItems(HorizontalAlign.Start)
-                      .layoutWeight(1)
-
-                      Button({ type: ButtonType.Circle }) {
-                        SymbolGlyph($r('sys.symbol.chevron_up'))
-                          .fontSize(14)
-                          .fontColor([this.palette.onSurface])
-                      }
-                        .height(28).width(28).padding(0)
-                        .backgroundColor(this.palette.block)
-                        .accessibilityText('上移 ' + pNode.name)
-                        .onClick((): void => { this.moveEditorSequenceNode(true, this.editorPrependNodes.indexOf(pNode), -1); })
-                      Button({ type: ButtonType.Circle }) {
-                        SymbolGlyph($r('sys.symbol.chevron_down'))
-                          .fontSize(14)
-                          .fontColor([this.palette.onSurface])
-                      }
-                        .height(28).width(28).padding(0)
-                        .backgroundColor(this.palette.block)
-                        .accessibilityText('下移 ' + pNode.name)
-                        .onClick((): void => { this.moveEditorSequenceNode(true, this.editorPrependNodes.indexOf(pNode), 1); })
-                      Button({ type: ButtonType.Circle }) {
-                        SymbolGlyph($r('sys.symbol.xmark'))
-                          .fontSize(12)
-                          .fontColor([this.palette.error])
-                      }
-                        .height(28).width(28).padding(0)
-                        .backgroundColor(this.palette.errorContainer)
-                        .accessibilityText('移除 ' + pNode.name)
-                        .onClick((): void => { this.removeEditorAddedNode(true, pNode.name); })
-                    }
-                    .width('100%')
-                    .padding(12)
-                    .backgroundColor(this.palette.okContainer)
-                    .borderRadius(Radius.L)
-                  },
-                  (pNode: ClashProxyEntry): string => `pre_${pNode.name}_${this.editorPrependNodes.indexOf(pNode)}`
-                )
-              }
-              .width('100%')
-              .alignItems(HorizontalAlign.Start)
-            }
-
-            Column({ space: 6 }) {
-              Text(`原配置节点 (${this.filteredOriginalNodes().length})`)
-                .fontSize(TypeScale.CAPTION)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.onSurfaceVariant)
-              ForEach(
-                this.filteredOriginalNodes(),
-                (oNode: ClashProfileProxyItem) => {
-                  Row({ space: 8 }) {
-                    Column({ space: 2 }) {
-                      Text(oNode.name)
-                        .fontSize(TypeScale.SUB)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(this.editorDeleteNames.includes(oNode.name) ? this.palette.error : this.palette.onSurface)
-                        .decoration({
-                          type: this.editorDeleteNames.includes(oNode.name) ? TextDecorationType.LineThrough : TextDecorationType.None
-                        })
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      Text(oNode.protocol)
-                        .fontSize(TypeScale.CAPTION)
-                        .fontColor(this.palette.onSurfaceVariant)
-                    }
-                    .alignItems(HorizontalAlign.Start)
-                    .layoutWeight(1)
-
-                    Button(this.editorDeleteNames.includes(oNode.name) ? '撤销' : '删除')
-                      .height(30)
-                      .fontSize(TypeScale.CAPTION)
-                      .fontColor(this.editorDeleteNames.includes(oNode.name) ? this.palette.onSurface : this.palette.error)
-                      .backgroundColor(this.editorDeleteNames.includes(oNode.name) ? this.palette.block : this.palette.errorContainer)
-                      .borderRadius(Radius.S)
-                      .onClick((): void => {
-                        this.toggleDeleteOriginalNode(oNode.name);
-                      })
-                  }
-                  .width('100%')
-                  .padding(12)
-                  .backgroundColor(this.editorDeleteNames.includes(oNode.name) ? this.palette.errorContainer : this.palette.card)
-                  .borderRadius(Radius.L)
-                },
-                (oNode: ClashProfileProxyItem): string => `orig_${oNode.name}_${this.editorDeleteNames.includes(oNode.name)}`
-              )
-            }
-            .width('100%')
-            .alignItems(HorizontalAlign.Start)
-
-            if (this.filteredAppendNodes().length > 0) {
-              Column({ space: 6 }) {
-                Text(`后置节点 (${this.filteredAppendNodes().length})`)
-                  .fontSize(TypeScale.CAPTION)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.ok)
-                ForEach(
-                  this.filteredAppendNodes(),
-                  (aNode: ClashProxyEntry, aIdx: number) => {
-                    Row({ space: 8 }) {
-                      Text('后置')
-                        .fontSize(TypeScale.MICRO)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(this.palette.onOkContainer)
-                        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                        .backgroundColor(this.palette.okContainer)
-                        .borderRadius(Radius.XS)
-                      Column({ space: 2 }) {
-                        Text(aNode.name)
-                          .fontSize(TypeScale.SUB)
-                          .fontWeight(FontWeight.Medium)
-                          .fontColor(this.palette.onSurface)
-                          .maxLines(1)
-                          .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        Text(`${aNode.type} · ${aNode.server}:${aNode.port}`)
-                          .fontSize(TypeScale.CAPTION)
-                          .fontColor(this.palette.onSurfaceVariant)
-                      }
-                      .alignItems(HorizontalAlign.Start)
-                      .layoutWeight(1)
-
-                      Button({ type: ButtonType.Circle }) {
-                        SymbolGlyph($r('sys.symbol.chevron_up'))
-                          .fontSize(14)
-                          .fontColor([this.palette.onSurface])
-                      }
-                        .height(28).width(28).padding(0)
-                        .backgroundColor(this.palette.block)
-                        .accessibilityText('上移 ' + aNode.name)
-                        .onClick((): void => { this.moveEditorSequenceNode(false, this.editorAppendNodes.indexOf(aNode), -1); })
-                      Button({ type: ButtonType.Circle }) {
-                        SymbolGlyph($r('sys.symbol.chevron_down'))
-                          .fontSize(14)
-                          .fontColor([this.palette.onSurface])
-                      }
-                        .height(28).width(28).padding(0)
-                        .backgroundColor(this.palette.block)
-                        .accessibilityText('下移 ' + aNode.name)
-                        .onClick((): void => { this.moveEditorSequenceNode(false, this.editorAppendNodes.indexOf(aNode), 1); })
-                      Button({ type: ButtonType.Circle }) {
-                        SymbolGlyph($r('sys.symbol.xmark'))
-                          .fontSize(12)
-                          .fontColor([this.palette.error])
-                      }
-                        .height(28).width(28).padding(0)
-                        .backgroundColor(this.palette.errorContainer)
-                        .accessibilityText('移除 ' + aNode.name)
-                        .onClick((): void => { this.removeEditorAddedNode(false, aNode.name); })
-                    }
-                    .width('100%')
-                    .padding(12)
-                    .backgroundColor(this.palette.okContainer)
-                    .borderRadius(Radius.L)
-                  },
-                  (aNode: ClashProxyEntry): string => `app_${aNode.name}_${this.editorAppendNodes.indexOf(aNode)}`
-                )
-              }
-              .width('100%')
-              .alignItems(HorizontalAlign.Start)
-            }
+        NodeEditor({
+          palette: this.palette, english: this.store.localeLang === 'en_US', profileId: this.editingProfileId,
+          onDirty: (dirty: boolean): void => { this.editorDirty = dirty; },
+          onBusy: (busy: boolean): void => { this.modalBusy = busy; },
+          onClose: (): void => { this.closeModal(); },
+          onSaved: (): void => {
+            this.editorDirty = false;
+            this.closeModal();
+            this.showOperationError(this.store.localeLang === 'en_US' ? 'Node list saved' : '节点列表已保存');
           }
-          .width('100%')
-          .constraintSize({ maxWidth: this.useWorkspace() ? WORKSPACE_TOOL_MAX_WIDTH : '100%' })
-          .padding({
-            left: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 18,
-            right: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 18,
-            bottom: ResponsiveLayout.secondaryBottomPadding(this.bottomInset)
-          })
-        }
-        .contentStartOffset(PAGE_DECOR_HEIGHT + this.effectiveTopInset())
-        .contentEndOffset(this.bottomInset)
-        .scrollBar(this.useWorkspace() ? BarState.Auto : BarState.Off)
-        .layoutWeight(1)
-        .width('100%')
-        .align(Alignment.Top)
+        })
       } else if (modalName === 'yamlEditor') {
-        Column({ space: 10 }) {
-          Row({ space: 8 }) {
-            Circle({ width: 8, height: 8 })
-              .fill(this.yamlIsValid ? this.palette.ok : this.palette.error)
-            Text(this.yamlValidationMsg)
-              .fontSize(TypeScale.CAPTION)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.yamlIsValid ? this.palette.onSurfaceVariant : this.palette.error)
-              .layoutWeight(1)
-
-            Button() {
-              Text(this.store.localeLang === 'en_US' ? 'Save' : '保存')
-                .fontSize(TypeScale.CAPTION)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.onPrimary)
-            }
-            .height(32)
-            .padding({ left: 14, right: 14 })
-            .backgroundColor(this.palette.primary)
-            .borderRadius(16)
-            .onClick((): void => {
-              const res: ParsedYamlSummary = this.store.saveProfileYaml(this.editingProfileId, this.yamlDraftText);
-              this.yamlIsValid = res.valid;
-              if (res.valid) {
-                this.activeModal = 'none';
-              } else {
-                this.yamlValidationMsg = res.errorMessage;
-              }
-            })
+        YamlEditor({
+          palette: this.palette, english: this.store.localeLang === 'en_US', profileId: this.editingProfileId,
+          onDirty: (dirty: boolean): void => { this.editorDirty = dirty; },
+          onBusy: (busy: boolean): void => { this.modalBusy = busy; },
+          onSaved: (): void => {
+            this.editorDirty = false;
+            this.closeModal();
+            this.showOperationError(this.store.localeLang === 'en_US' ? 'Profile saved' : '配置已保存');
           }
-          .width('100%')
-          .constraintSize({ maxWidth: this.useWorkspace() ? WORKSPACE_TOOL_MAX_WIDTH : '100%' })
-          .padding({
-            left: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 18,
-            right: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 18
-          })
-          .alignItems(VerticalAlign.Center)
-
-          TextArea({ text: this.yamlDraftText })
-            .layoutWeight(1)
-            .width(this.useWorkspace() ? '100%' : '92%')
-            .constraintSize({ maxWidth: this.useWorkspace() ? WORKSPACE_TOOL_MAX_WIDTH : '100%' })
-            .fontSize(TypeScale.CAPTION)
-            .fontFamily('monospace')
-            .fontColor(this.palette.onSurface)
-            .backgroundColor(this.palette.card)
-            .borderRadius(Radius.XL)
-            .padding(14)
-            .onChange((val: string): void => {
-              this.yamlDraftText = val;
-              const check: ParsedYamlSummary = YamlProfileParser.parseYaml(val);
-              this.yamlIsValid = check.valid;
-              this.yamlValidationMsg = check.valid
-                ? `${check.proxiesCount} 代理 · ${check.groupsCount} 策略组 · ${check.rulesCount} 规则`
-                : check.errorMessage;
-            })
-        }
-        .layoutWeight(1)
-        .width('100%')
-        .padding({
-          left: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 0,
-          right: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 0,
-          bottom: ResponsiveLayout.secondaryBottomPadding(this.bottomInset)
         })
       } else if (modalName === 'overrides') {
-        Scroll() {
-          Column({ space: 14 }) {
-            Column({ space: 10 }) {
-              Text(this.store.localeLang === 'en_US' ? 'Quick Actions' : '快捷操作')
-                .fontSize(TypeScale.HEADLINE)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(this.palette.onSurface)
-
-              Flex({ wrap: FlexWrap.Wrap }) {
-                Text('屏蔽 QUIC')
-                  .fontSize(TypeScale.CAPTION)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.primaryText)
-                  .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                  .backgroundColor(this.palette.primarySoft)
-                  .borderRadius(Radius.M)
-                  .margin({ right: 8, bottom: 8 })
-                  .onClick((): void => {
-                    this.addPresetRule('AND', '((NETWORK,UDP),(DST-PORT,443))', 'REJECT');
-                  })
-
-                Text('屏蔽 STUN')
-                  .fontSize(TypeScale.CAPTION)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.primaryText)
-                  .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                  .backgroundColor(this.palette.primarySoft)
-                  .borderRadius(Radius.M)
-                  .margin({ right: 8, bottom: 8 })
-                  .onClick((): void => {
-                    this.store.blockStun = true;
-                    this.addPresetRule('DST-PORT', '3478', 'REJECT');
-                  })
-
-                Text('Apple 与 Microsoft 直连')
-                  .fontSize(TypeScale.CAPTION)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.primaryText)
-                  .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                  .backgroundColor(this.palette.primarySoft)
-                  .borderRadius(Radius.M)
-                  .margin({ right: 8, bottom: 8 })
-                  .onClick((): void => {
-                    this.addPresetRule('GEOSITE', 'apple,microsoft', 'DIRECT');
-                  })
-
-                Text('局域网直连')
-                  .fontSize(TypeScale.CAPTION)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.primaryText)
-                  .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                  .backgroundColor(this.palette.primarySoft)
-                  .borderRadius(Radius.M)
-                  .margin({ right: 8, bottom: 8 })
-                  .onClick((): void => {
-                    this.addPresetRule('GEOIP', 'PRIVATE', 'DIRECT');
-                  })
-              }
-              .width('100%')
-            }
-            .width('100%')
-            .padding(ResponsiveLayout.cardPadding(this.windowWidthVp))
-            .backgroundColor(this.palette.card)
-            .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
-            .alignItems(HorizontalAlign.Start)
-
-            Column({ space: 10 }) {
-              Text(this.store.localeLang === 'en_US' ? 'Add Rule' : '添加规则')
-                .fontSize(TypeScale.HEADLINE)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(this.palette.onSurface)
-
-              Row({ space: 6 }) {
-                ForEach(
-                  ['DOMAIN-SUFFIX', 'DOMAIN-KEYWORD', 'IP-CIDR', 'GEOIP'],
-                  (rt: string) => {
-                    Text(rt)
-                      .fontSize(TypeScale.CAPTION)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.newRuleType === rt ? this.palette.onPrimary : this.palette.onSurface)
-                      .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-                      .backgroundColor(this.newRuleType === rt ? this.palette.primary : this.palette.block)
-                      .borderRadius(Radius.S)
-                      .onClick((): void => {
-                        this.newRuleType = rt;
-                      })
-                  },
-                  (rt: string): string => rt
-                )
-              }
-              .width('100%')
-
-              Row({ space: 8 }) {
-                TextInput({
-                  placeholder: this.store.localeLang === 'en_US' ? 'Enter rule content' : '输入规则内容',
-                  text: this.newRulePayload
-                })
-                  .layoutWeight(1)
-                  .height(40)
-                  .fontSize(TypeScale.SUB)
-                  .fontColor(this.palette.onSurface)
-                  .placeholderColor(this.palette.onSurfaceVariant)
-                  .backgroundColor(this.palette.block)
-                  .borderRadius(Radius.M)
-                  .onChange((val: string): void => {
-                    this.newRulePayload = val;
-                  })
-
-                Button() {
-                  Text(this.store.localeLang === 'en_US' ? 'Add' : '添加')
-                    .fontSize(TypeScale.SUB)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.onPrimary)
-                }
-                .height(40)
-                .padding({ left: 16, right: 16 })
-                .backgroundColor(this.palette.primary)
-                .borderRadius(Radius.M)
-                .onClick((): void => {
-                  if (this.newRulePayload.trim().length > 0) {
-                    this.addPresetRule(this.newRuleType, this.newRulePayload.trim(), this.newRuleTarget);
-                    this.newRulePayload = '';
-                  }
-                })
-              }
-              .width('100%')
-            }
-            .width('100%')
-            .padding(ResponsiveLayout.cardPadding(this.windowWidthVp))
-            .backgroundColor(this.palette.card)
-            .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
-            .alignItems(HorizontalAlign.Start)
-
-            if (this.store.overrideRules.length === 0) {
-              Text('暂无附加规则')
-                .fontSize(TypeScale.SUB)
-                .fontColor(this.palette.onSurfaceVariant)
-                .padding({ top: 16 })
-            } else {
-              Column({ space: 8 }) {
-                ForEach(
-                  this.store.overrideRules,
-                  (rItem: OverrideRuleItem) => {
-                    Row({ space: 10 }) {
-                      Column({ space: 4 }) {
-                        Row({ space: 6 }) {
-                          Text(rItem.ruleType)
-                            .fontSize(TypeScale.CAPTION)
-                            .fontWeight(FontWeight.Medium)
-                            .fontColor(this.palette.primaryText)
-                            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                            .backgroundColor(this.palette.primarySoft)
-                            .borderRadius(Radius.XS)
-
-                          Text(rItem.payload)
-                            .fontSize(TypeScale.BODY)
-                            .fontWeight(FontWeight.Medium)
-                            .fontColor(this.palette.onSurface)
-                        }
-                        Text(`→ ${rItem.targetGroup}`)
-                          .fontSize(TypeScale.CAPTION)
-                          .fontColor(this.palette.onSurfaceVariant)
-                      }
-                      .alignItems(HorizontalAlign.Start)
-                      .layoutWeight(1)
-
-                      Toggle({ type: ToggleType.Switch, isOn: rItem.enabled })
-                        .selectedColor(this.palette.primary)
-                        .onChange((v: boolean): void => {
-                          rItem.enabled = v;
-                          this.store.applyNetworkSettings();
-                        })
-                    }
-                    .width('100%')
-                    .padding({ left: 16, right: 16, top: 12, bottom: 12 })
-                    .backgroundColor(this.palette.card)
-                    .borderRadius(Radius.XL)
-                    .alignItems(VerticalAlign.Center)
-                  },
-                  (rItem: OverrideRuleItem): string => `${rItem.id}_${rItem.enabled}`
-                )
-              }
-              .width('100%')
-            }
-          }
-          .width('100%')
-          .constraintSize({ maxWidth: this.useWorkspace() ? WORKSPACE_TOOL_MAX_WIDTH : '100%' })
-          .padding({
-            left: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 18,
-            right: this.useWorkspace() ? WorkspaceLayout.padding(this.windowWidthVp) : 18,
-            bottom: ResponsiveLayout.secondaryBottomPadding(this.bottomInset)
-          })
-        }
-        .contentStartOffset(PAGE_DECOR_HEIGHT + this.effectiveTopInset())
-        .contentEndOffset(this.bottomInset)
-        .scrollBar(this.useWorkspace() ? BarState.Auto : BarState.Off)
-        .layoutWeight(1)
-        .width('100%')
-        .align(Alignment.Top)
+        OverrideEditor({
+          palette: this.palette, english: this.store.localeLang === 'en_US', profileId: this.editingProfileId,
+          onBusy: (busy: boolean): void => { this.modalBusy = busy; }
+        })
       }
     }
     .width('100%')
@@ -1903,103 +1470,22 @@ export struct ProfilesMainView {
   mainBody() {
     Column({ space: 12 }) {
       if (!this.hasProfilesReactive()) {
-        Column({ space: 12 }) {
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.doc_text'))
-              .fontSize(34)
-              .fontColor([this.palette.onSurfaceVariant])
-          }
-          .width(76)
-          .height(76)
-          .borderRadius(Radius.SHEET)
-          .backgroundColor(this.palette.card)
-
-          Text(this.store.localeLang === 'en_US' ? 'No Profiles' : '暂无配置')
-            .fontSize(TypeScale.TITLE)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette.onSurface)
-
-          Text(this.store.localeLang === 'en_US'
-            ? 'Add a profile to get started'
-            : '添加一个配置文件后即可开始使用')
-            .fontSize(TypeScale.SUB)
-            .fontColor(this.palette.onSurfaceVariant)
-
-          Button() {
-            Row({ space: 6 }) {
-              SymbolGlyph($r('sys.symbol.plus'))
-                .fontSize(15)
-                .fontColor([this.palette.onPrimary])
-              Text(this.store.localeLang === 'en_US' ? 'Add Profile' : '添加配置')
-                .fontSize(TypeScale.BODY)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.onPrimary)
-            }
-          }
-          .height(42)
-          .padding({ left: 20, right: 20 })
-          .backgroundColor(this.palette.primary)
-          .borderRadius(21)
-          .margin({ top: 6 })
-          .onClick((): void => {
-            this.newProfileName = '';
-            this.newProfileUrl = '';
-            this.newProfileFileYaml = '';
-            this.submitErrorText = '';
-            this.newProfileSourceKind = 'url';
-            this.addProfileTab = 'url';
-            this.openModal('add');
-          })
-
-          Row({ space: 10 }) {
-            Button() {
-              Row({ space: 4 }) {
-                SymbolGlyph($r('sys.symbol.line_viewfinder'))
-                  .fontSize(14)
-                  .fontColor([this.palette.onSurface])
-                Text(this.store.localeLang === 'en_US' ? 'Scan QR' : '扫码导入')
-                  .fontSize(TypeScale.SUB)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.onSurface)
-              }
-            }
-            .height(38)
-            .padding({ left: 16, right: 16 })
-            .backgroundColor(this.palette.card)
-            .borderRadius(19)
-            .onClick((): void => {
-              this.scanQrToImportAsync(false);
-            })
-
-            Button() {
-              Row({ space: 4 }) {
-                SymbolGlyph($r('sys.symbol.folder'))
-                  .fontSize(14)
-                  .fontColor([this.palette.onSurface])
-                Text(this.store.localeLang === 'en_US' ? 'Local File' : '本地文件')
-                  .fontSize(TypeScale.SUB)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.onSurface)
-              }
-            }
-            .height(38)
-            .padding({ left: 16, right: 16 })
-            .backgroundColor(this.palette.card)
-            .borderRadius(19)
-            .onClick((): void => {
-              this.pickLocalYamlFileAsync(false);
-            })
-          }
-          .margin({ top: 4 })
-        }
-        .layoutWeight(1)
-        .width('100%')
-        .justifyContent(FlexAlign.Center)
-        .alignItems(HorizontalAlign.Center)
-        .padding({ bottom: 80 })
+        ProfileEmptyView({
+          palette: this.palette, english: this.store.localeLang === 'en_US',
+          topSpace: this.workspaceHeaderHeight() + this.effectiveTopInset(),
+          bottomSpace: this.railWidth() > 0 ? this.bottomInset :
+            ResponsiveLayout.bottomContentPadding(this.windowWidthVp, this.bottomInset),
+          showImports: !this.useWorkspace(),
+          onPrimary: (): void => { this.openAddProfileModal(); },
+          onScan: (): void => { this.scanQrToImportAsync(false); },
+          onPickFile: (): void => { this.pickLocalYamlFileAsync(false); }
+        })
       } else {
-        Scroll() {
+        Scroll(this.profilesScroller) {
           Column({ space: 16 }) {
+            if (this.batch()) {
+              this.updatePanel()
+            }
             if (this.getProfilesReactive().length === 0 && this.profileSearchKeyword.trim().length > 0) {
               Column({ space: 10 }) {
                 Text(this.store.localeLang === 'en_US' ? 'No matching profiles' : '没有匹配的配置')
@@ -2013,6 +1499,7 @@ export struct ProfilesMainView {
               .width('100%')
               .padding(32)
               .backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.cardBorder })
               .borderRadius(ResponsiveLayout.cardRadius(this.windowWidthVp))
             } else if (this.useWorkspace()) {
               Grid() {
@@ -2023,10 +1510,10 @@ export struct ProfilesMainView {
                       this.profileCardItem(prof)
                     }
                   },
-                  (prof: ProfileSubscriptionModel): string => `${prof.id}_${this.isCurrentProfileReactive(prof.id)}_${prof.lastUpdatedText}_${prof.isUpdating}_${prof.proxiesCount}_${prof.groupsCount}_${prof.updateChannel ?? 'auto'}_${prof.autoUpdate}_${prof.autoUpdateIntervalMinutes}_${this.expandedPolicyProfileId === prof.id}`
+                  (prof: ProfileSubscriptionModel): string => this.cardKey(prof)
                 )
               }
-              .columnsTemplate(WorkspaceLayout.profileColumnsTemplate(this.bodyWidth()))
+              .columnsTemplate(WorkspaceLayout.profileColumnsTemplate(this.bodyWidth() / Math.max(1, this.fontScale)))
               .columnsGap(16)
               .rowsGap(16)
               .width('100%')
@@ -2044,7 +1531,7 @@ export struct ProfilesMainView {
               .width('100%')
               .justifyContent(FlexAlign.Center)
               .padding({ top: 6, bottom: 8 })
-            } else if (this.windowWidthVp >= 720) {
+            } else if (this.windowWidthVp >= 720 * Math.max(1, this.fontScale)) {
               Grid() {
                 ForEach(
                   this.getProfilesReactive(),
@@ -2053,7 +1540,7 @@ export struct ProfilesMainView {
                       this.profileCardItem(prof)
                     }
                   },
-                  (prof: ProfileSubscriptionModel): string => `${prof.id}_${this.isCurrentProfileReactive(prof.id)}_${prof.lastUpdatedText}_${prof.isUpdating}_${prof.proxiesCount}_${prof.groupsCount}_${prof.updateChannel ?? 'auto'}_${prof.autoUpdate}_${prof.autoUpdateIntervalMinutes}_${this.expandedPolicyProfileId === prof.id}`
+                  (prof: ProfileSubscriptionModel): string => this.cardKey(prof)
                 )
               }
               .columnsTemplate('1fr 1fr')
@@ -2067,7 +1554,7 @@ export struct ProfilesMainView {
                   (prof: ProfileSubscriptionModel) => {
                     this.profileCardItem(prof)
                   },
-                  (prof: ProfileSubscriptionModel): string => `${prof.id}_${this.isCurrentProfileReactive(prof.id)}_${prof.lastUpdatedText}_${prof.isUpdating}_${prof.proxiesCount}_${prof.groupsCount}_${prof.updateChannel ?? 'auto'}_${prof.autoUpdate}_${prof.autoUpdateIntervalMinutes}_${this.expandedPolicyProfileId === prof.id}`
+                  (prof: ProfileSubscriptionModel): string => this.cardKey(prof)
                 )
               }
               .width('100%')
@@ -2086,14 +1573,13 @@ export struct ProfilesMainView {
             right: this.useWorkspace()
               ? WorkspaceLayout.padding(this.windowWidthVp)
               : ResponsiveLayout.horizontalPadding(this.windowWidthVp),
-            top: this.useWorkspace() ? 8 : 0,
-            bottom: this.railWidth() > 0
-              ? 32 + this.bottomInset
-              : ResponsiveLayout.bottomContentPadding(this.windowWidthVp, this.bottomInset)
+            top: this.workspaceHeaderHeight() + this.effectiveTopInset() + (this.useWorkspace() ? 8 : 0),
+            bottom: 16
           })
         }
-        .contentStartOffset(this.workspaceHeaderHeight() + this.effectiveTopInset())
-        .contentEndOffset(this.bottomInset)
+        .contentEndOffset(this.railWidth() > 0
+          ? 16 + this.bottomInset
+          : ResponsiveLayout.bottomContentPadding(this.windowWidthVp, this.bottomInset) - 16)
         .scrollBar(this.useWorkspace() ? BarState.Auto : BarState.Off)
         .layoutWeight(1)
         .width('100%')
@@ -2109,12 +1595,15 @@ export struct ProfilesMainView {
     ImmersiveNavDestination({
       palette: this.palette,
       immersiveEnabled: this.liquidGlassEnabled,
-      scrollUnderTitle: name !== 'yamlEditor',
+      scrollUnderTitle: name !== 'proxiesEditor' && name !== 'yamlEditor' && name !== 'preview' && name !== 'overrides' &&
+        !(name === 'add' && this.bulkImportOpen),
       revisionTick: this.revisionTick,
       header: (): void => { this.modalHeader(name); },
       bodyContent: (): void => { this.modalBody(name); },
+      canSlideBack: (): boolean => !this.modalBusy && !this.isSubmittingProfile && !this.bulkImportOpen &&
+        !this.editorDirty,
       onBackRequest: (): boolean => {
-        this.activeModal = 'none';
+        this.closeModal();
         return true;
       }
     })
@@ -2134,20 +1623,7 @@ export struct ProfilesMainView {
         const fileRec: unifiedDataChannel.File = record as unifiedDataChannel.File;
         if (typeof fileRec.uri === 'string' && fileRec.uri.length > 0) {
           const uri: string = fileRec.uri;
-          const file: fs.File = await fs.open(uri, fs.OpenMode.READ_ONLY);
-          try {
-            const st: fs.Stat = fs.statSync(file.fd);
-            const len: number = Math.min(Number(st.size ?? 0), 2 * 1024 * 1024);
-            if (len > 0) {
-              const buf: ArrayBuffer = new ArrayBuffer(len);
-              const readBytes: number = fs.readSync(file.fd, buf);
-              const bytes: Uint8Array = new Uint8Array(buf, 0, readBytes);
-              const decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
-              droppedYaml = decoder.decodeToString(bytes);
-            }
-          } finally {
-            await fs.close(file);
-          }
+          droppedYaml = await ImportCoordinator.readProfileText(uri, 2 * 1024 * 1024);
           const slashIdx: number = uri.lastIndexOf('/');
           droppedName = (slashIdx >= 0 ? uri.substring(slashIdx + 1) : uri).replace(/\.(ya?ml|txt)$/i, '');
           if (droppedYaml.trim().length > 0) {
@@ -2208,6 +1684,14 @@ export struct ProfilesMainView {
     }
     .width('100%')
     .height('100%')
+    .onAppear((): void => { this.consumeAddRequest(); })
+    .bindSheet($$this.detailsOpened, this.detailsSheet, PresentationStyle.windowSheet(this.getUIContext(), this.palette, this.windowWidthVp, 'largeForm', {
+      onWillDismiss: (action: DismissSheetAction): void => {
+        if (this.requestDetailsClose) { this.requestDetailsClose(); }
+        else { action.dismiss(); }
+      },
+      onDisappear: (): void => { this.requestDetailsClose = null; }
+    }))
     .allowDrop([uniformTypeDescriptor.UniformDataType.PLAIN_TEXT, uniformTypeDescriptor.UniformDataType.FILE])
     .onDrop((event: DragEvent): void => {
       this.handleDroppedProfile(event);

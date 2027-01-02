@@ -29,6 +29,9 @@ export class ResponsiveLayout {
   }
 
   static proxyColumnsTemplate(widthVp: number): string {
+    if (widthVp < 360) {
+      return '1fr';
+    }
     if (widthVp >= ResponsiveLayout.WIDE_MIN_VP) {
       return '1fr 1fr 1fr 1fr';
     }
@@ -43,6 +46,13 @@ export class ResponsiveLayout {
       return '1fr 1fr';
     }
     return '1fr';
+  }
+
+  // Width is the card interior, after page and card padding.
+  static appearanceColumns(available: number, fontScale: number, english: boolean): number {
+    const minCell: number = 56 + (english ? 93 : 56) * Math.max(1, fontScale);
+    if (available * 0.322 >= minCell) { return 3; }
+    return available * 0.486 >= minCell ? 2 : 1;
   }
 
   static seedGridColumnsTemplate(widthVp: number): string {
@@ -66,11 +76,11 @@ export class ResponsiveLayout {
   }
 
   static cardRadius(widthVp: number): number {
-    return widthVp >= ResponsiveLayout.COMPACT_MAX_VP ? 22 : 30;
+    return widthVp >= ResponsiveLayout.COMPACT_MAX_VP ? 20 : 22;
   }
 
   static innerBlockRadius(widthVp: number): number {
-    return widthVp >= ResponsiveLayout.COMPACT_MAX_VP ? 14 : 20;
+    return widthVp >= ResponsiveLayout.COMPACT_MAX_VP ? 12 : 14;
   }
 
   static cardPadding(widthVp: number): number {
@@ -92,9 +102,9 @@ export class ResponsiveLayout {
     hasProfile: boolean,
     proxyGroupsCount: number
   ): number {
-    if (widgetId === 'currentOutbound') { return 204; }
-    if (widgetId === 'networkSpeed') { return 184; }
-    if (widgetId === 'outboundMode') { return 146; }
+    if (widgetId === 'currentOutbound') { return hasProfile && proxyGroupsCount > 0 ? 230 : 154; }
+    if (widgetId === 'networkSpeed') { return hasProfile ? 216 : 192; }
+    if (widgetId === 'outboundMode') { return 114; }
     if (widgetId === 'vpnButton') { return 76; }
     if (widgetId === 'profiles') { return hasProfile ? 148 : 104; }
     if (widgetId === 'serviceStatus') { return 118; }
@@ -103,7 +113,7 @@ export class ResponsiveLayout {
     }
     if (widgetId === 'connectionStats') { return 92; }
     if (widgetId === 'intranetIp') { return 174; }
-    if (widgetId === 'memoryInfo') { return 152; }
+    if (widgetId === 'memoryInfo') { return 118; }
     return 132;
   }
 
